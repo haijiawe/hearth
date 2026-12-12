@@ -3163,3 +3163,190 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* ---------- developer entry points: skills · MCP · plugins ---------- */
+
+.settings-developer-nav {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 0 0 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.settings-developer-nav-label {
+  margin-right: 4px;
+  color: var(--text-3);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+}
+
+.settings-developer-nav-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 2px 8px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 10px;
+}
+
+.settings-developer-nav-item:hover:not(:disabled) {
+  border-color: var(--line);
+  background: var(--surface-inset);
+  color: var(--text-1);
+}
+
+.settings-developer-nav-item.is-active {
+  border-color: color-mix(in srgb, var(--accent, #2f6f62) 32%, var(--line));
+  background: color-mix(in srgb, var(--accent, #2f6f62) 8%, transparent);
+  color: var(--text-1);
+  cursor: default;
+}
+
+.settings-developer-nav-item:disabled {
+  opacity: 0.72;
+}
+
+.settings-capability-examples {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  margin: 2px 0 12px;
+  padding: 10px 12px;
+  border: 1px dashed color-mix(in srgb, var(--accent, #2f6f62) 30%, var(--line));
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--accent, #2f6f62) 3%, var(--surface));
+}
+
+.settings-capability-examples-copy strong {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--text-1);
+  font-size: 11px;
+}
+
+.settings-capability-examples-copy p {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 10px;
+  line-height: 1.55;
+}
+
+.settings-capability-example-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  justify-content: flex-end;
+}
+
+.settings-capability-example {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.settings-capability-example:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent, #2f6f62) 45%, var(--line));
+  color: var(--text-1);
+}
+
+.settings-capability-example.is-evolution,
+.settings-capability-example.is-develop {
+  border-color: color-mix(in srgb, var(--accent, #2f6f62) 38%, var(--line));
+  background: color-mix(in srgb, var(--accent, #2f6f62) 6%, var(--surface));
+}
+
+.settings-capability-example-mark {
+  color: var(--accent, #2f6f62);
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 1;
+}
+
+.settings-market-develop {
+  display: grid;
+  gap: 7px;
+  margin: 4px 0 14px;
+  padding: 11px 12px;
+  border: 1px dashed color-mix(in srgb, var(--accent, #2f6f62) 30%, var(--line));
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--accent, #2f6f62) 3%, var(--surface));
+}
+
+.settings-market-develop-copy strong {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--text-1);
+  font-size: 11px;
+}
+
+.settings-market-develop-copy p {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 10px;
+  line-height: 1.55;
+}
+
+.settings-market-develop-commands {
+  display: grid;
+  gap: 4px;
+}
+
+.settings-market-command {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 7px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface-inset);
+  color: var(--text-2);
+  text-align: left;
+}
+
+.settings-market-command:hover {
+  border-color: color-mix(in srgb, var(--accent, #2f6f62) 40%, var(--line));
+}
+
+.settings-market-command code {
+  overflow-x: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 9px;
+  white-space: nowrap;
+}
+
+.settings-market-command span {
+  color: var(--text-3);
+  font-size: 9px;
+  white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+  .settings-capability-examples {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .settings-capability-example-list {
+    justify-content: flex-start;
+  }
+}

@@ -202,6 +202,55 @@ describe('CapabilityAdmin', () => {
       .toBe(true);
   });
 
+  it('starts a skill from a starter example', async () => {
+    live = mount(<CapabilityAdmin only="skills" client={stub()} />);
+    await waitFor(
+      () => live!.container.querySelector('[data-testid="settings-skill-example-diff-review"]') !== null,
+    );
+    interact(() =>
+      (live!.container.querySelector('[data-testid="settings-skill-example-diff-review"]') as HTMLElement).click(),
+    );
+    expect(live.container.querySelector('[data-testid="settings-skill-create-form"]')).not.toBeNull();
+    expect(
+      (live.container.querySelector('[data-testid="settings-skill-create-name"]') as HTMLInputElement).value,
+    ).toBe('diff-review');
+    expect(
+      (live.container.querySelector('[data-testid="settings-skill-create-body"]') as HTMLTextAreaElement).value,
+    ).toContain('git diff');
+  });
+
+  it('starts an MCP entry from a starter example', async () => {
+    live = mount(<CapabilityAdmin only="mcp" client={stub()} />);
+    await waitFor(
+      () => live!.container.querySelector('[data-testid="settings-mcp-example-filesystem"]') !== null,
+    );
+    interact(() =>
+      (live!.container.querySelector('[data-testid="settings-mcp-example-filesystem"]') as HTMLElement).click(),
+    );
+    await waitFor(() => live!.container.querySelector('[data-testid="settings-mcp-editor"]') !== null);
+    expect(
+      (live.container.querySelector('[data-testid="settings-mcp-editor-name"]') as HTMLInputElement).value,
+    ).toBe('filesystem');
+    expect(
+      (live.container.querySelector('[data-testid="settings-mcp-editor-program"]') as HTMLInputElement).value,
+    ).toBe('npx');
+    expect(
+      (live.container.querySelector('[data-testid="settings-mcp-editor-args"]') as HTMLTextAreaElement).value,
+    ).toContain('@modelcontextprotocol/server-filesystem');
+  });
+
+  it('jumps from skills to the MCP development panel', async () => {
+    const open = vi.fn();
+    live = mount(<CapabilityAdmin only="skills" client={stub()} onOpenSection={open} />);
+    await waitFor(
+      () => live!.container.querySelector('[data-testid="settings-developer-mcp"]') !== null,
+    );
+    interact(() =>
+      (live!.container.querySelector('[data-testid="settings-developer-mcp"]') as HTMLElement).click(),
+    );
+    expect(open).toHaveBeenCalledWith('mcp');
+  });
+
   it('filters long skill lists and keeps the visible window explicit', async () => {
     const client = stub({ skills: vi.fn(async () => skills(30)) });
     live = mount(<CapabilityAdmin client={client} />);

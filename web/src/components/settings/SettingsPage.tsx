@@ -1074,6 +1074,7 @@ export function SettingsPage({
               <CapabilityAdmin
                 only="skills"
                 client={clientFor()}
+                onOpenSection={(section) => setActiveSection(section)}
                 onChanged={() => {
                   setReportSeq((n) => n + 1);
                 }}
@@ -1090,6 +1091,7 @@ export function SettingsPage({
               <CapabilityAdmin
                 only="mcp"
                 client={clientFor()}
+                onOpenSection={(section) => setActiveSection(section)}
                 onChanged={() => {
                   setReportSeq((n) => n + 1);
                 }}
@@ -1106,6 +1108,7 @@ export function SettingsPage({
               <MarketSection
                 embedded
                 client={clientFor()}
+                onOpenSection={(section) => setActiveSection(section)}
                 onChanged={() => {
                   setReportSeq((n) => n + 1);
                 }}

@@ -155,6 +155,19 @@ describe('MarketSection', () => {
     await waitFor(() => remove.mock.calls.length === 1);
     expect(remove).toHaveBeenCalledWith('alpha');
   });
+
+  it('shows the plugin scaffold and jumps to the skills panel', async () => {
+    const open = vi.fn();
+    live = mount(<MarketSection embedded client={stub()} onOpenSection={open} />);
+    await waitFor(() => live!.container.querySelector('.settings-market-row') !== null);
+
+    expect(live.container.querySelector('[data-testid="settings-market-develop"]')?.textContent)
+      .toContain('agent-evolution plugin new hello');
+    interact(() =>
+      (live!.container.querySelector('[data-testid="settings-developer-skills"]') as HTMLElement).click(),
+    );
+    expect(open).toHaveBeenCalledWith('skills');
+  });
 });
 
 

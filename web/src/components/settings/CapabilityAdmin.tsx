@@ -31,6 +31,13 @@ import type {
   SkillsReport,
 } from '../../api/control/capabilityAdmin';
 import { McpEditor } from './McpEditor';
+import { DeveloperNav, type DeveloperSection } from './DeveloperNav';
+import {
+  MCP_EXAMPLES,
+  SKILL_EXAMPLES,
+  localized,
+  type McpDraftSeed,
+} from './capabilityExamples';
 
 export interface CapabilityAdminClient {
   skills(): Promise<SkillsReport>;
@@ -102,11 +109,14 @@ export function CapabilityAdmin({
   client,
   onChanged,
   only,
+  onOpenSection,
 }: {
   client: CapabilityAdminClient;
   onChanged?: () => void;
   /** A dedicated section renders one block; the overview renders both. */
   only?: 'skills' | 'mcp';
+  /** Jump to the other extension panels without closing settings. */
+  onOpenSection?: (section: DeveloperSection) => void;
 }) {
   const [skills, setSkills] = useState<SkillsReport | null>(null);
   const [mcp, setMcp] = useState<McpReport | null>(null);
@@ -121,7 +131,11 @@ export function CapabilityAdmin({
   const [deletingSkill, setDeletingSkill] = useState<string | null>(null);
   const [rootsDraft, setRootsDraft] = useState<string | null>(null);
   const [rootsError, setRootsError] = useState<string | null>(null);
-  const [mcpEditor, setMcpEditor] = useState<{ mode: 'add' | 'edit'; entry: McpEntry | null } | null>(null);
+  const [mcpEditor, setMcpEditor] = useState<{
+    mode: 'add' | 'edit';
+    entry: McpEntry | null;
+    seed?: McpDraftSeed;
+  } | null>(null);
   const [mcpProbes, setMcpProbes] = useState<Record<string, McpProbeReply | null>>({});
   const [mcpOAuth, setMcpOAuth] = useState<Record<string, McpOAuthStatus | null>>({});
   const [skillQuery, setSkillQuery] = useState('');
@@ -448,6 +462,22 @@ export function CapabilityAdmin({
     } finally {
       finish();
     }
+  };  const startSkillExample = (exampleId: string): void => {
+    const example = SKILL_EXAMPLES.find((item) => item.id === exampleId);
+    if (example === undefined) return;
+    setSkillCreator({
+      name: example.name,
+      description: localized(example.description),
+      body: localized(example.body),
+      root: skills?.roots[0] ?? '',
+    });
+    setSkillCreateError(null);
+  };
+
+  const startMcpExample = (exampleId: string): void => {
+    const example = MCP_EXAMPLES.find((item) => item.id === exampleId);
+    if (example === undefined) return;
+    setMcpEditor({ mode: 'add', entry: null, seed: example.seed });
   };
 
 
@@ -511,6 +541,8 @@ export function CapabilityAdmin({
         <p className="banner banner-error" role="alert">{error}</p>
       )}
       {notice === null ? null : <p className="settings-note" role="status">{notice}</p>}
+
+      {only === undefined ? null : <DeveloperNav active={only} onOpen={onOpenSection} />}
 
       {only === 'mcp' ? null : (
       <details
@@ -605,6 +637,35 @@ export function CapabilityAdmin({
                   {ui('cap.skills.create')}
                 </button>
               </div>
+
+              {skillCreator !== null ? null : (
+                <div className="settings-capability-examples" data-testid="settings-skill-examples">
+                  <div className="settings-capability-examples-copy">
+                    <strong>{ui('cap.skills.examples.title')}</strong>
+                    <p>{ui('cap.skills.examples.hint')}</p>
+                  </div>
+                  <div className="settings-capability-example-list">
+                    {SKILL_EXAMPLES.map((example) => (
+                      <button
+                        key={example.id}
+                        type="button"
+                        className={
+                          example.id === 'session-retro'
+                            ? 'settings-capability-example is-evolution'
+                            : 'settings-capability-example'
+                        }
+                        data-testid={`settings-skill-example-${example.id}`}
+                        title={localized(example.description)}
+                        disabled={busy !== null}
+                        onClick={() => startSkillExample(example.id)}
+                      >
+                        <span className="settings-capability-example-mark" aria-hidden="true">+</span>
+                        {localized(example.label)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {skills.warnings.length === 0 && skills.skipped.length === 0 ? null : (
                 <details className="settings-admin-diagnostics" data-testid="settings-skills-diagnostics">
@@ -1654,6 +1715,35 @@ export function CapabilityAdmin({
                 </>
               )}
 
+              {mcpEditor === null ? (
+                <div className="settings-capability-examples" data-testid="settings-mcp-examples">
+                  <div className="settings-capability-examples-copy">
+                    <strong>{ui('cap.mcp.examples.title')}</strong>
+                    <p>{ui('cap.mcp.examples.hint')}</p>
+                  </div>
+                  <div className="settings-capability-example-list">
+                    {MCP_EXAMPLES.map((example) => (
+                      <button
+                        key={example.id}
+                        type="button"
+                        className={
+                          example.id === 'own-server'
+                            ? 'settings-capability-example is-develop'
+                            : 'settings-capability-example'
+                        }
+                        data-testid={`settings-mcp-example-${example.id}`}
+                        title={localized(example.summary)}
+                        disabled={busy !== null}
+                        onClick={() => startMcpExample(example.id)}
+                      >
+                        <span className="settings-capability-example-mark" aria-hidden="true">+</span>
+                        {localized(example.label)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
               {mcpEditor === null || mcpEditor.mode !== 'add' ? (
                 <div className="settings-admin-install-actions">
                   <button
@@ -1668,9 +1758,10 @@ export function CapabilityAdmin({
                 </div>
               ) : (
                 <McpEditor
-                  key="mcp-add"
+                  key={`mcp-add-${mcpEditor.seed?.name ?? 'blank'}`}
                   mode="add"
                   entry={null}
+                  seed={mcpEditor.seed}
                   busy={busy === 'mcp-install'}
                   onCancel={() => setMcpEditor(null)}
                   onSubmit={(request) => {

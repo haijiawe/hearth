@@ -7,6 +7,7 @@
 // credential loss.
 import { useState } from 'react';
 import type { McpEntry, McpUpdateRequest } from '../../api/control/capabilityAdmin';
+import type { McpDraftSeed } from './capabilityExamples';
 import { t as ui } from '../../i18n';
 
 interface Draft {
@@ -20,17 +21,17 @@ interface Draft {
   timeoutMs: string;
 }
 
-function draftFrom(entry: McpEntry | null): Draft {
+function draftFrom(entry: McpEntry | null, seed?: McpDraftSeed): Draft {
   if (entry === null) {
     return {
-      name: '',
-      transport: '',
-      program: '',
-      args: '',
-      url: '',
-      env: '',
-      headers: '',
-      timeoutMs: '',
+      name: seed?.name ?? '',
+      transport: seed?.transport ?? '',
+      program: seed?.program ?? '',
+      args: seed?.args ?? '',
+      url: seed?.url ?? '',
+      env: seed?.env ?? '',
+      headers: seed?.headers ?? '',
+      timeoutMs: seed?.timeoutMs ?? '',
     };
   }
   return {
@@ -85,17 +86,20 @@ function headerPairs(value: string): { headers?: Record<string, string>; error?:
 export function McpEditor({
   mode,
   entry,
+  seed,
   busy,
   onCancel,
   onSubmit,
 }: {
   mode: 'add' | 'edit';
   entry: McpEntry | null;
+  /** Values an example fills into an empty add form; editing ignores it. */
+  seed?: McpDraftSeed;
   busy: boolean;
   onCancel: () => void;
   onSubmit: (request: McpUpdateRequest) => void;
 }) {
-  const [draft, setDraft] = useState<Draft>(() => draftFrom(entry));
+  const [draft, setDraft] = useState<Draft>(() => draftFrom(entry, seed));
   const [error, setError] = useState<string | null>(null);
   const update = (patch: Partial<Draft>): void => {
     setDraft((current) => ({ ...current, ...patch }));

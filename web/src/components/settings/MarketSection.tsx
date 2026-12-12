@@ -10,6 +10,7 @@
 // second click; an edited file makes the server refuse instead of deleting it.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { t as ui } from '../../i18n';
+import { DeveloperNav, type DeveloperSection } from './DeveloperNav';
 import type {
   MarketBundle,
   MarketMutationReply,
@@ -42,10 +43,12 @@ function bundleKey(bundle: MarketBundle): string {
 export function MarketSection({
   client,
   onChanged,
+  onOpenSection,
   embedded = false,
 }: {
   client: MarketClient;
   onChanged?: () => void;
+  onOpenSection?: (section: DeveloperSection) => void;
   /** The settings section already carries the title and lead. */
   embedded?: boolean;
 }) {
@@ -57,6 +60,7 @@ export function MarketSection({
   const [index, setIndex] = useState('');
   const [query, setQuery] = useState('');
   const [removing, setRemoving] = useState<string | null>(null);
+  const [copied, setCopied] = useState<string | null>(null);
   const busyRef = useRef<string | null>(null);
   const live = useRef(true);
 
@@ -67,6 +71,12 @@ export function MarketSection({
     };
   }, []);
 
+  useEffect(() => {
+    if (copied === null) return;
+    const timer = window.setTimeout(() => setCopied(null), 1600);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+
   const start = (key: string): boolean => {
     if (busyRef.current !== null) return false;
     busyRef.current = key;
@@ -74,6 +84,15 @@ export function MarketSection({
     setError(null);
     setNotice(null);
     return true;
+  };
+
+  const copyCommand = async (command: string) => {
+    try {
+      await navigator.clipboard.writeText(command);
+      setCopied(command);
+    } catch {
+      setError(ui('market.dev.copyFailed'));
+    }
   };
 
   const finish = (): void => {
@@ -206,6 +225,8 @@ export function MarketSection({
       )}
       {notice === null ? null : <p className="settings-note" role="status">{notice}</p>}
 
+      {embedded ? <DeveloperNav active="market" onOpen={onOpenSection} /> : null}
+
       <div className="settings-admin-toolbar settings-market-toolbar">
         <div className="settings-admin-stats">
           <span className="settings-admin-stat">
@@ -261,6 +282,36 @@ export function MarketSection({
         </button>
       </div>
       <p className="settings-admin-hint">{ui('market.boundary')}</p>
+
+      <div className="settings-market-develop" data-testid="settings-market-develop">
+        <div className="settings-market-develop-copy">
+          <strong>{ui('market.dev.title')}</strong>
+          <p>{ui('market.dev.lead')}</p>
+        </div>
+        <div className="settings-market-develop-commands">
+          <button
+            type="button"
+            className="settings-market-command"
+            onClick={() => void copyCommand('agent-evolution plugin new hello')}
+          >
+            <code>agent-evolution plugin new hello</code>
+            <span>{copied === 'agent-evolution plugin new hello' ? ui('market.dev.copied') : ui('market.dev.copy')}</span>
+          </button>
+          <button
+            type="button"
+            className="settings-market-command"
+            onClick={() => void copyCommand(`agent-evolution plugin call hello hello --args '{"name":"world"}'`)}
+          >
+            <code>{`agent-evolution plugin call hello hello --args '{"name":"world"}'`}</code>
+            <span>
+              {copied === `agent-evolution plugin call hello hello --args '{"name":"world"}'`
+                ? ui('market.dev.copied')
+                : ui('market.dev.copy')}
+            </span>
+          </button>
+        </div>
+        <p className="settings-admin-hint">{ui('market.dev.boundary')}</p>
+      </div>
 
       {results === null ? null : (
         <div className="settings-market-block">
