@@ -1652,7 +1652,7 @@ agent-evolution mcp install --name <name> [--transport stdio|http]
                             [--command <program>] [--arg <value>]...
                             [--url <url>] [--env <K=V>]... [--header <K=V>]...
                             [--timeout-ms <n>]
-agent-evolution mcp update <name> [--transport stdio|http]
+agent-evolution mcp update <name> [--new-name <name>] [--transport stdio|http]
                            [--command <program>] [--arg <value>]...
                            [--url <url>] [--env <K=V>]... [--header <K=V>]...
                            [--timeout-ms <n>]
@@ -1674,8 +1674,9 @@ agent-evolution mcp logout <server>
 
 `update <name>` 替换一条的可编辑字段：`transport`、`command`/`arg`、`url`、
 `env`、`header` 与 `timeoutMs`。`--command`/`--arg` 或 `--url` 仍然至少给一个；
-`disabled` 与 `oauth` 原样保留，因此改命令不会悄悄丢掉授权。名称是身份，不支持
-改名；写入路径与 `install` 共用同一套加锁、整份校验与备份。
+`disabled` 与 `oauth` 原样保留，因此改命令不会悄悄丢掉授权。可选的
+`--new-name` 会在冲突检查后迁移条目键；与其他服务器重名时拒绝。不传时名称
+仍是身份，保持不动。写入路径与 `install` 共用同一套加锁、整份校验与备份。
 
 ```json
 {

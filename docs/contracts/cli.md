@@ -1954,7 +1954,7 @@ agent-evolution mcp install --name <name> [--transport stdio|http]
                             [--command <program>] [--arg <value>]...
                             [--url <url>] [--env <K=V>]... [--header <K=V>]...
                             [--timeout-ms <n>]
-agent-evolution mcp update <name> [--transport stdio|http]
+agent-evolution mcp update <name> [--new-name <name>] [--transport stdio|http]
                            [--command <program>] [--arg <value>]...
                            [--url <url>] [--env <K=V>]... [--header <K=V>]...
                            [--timeout-ms <n>]
@@ -1980,9 +1980,10 @@ replaces the file atomically. A failed validation leaves the old file in place.
 `update <name>` replaces one entry's editable fields: `transport`,
 `command`/`arg`, `url`, `env`, `header` and `timeoutMs`. It still needs either
 `--command`/`--arg` or `--url`; `disabled` and `oauth` are left alone, so saving a
-command cannot silently drop an authorization. The name is the identity and
-cannot be changed; the write path shares install's lock, whole-config validation
-and backup.
+command cannot silently drop an authorization. `--new-name` moves the entry key
+after a conflict check; a name already used by another server is refused. Without
+it the name is the identity and stays fixed. The write path shares install's
+lock, whole-config validation and backup.
 
 ```json
 {

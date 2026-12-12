@@ -135,6 +135,9 @@ export function McpEditor({
     setError(null);
     onSubmit({
       name,
+      ...(mode === 'edit' && entry !== null && name !== entry.name
+        ? { newName: name }
+        : {}),
       ...(draft.transport === '' ? {} : { transport: draft.transport }),
       ...(program === '' ? {} : { command: [program, ...command] }),
       ...(draft.url.trim() === '' ? {} : { url: draft.url.trim() }),
@@ -182,7 +185,6 @@ export function McpEditor({
           <input
             className="input"
             value={draft.name}
-            readOnly={mode === 'edit'}
             placeholder={ui('cap.mcp.name.placeholder')}
             data-testid="settings-mcp-editor-name"
             onChange={(event) => update({ name: event.target.value })}
@@ -265,6 +267,9 @@ export function McpEditor({
       </div>
 
       <p className="settings-admin-hint">{ui('cap.mcp.editor.hint')}</p>
+      {mode === 'edit' ? (
+        <p className="settings-admin-hint">{ui('cap.mcp.editor.renameHint')}</p>
+      ) : null}
       <div className="settings-admin-install-actions">
         <button
           type="submit"

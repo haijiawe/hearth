@@ -1071,15 +1071,6 @@ export function SettingsPage({
               lead={ui('settings.skills.lead')}
               active={activeSection === 'skills'}
             >
-              <CapabilityLists
-                report={report.report}
-                loading={report.loading}
-                error={report.error}
-                only={['skills']}
-                onRetry={() => {
-                  setReportSeq((n) => n + 1);
-                }}
-              />
               <CapabilityAdmin
                 only="skills"
                 client={clientFor()}
@@ -1096,15 +1087,6 @@ export function SettingsPage({
               lead={ui('settings.mcp.lead')}
               active={activeSection === 'mcp'}
             >
-              <CapabilityLists
-                report={report.report}
-                loading={report.loading}
-                error={report.error}
-                only={['mcp']}
-                onRetry={() => {
-                  setReportSeq((n) => n + 1);
-                }}
-              />
               <CapabilityAdmin
                 only="mcp"
                 client={clientFor()}

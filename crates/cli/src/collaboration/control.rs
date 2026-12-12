@@ -16,9 +16,10 @@ use std::sync::Mutex;
 use agent_evolution_server::control_route::{
     Admin, GithubCredentialStatus, MarketInstallRequest, MarketMutationReply, MarketReport,
     MarketSearchReply, MarketSearchRequest, McpInstallRequest, McpReport, McpUpdateRequest,
-    MutationReply, PrPublishReply, PrPublishRequest, Problem, PromptReply, SkillInstallRequest,
-    SkillUpdateRequest, SkillsReport, SubagentSpawnReply, SubagentSpawnRequest, TeamDispatchReply,
-    TeamDispatchRequest, TeamRoster, TeamRosterEntry, TeamStopReply,
+    MutationReply, PrPublishReply, PrPublishRequest, Problem, PromptReply, SkillDetail,
+    SkillInstallRequest, SkillRootsUpdateRequest, SkillUpdateRequest, SkillsReport,
+    SubagentSpawnReply, SubagentSpawnRequest, TeamDispatchReply, TeamDispatchRequest, TeamRoster,
+    TeamRosterEntry, TeamStopReply,
 };
 
 /// The binary to re-enter. `current_exe` is the CLI itself when `agent-evolution web`
@@ -402,6 +403,14 @@ impl Admin for Control {
         crate::skillcmd::catalog().map_err(Problem::Io)
     }
 
+    fn skill_detail(&self, name: &str) -> Result<SkillDetail, Problem> {
+        crate::skillcmd::detail(name).map_err(map_capability_error)
+    }
+
+    fn set_skill_roots(&self, request: &SkillRootsUpdateRequest) -> Result<SkillsReport, Problem> {
+        crate::skillcmd::set_roots(request).map_err(map_capability_error)
+    }
+
     fn set_skill_enabled(&self, name: &str, enabled: bool) -> Result<MutationReply, Problem> {
         crate::skillcmd::set_enabled(name, enabled).map_err(map_capability_error)
     }
@@ -411,7 +420,7 @@ impl Admin for Control {
         name: &str,
         request: &SkillUpdateRequest,
     ) -> Result<MutationReply, Problem> {
-        crate::skillcmd::update_description(name, request).map_err(map_capability_error)
+        crate::skillcmd::update(name, request).map_err(map_capability_error)
     }
 
     fn install_skill(&self, request: &SkillInstallRequest) -> Result<MutationReply, Problem> {

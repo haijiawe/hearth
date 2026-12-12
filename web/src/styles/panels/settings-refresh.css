@@ -2537,6 +2537,15 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
+  flex-wrap: wrap;
+}
+
+.settings-admin-editor-head p {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--muted);
+  font-size: 10px;
+  overflow-wrap: anywhere;
 }
 
 .settings-admin-editor-head strong {
@@ -2568,6 +2577,11 @@
   resize: vertical;
   font-family: var(--mono);
   font-size: 10.5px;
+}
+
+.settings-admin-editor .settings-admin-textarea.is-body {
+  min-height: 260px;
+  line-height: 1.55;
 }
 
 @media (max-width: 620px) {

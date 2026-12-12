@@ -294,7 +294,7 @@ workspace 相对路径，用同一棵远端文件面直接打开。`web` 保存�
 
 `market` 是本地 bundle 分发，不接任何账号或在线商店。索引 URL 由操作者提供，安装只写 `<dataDir>/market`。bundle 是 gzip tar；索引发布 SHA-256 与 size，摘要不符、被截断或超过声明大小的包不会进入 `bundles/`。安装不执行包里的脚本；插件只有在 `plugin start` / `plugin call` 时才会作为独立进程启动。
 
-设置页把能力拆成四节：「能力总览」只读汇总，「技能」与「MCP」各自独立，「插件市场」单独一节。技能面板可以启停、从本地目录安装，并编辑单个技能 frontmatter 里的 `description`；改描述只动那一样，正文和脚本逐字节保留，停用技能写回 `SKILL.md.disabled`，写完会重新扫描，扫描器不接受就恢复原文件。MCP 面板可以启停、添加、编辑和删除；编辑覆盖 `transport`、`command`、`url`、`env`、`headers`、`timeoutMs`，`disabled` 与 `oauth` 原样保留，删除需要第二次确认。市场面板读自 `<dataDir>/market`，搜索与安装使用同一份由操作者填写的索引 URL，卸载同样拒绝被编辑过的文件。界面走 `/api/skills`、`/api/mcp`、`/api/market` 路由，不另建商店，也不保存账号。
+设置页把能力拆成四节：「能力总览」只读汇总，「技能」与「MCP」各自独立，「插件市场」单独一节。技能面板可以启停、从本地目录安装、编辑扫描根和单个技能；编辑器读取 `SKILL.md` 正文，保存 `name`、`description` 与正文，未知 frontmatter 字段、注释、BOM 和换行风格保持原样。改技能名会**同时移动技能目录并更新 frontmatter**，和 VS Code / Claude Code 的 Agent Skills 身份规则一致；目标目录已存在就拒绝。扫描根只接受绝对路径或 `~` 开头的路径，留空回到默认的 `<dataDir>/skills`。停用技能写回 `SKILL.md.disabled`，写完会重新扫描，扫描器不接受就恢复原文件和目录。MCP 面板可以启停、添加、编辑和删除；编辑覆盖 `transport`、`command`、`url`、`env`、`headers`、`timeoutMs`，也可以修改服务器 ID——条目会在冲突检查后迁移键，`disabled` 与 `oauth` 原样保留，删除需要第二次确认。市场面板读自 `<dataDir>/market`，搜索与安装使用同一份由操作者填写的索引 URL，卸载同样拒绝被编辑过的文件。界面走 `/api/skills`、`/api/mcp`、`/api/market` 路由，不另建商店，也不保存账号。
 
 ```text
 agent-evolution market list
@@ -305,7 +305,7 @@ agent-evolution market remove hello
 agent-evolution market pack examples/plugins/hello --out dist
 ```
 
-版本要求是精确版本或 `*`；区间被拒绝，`*` 只在索引里该名字恰好一个版本时成立。`remove` 只删安装记录里的文件，任何文件被改过就拒绝；`verify` 报告摘要不再匹配的文件。信任边界是操作者选的索引 URL，不是 DSH 账号，也没有签名层。
+版本要求是精确版本或 `*`；区间被拒绝，`*` 只在索引里该名字恰好一个版本时成立。`remove` 只删安装记录里的文件，任何文件被改过就拒绝；`verify` 报告摘要不再匹配的文件。信任边界是操作者选的索引 URL，不是任何第三方账号，也没有签名层。
 
 技能与插件都是**数据不是代码**：技能不许 import 任何 crate；插件不启动就不跑它的代码。
 

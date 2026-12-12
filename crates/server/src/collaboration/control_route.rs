@@ -231,6 +231,21 @@ pub struct SkillsReport {
     pub skills: Vec<SkillEntry>,
 }
 
+/// One skill loaded for the inline editor. `body` excludes the frontmatter but
+/// keeps the original markdown; the writer preserves the fields it does not
+/// edit.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillDetail {
+    pub name: String,
+    pub description: String,
+    pub body: String,
+    pub root: String,
+    pub dir: String,
+    pub path: String,
+    pub enabled: bool,
+}
+
 /// One configured MCP server. `problem` is the config validator's own line when
 /// this entry cannot be dialled; an entry with a problem stays listed.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -295,14 +310,17 @@ pub struct McpInstallRequest {
     pub timeout_ms: i32,
 }
 
-/// Replace the editable fields of one MCP server. The name is the identity and
-/// is never changed by this request; OAuth settings and other fields the panel
-/// does not show stay as they are.
+/// Replace the editable fields of one MCP server. `new_name` moves the entry key
+/// after a conflict check; `disabled` and `oauth` stay as the entry had them.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpUpdateRequest {
     #[serde(default)]
     pub name: String,
+    /// Empty keeps the current name. Non-empty renames the entry and is rejected
+    /// when another server already uses that name.
+    #[serde(default)]
+    pub new_name: String,
     #[serde(default)]
     pub transport: String,
     #[serde(default)]
@@ -317,13 +335,27 @@ pub struct McpUpdateRequest {
     pub timeout_ms: i32,
 }
 
-/// Edit the description the model sees for one skill. The body and the name are
-/// not touched: this is metadata in `SKILL.md`, not a rewrite of the skill.
+/// Edit one skill. `body` is the markdown after the frontmatter; omitted leaves
+/// the body untouched. `new_name` moves the directory and updates both the
+/// frontmatter name and the scanner-visible identity.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillUpdateRequest {
     #[serde(default)]
     pub description: String,
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub new_name: String,
+}
+
+/// Replace the ordered set of directories the skill scanner walks. Empty means
+/// the default `<dataDir>/skills`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillRootsUpdateRequest {
+    #[serde(default)]
+    pub roots: Vec<String>,
 }
 
 /// One row in the local market. Installed rows and index rows share this shape:
@@ -458,10 +490,25 @@ pub trait Admin: Send + Sync {
     /// Enabled and disabled skills under the configured roots.
     fn skills(&self) -> Result<SkillsReport, Problem>;
 
+    /// Read one skill's markdown body for the inline editor.
+    fn skill_detail(&self, _name: &str) -> Result<SkillDetail, Problem> {
+        Err(Problem::Io(
+            "skill editing is not available in this process".to_string(),
+        ))
+    }
+
+    /// Replace the directories the scanner walks.
+    fn set_skill_roots(&self, _request: &SkillRootsUpdateRequest) -> Result<SkillsReport, Problem> {
+        Err(Problem::Io(
+            "skill root editing is not available in this process".to_string(),
+        ))
+    }
+
     /// Rename `SKILL.md` in either direction. Never deletes a skill.
     fn set_skill_enabled(&self, name: &str, enabled: bool) -> Result<MutationReply, Problem>;
 
-    /// Rewrite the frontmatter description of one skill; the body is preserved.
+    /// Edit name, description or body of one skill. A name change moves the
+    /// directory; the body keeps everything after the frontmatter.
     fn update_skill(
         &self,
         _name: &str,

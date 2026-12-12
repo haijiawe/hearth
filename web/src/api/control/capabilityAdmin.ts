@@ -16,6 +16,16 @@ export interface SkillsReport {
   skills: SkillEntry[];
 }
 
+export interface SkillDetail {
+  name: string;
+  description: string;
+  body: string;
+  root: string;
+  dir: string;
+  path: string;
+  enabled: boolean;
+}
+
 export interface McpEntry {
   name: string;
   transport: string;
@@ -47,6 +57,14 @@ export interface SkillInstallRequest {
 
 export interface SkillUpdateRequest {
   description: string;
+  /** The markdown after the frontmatter; omitted leaves the body alone. */
+  body?: string;
+  /** Non-empty moves the directory and frontmatter name together. */
+  newName?: string;
+}
+
+export interface SkillRootsUpdateRequest {
+  roots: string[];
 }
 
 export interface McpInstallRequest {
@@ -61,6 +79,8 @@ export interface McpInstallRequest {
 
 export interface McpUpdateRequest {
   name: string;
+  /** Non-empty moves the entry key after a conflict check. */
+  newName?: string;
   transport?: string;
   command?: string[];
   url?: string;
@@ -110,6 +130,22 @@ export function parseSkills(value: unknown): SkillsReport {
     });
   }
   return { roots: strings(body.roots), skills };
+}
+
+export function parseSkillDetail(value: unknown): SkillDetail | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const row = value as Record<string, unknown>;
+  const name = text(row.name);
+  if (name === '') return null;
+  return {
+    name,
+    description: text(row.description),
+    body: text(row.body),
+    root: text(row.root),
+    dir: text(row.dir),
+    path: text(row.path),
+    enabled: row.enabled !== false,
+  };
 }
 
 export function parseMcp(value: unknown): McpReport {

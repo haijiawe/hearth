@@ -24,7 +24,9 @@ use agent_evolution_skill::{Set as SkillSet, Skill};
 
 use crate::one_line;
 
-use agent_evolution_server::control_route::SkillUpdateRequest;
+use agent_evolution_server::control_route::{
+    SkillDetail, SkillRootsUpdateRequest, SkillUpdateRequest, SkillsReport,
+};
 
 const EXIT_OK: i32 = 0;
 const EXIT_FAILURE: i32 = 1;
@@ -765,10 +767,88 @@ pub fn set_enabled(
     })
 }
 
-/// Rewrite the `description` line in a skill's frontmatter and keep the body
-/// byte-for-byte apart from newline normalisation. A write that would make the
-/// scanner reject the skill is rolled back rather than leaving a hidden skill.
-pub fn update_description(
+/// Load one skill's body for the inline editor. The list response stays small;
+/// only the skill the operator opens reads its file.
+pub fn detail(name: &str) -> std::result::Result<SkillDetail, String> {
+    let report = catalog()?;
+    let entry = report
+        .skills
+        .iter()
+        .find(|skill| skill.name == name)
+        .ok_or_else(|| format!("no skill named {name:?}"))?;
+    let path = PathBuf::from(&entry.path);
+    let data = std::fs::read_to_string(&path)
+        .map_err(|error| format!("read {}: {error}", path.display()))?;
+    Ok(SkillDetail {
+        name: entry.name.clone(),
+        description: entry.description.clone(),
+        body: body_of(&data),
+        root: entry.root.clone(),
+        dir: entry.dir.clone(),
+        path: entry.path.clone(),
+        enabled: entry.enabled,
+    })
+}
+
+/// Replace the scan roots. Empty means "use `<dataDir>/skills`"; only absolute
+/// paths and `~` paths are accepted, because a relative root would change meaning
+/// with the process working directory.
+pub fn set_roots(request: &SkillRootsUpdateRequest) -> std::result::Result<SkillsReport, String> {
+    let mut roots = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for raw in &request.roots {
+        let root = raw.trim();
+        if root.is_empty() {
+            return Err("skill roots must not contain an empty entry".to_string());
+        }
+        if !(Path::new(root).is_absolute()
+            || root == "~"
+            || root.starts_with("~/")
+            || root.starts_with("~\\"))
+        {
+            return Err(format!(
+                "skill root {root:?} must be an absolute path or start with ~"
+            ));
+        }
+        if root.chars().any(|ch| (ch as u32) < 0x20 || ch == '\u{7f}') {
+            return Err(format!("skill root {root:?} contains a control character"));
+        }
+        let key = root.replace('\\', "/").to_lowercase();
+        if !seen.insert(key) {
+            return Err(format!("skill root {root:?} is listed more than once"));
+        }
+        roots.push(root.to_string());
+    }
+
+    crate::configio::patch_root(|raw| {
+        let object = raw
+            .as_object_mut()
+            .ok_or_else(|| "config.json is not an object".to_string())?;
+        let skills = object
+            .entry("skills".to_string())
+            .or_insert_with(|| serde_json::json!({}));
+        let skills = skills
+            .as_object_mut()
+            .ok_or_else(|| "config.json: skills is not an object".to_string())?;
+        let mut empty = false;
+        if roots.is_empty() {
+            skills.remove("roots");
+            empty = skills.is_empty();
+        } else {
+            skills.insert("roots".to_string(), serde_json::json!(roots));
+        }
+        if empty {
+            object.remove("skills");
+        }
+        Ok(())
+    })?;
+    catalog()
+}
+
+/// Save description, body and optionally the name of one skill. A name change is
+/// a directory move plus a frontmatter rewrite, done atomically enough that a
+/// failure restores the original file and directory.
+pub fn update(
     name: &str,
     request: &SkillUpdateRequest,
 ) -> std::result::Result<agent_evolution_server::control_route::MutationReply, String> {
@@ -786,69 +866,184 @@ pub fn update_description(
         .iter()
         .find(|skill| skill.name == name)
         .ok_or_else(|| format!("no skill named {name:?}"))?;
-    let path = PathBuf::from(&entry.path);
-    let original = std::fs::read_to_string(&path)
-        .map_err(|error| format!("read {}: {error}", path.display()))?;
-    let next = rewrite_description(&original, &description)?;
-    atomic_write(&path, next.as_bytes())?;
+    let old_path = PathBuf::from(&entry.path);
+    let original = std::fs::read_to_string(&old_path)
+        .map_err(|error| format!("read {}: {error}", old_path.display()))?;
+    let body = request
+        .body
+        .as_deref()
+        .map(normalize_body)
+        .unwrap_or_else(|| body_of(&original));
 
-    // The scanner is the authority for an enabled skill; a disabled one is only
-    // present in the catalogue, so its description is read back from the file.
-    let accepted = catalog()
-        .map(|after| {
-            let present = after
-                .skills
-                .iter()
-                .any(|skill| skill.name == name && skill.enabled == entry.enabled);
-            present
-                && if entry.enabled {
-                    after
-                        .skills
-                        .iter()
-                        .any(|skill| skill.name == name && skill.description == description)
-                } else {
-                    frontmatter_field(&path, "description").as_deref() == Some(description.as_str())
-                }
-        })
-        .unwrap_or(false);
-    if !accepted {
-        atomic_write(&path, original.as_bytes())?;
+    let requested = request.new_name.trim();
+    let final_name = if requested.is_empty() || requested == entry.name {
+        entry.name.clone()
+    } else {
+        validate_new_name(requested)?;
+        requested.to_string()
+    };
+    let old_dir = PathBuf::from(&entry.dir);
+    let new_dir = old_dir.with_file_name(&final_name);
+    let moving = final_name != entry.name && new_dir != old_dir;
+    if moving && new_dir.exists() {
         return Err(format!(
-            "the scanner rejected the edited {}; the original file was restored",
-            path.display()
+            "a skill directory named {final_name:?} already exists at {}",
+            new_dir.display()
         ));
     }
+
+    let next = rewrite_skill(&original, &description, &body, &final_name)?;
+    atomic_write(&old_path, next.as_bytes())?;
+    if moving {
+        if let Err(error) = std::fs::rename(&old_dir, &new_dir) {
+            let _ = atomic_write(&old_path, original.as_bytes());
+            return Err(format!(
+                "rename {} to {}: {error}; the original file was restored",
+                old_dir.display(),
+                new_dir.display()
+            ));
+        }
+    }
+
+    let path = if moving {
+        new_dir.join(old_path.file_name().unwrap_or_default())
+    } else {
+        old_path.clone()
+    };
+    let verified = verify_update(entry, &final_name, &description, &body, &path);
+    if let Err(message) = verified {
+        if moving {
+            let _ = std::fs::rename(&new_dir, &old_dir);
+        }
+        let _ = atomic_write(&old_path, original.as_bytes());
+        return Err(format!("{message}; the original skill was restored"));
+    }
+
+    let action = if moving {
+        format!("renamed {name} to {final_name} and updated its content")
+    } else {
+        format!("updated {final_name}")
+    };
     Ok(agent_evolution_server::control_route::MutationReply {
-        name: name.to_string(),
+        name: final_name,
         enabled: entry.enabled,
-        message: format!("updated the description of {name}"),
+        message: action,
     })
 }
 
-fn rewrite_description(data: &str, description: &str) -> std::result::Result<String, String> {
+fn verify_update(
+    before: &agent_evolution_server::control_route::SkillEntry,
+    name: &str,
+    description: &str,
+    body: &str,
+    path: &Path,
+) -> std::result::Result<(), String> {
+    let after = catalog()?;
+    let found = after
+        .skills
+        .iter()
+        .find(|skill| skill.name == name && skill.enabled == before.enabled)
+        .ok_or_else(|| {
+            format!(
+                "the scanner no longer accepts {name:?}; check the frontmatter and the directory name"
+            )
+        })?;
+    if found.description != description {
+        return Err(format!(
+            "the scanner read back a different description for {name:?}"
+        ));
+    }
+    let data = std::fs::read_to_string(path)
+        .map_err(|error| format!("read back {}: {error}", path.display()))?;
+    if body_of(&data).trim_end_matches('\n') != body.trim_end_matches('\n') {
+        return Err(format!(
+            "the body written to {} did not round-trip",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn normalize_body(body: &str) -> String {
+    body.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .trim_start_matches('\n')
+        .trim_end_matches('\n')
+        .to_string()
+}
+
+fn body_of(data: &str) -> String {
+    let normalized = data
+        .strip_prefix('\u{feff}')
+        .unwrap_or(data)
+        .replace("\r\n", "\n");
+    let lines: Vec<&str> = normalized.split('\n').collect();
+    if lines.first().map(|line| line.trim()) != Some("---") {
+        return normalized;
+    }
+    let Some(close) = lines
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find(|(_, line)| line.trim() == "---")
+        .map(|(index, _)| index)
+    else {
+        return normalized;
+    };
+    lines[(close + 1)..]
+        .join("\n")
+        .trim_start_matches('\n')
+        .to_string()
+}
+
+fn validate_new_name(name: &str) -> std::result::Result<(), String> {
+    if name.len() > 64 {
+        return Err("a skill name is limited to 64 characters".to_string());
+    }
+    if name.starts_with('-') || name.ends_with('-') {
+        return Err("a skill name cannot start or end with a hyphen".to_string());
+    }
+    if !name
+        .chars()
+        .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')
+    {
+        return Err(
+            "a skill name uses lowercase letters, digits and hyphens only; the directory is renamed to match"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// Rebuild `SKILL.md` with the edited name, description and body. Unknown scalar
+/// fields, comments and the original newline style are preserved; the body is
+/// everything after the closing fence.
+fn rewrite_skill(
+    data: &str,
+    description: &str,
+    body: &str,
+    name: &str,
+) -> std::result::Result<String, String> {
     let crlf = data.contains("\r\n");
-    let (bom, body) = match data.strip_prefix('\u{feff}') {
+    let (bom, rest) = match data.strip_prefix('\u{feff}') {
         Some(rest) => ("\u{feff}", rest),
         None => ("", data),
     };
-    let normalized = body.replace("\r\n", "\n");
-    let lines: Vec<String> = normalized.split('\n').map(str::to_string).collect();
+    let normalized = rest.replace("\r\n", "\n");
+    let lines: Vec<&str> = normalized.split('\n').collect();
+    let body = normalize_body(body);
     let fence = lines
         .first()
         .map(|line| line.trim() == "---")
         .unwrap_or(false);
     if !fence {
-        let mut rebuilt = vec![
-            "---".to_string(),
+        let mut fields = vec![
+            format!("name: {name}"),
             format!("description: {description}"),
-            "---".to_string(),
-            String::new(),
         ];
-        rebuilt.extend(lines);
-        return Ok(format!(
-            "{bom}{}",
-            rebuilt.join(if crlf { "\r\n" } else { "\n" })
-        ));
+        fields.shrink_to_fit();
+        let rebuilt = format!("---\n{}\n---{}", fields.join("\n"), body_block(&body));
+        return Ok(prefix_eol(bom, rebuilt, crlf));
     }
     let close = lines
         .iter()
@@ -858,33 +1053,57 @@ fn rewrite_description(data: &str, description: &str) -> std::result::Result<Str
         .map(|(index, _)| index)
         .ok_or_else(|| "frontmatter is not closed by a second --- line".to_string())?;
 
-    let mut rebuilt: Vec<String> = Vec::with_capacity(lines.len() + 1);
-    rebuilt.push(lines[0].clone());
-    let mut replaced = false;
+    let mut fields: Vec<String> = Vec::new();
+    let mut has_name = false;
+    let mut has_description = false;
     let mut skipping_continuation = false;
     for line in &lines[1..close] {
-        if line.trim_start().starts_with("description:") {
-            rebuilt.push(format!("description: {description}"));
-            replaced = true;
-            skipping_continuation = true;
-            continue;
-        }
         if skipping_continuation {
             if line.starts_with(' ') || line.starts_with('\t') || line.trim().is_empty() {
                 continue;
             }
             skipping_continuation = false;
         }
-        rebuilt.push(line.clone());
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("name:") {
+            fields.push(format!("name: {name}"));
+            has_name = true;
+            skipping_continuation = true;
+            continue;
+        }
+        if trimmed.starts_with("description:") {
+            fields.push(format!("description: {description}"));
+            has_description = true;
+            skipping_continuation = true;
+            continue;
+        }
+        fields.push(line.to_string());
     }
-    if !replaced {
-        rebuilt.push(format!("description: {description}"));
+    if !has_name {
+        fields.insert(0, format!("name: {name}"));
     }
-    rebuilt.extend(lines[close..].iter().cloned());
-    Ok(format!(
-        "{bom}{}",
-        rebuilt.join(if crlf { "\r\n" } else { "\n" })
-    ))
+    if !has_description {
+        fields.push(format!("description: {description}"));
+    }
+    let rebuilt = format!("---\n{}\n---{}", fields.join("\n"), body_block(&body));
+    Ok(prefix_eol(bom, rebuilt, crlf))
+}
+
+fn body_block(body: &str) -> String {
+    if body.is_empty() {
+        "\n".to_string()
+    } else {
+        format!("\n\n{body}\n")
+    }
+}
+
+fn prefix_eol(bom: &str, text: String, crlf: bool) -> String {
+    let text = if crlf {
+        text.replace('\n', "\r\n")
+    } else {
+        text
+    };
+    format!("{bom}{text}")
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> std::result::Result<(), String> {
@@ -1117,7 +1336,8 @@ mod tests {
     #[test]
     fn rewrite_description_keeps_the_body_and_the_line_endings() {
         let original = "---\r\nname: office\r\ndescription: old\r\n---\r\n# Body\r\nkeep me\r\n";
-        let next = rewrite_description(original, "new words").expect("rewrite");
+        let next =
+            rewrite_skill(original, "new words", "# Body\nkeep me", "office").expect("rewrite");
         assert!(next.contains("description: new words"));
         assert!(next.contains("# Body\r\nkeep me\r\n"), "{next:?}");
         assert!(
@@ -1129,19 +1349,31 @@ mod tests {
     #[test]
     fn rewrite_description_replaces_a_folded_value() {
         let original = "---\nname: office\ndescription: old\n  still old\n---\nbody\n";
-        let next = rewrite_description(original, "new").expect("rewrite");
+        let next = rewrite_skill(original, "new", "body", "office").expect("rewrite");
         assert!(next.contains("description: new\n"));
         assert!(!next.contains("still old"), "{next:?}");
-        assert!(next.ends_with("---\nbody\n"));
+        assert!(next.ends_with("---\n\nbody\n"));
     }
 
     #[test]
     fn rewrite_description_adds_frontmatter_and_keeps_the_bom() {
         let original = "\u{feff}# No frontmatter\nbody\n";
-        let next = rewrite_description(original, "new").expect("rewrite");
+        let next =
+            rewrite_skill(original, "new", "# No frontmatter\nbody", "office").expect("rewrite");
         assert!(next.starts_with("\u{feff}---\n"), "{next:?}");
         assert!(next.contains("description: new\n"));
         assert!(next.contains("# No frontmatter\nbody\n"), "{next:?}");
+    }
+
+    #[test]
+    fn rewrite_skill_changes_the_name_and_keeps_unknown_fields() {
+        let original = "---\nname: old\ndescription: old\nallowed-tools: Read\n# note\n---\nbody\n";
+        let next = rewrite_skill(original, "new description", "body", "new-name").expect("rewrite");
+        assert!(next.contains("name: new-name"));
+        assert!(next.contains("description: new description"));
+        assert!(next.contains("allowed-tools: Read"));
+        assert!(next.contains("# note"));
+        assert!(next.ends_with("---\n\nbody\n"));
     }
 
     #[test]

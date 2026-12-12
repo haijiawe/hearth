@@ -2496,15 +2496,25 @@ descending. A machine with no sessions answers an empty list with a note — tha
 is a fact, not an error. The route makes no network call and never claims to
 list what a provider offers.
 
-### 4.71 `GET /api/skills`
+### 4.71 `GET /api/skills`, `GET /api/skills/{name}` and `PUT /api/skills`
 
-The skills the CLI scanner and the disabled-file scan can see.
-`200` answers `{"roots":[…],"skills":[{"name","description","root","dir",
-"path","enabled"}]}`. An enabled skill's `path` is `SKILL.md`; a disabled one's
-is `SKILL.md.disabled`. `description` is read from the frontmatter of whichever
-file backs the entry, so a disabled skill still shows its description. `roots`
-are display-only. A server with no CLI answers `501 not_implemented`; a scanner
-failure is `500`, not an empty roster.
+The skills the CLI scanner and the disabled-file scan can see. `GET /api/skills`
+answers `{"roots":[…],"skills":[{"name","description","root","dir","path",
+"enabled"}]}`. An enabled skill's `path` is `SKILL.md`; a disabled one's is
+`SKILL.md.disabled`. `description` is read from the frontmatter of whichever file
+backs the entry, so a disabled skill still shows its description.
+
+`GET /api/skills/{name}` reads one skill body for the inline editor and answers
+`{"name","description","body","root","dir","path","enabled"}`. `body` is the
+markdown after the frontmatter, without the fences. The list route does not carry
+bodies, so one response never contains every skill's scripts.
+
+`PUT /api/skills` replaces the scan roots. Body `{"roots":["D:\\skills",
+"~/shared-skills"]}`; only absolute paths or paths starting with `~` are accepted,
+and empty entries, control characters and duplicates are refused. An empty array
+removes `skills.roots` and returns to `<dataDir>/skills`. `200` answers the roster
+already rescanned with the new roots; `422` means an invalid path. A server with no
+CLI answers `501 not_implemented`; a scanner failure is `500`, not an empty roster.
 
 ### 4.72 `POST /api/skills/install`
 
@@ -2527,13 +2537,17 @@ enabled skill (disable) or no disabled copy (enable) has that name. The change
 is visible to **new** sessions; a running session keeps the tool list it
 started with.
 
-`PUT` rewrites only the `description` line in the frontmatter. Body
-`{"description":"…"}`; an empty description is `422`. The name is not editable,
-the body and the scripts are left byte-for-byte, and the file keeps its BOM and
-CRLF/LF style. A disabled skill is edited in `SKILL.md.disabled` and stays
-disabled. The written file is re-read and re-scanned; if the scanner no longer
-accepts it, the original bytes are restored and the route fails. `404` means no
-such skill; `501` means no CLI.
+`PUT` saves one skill. Body `{"description":"…","body":"…","newName":"new-name"}`;
+`body` may be omitted to keep the current body, and an empty `newName` keeps the
+current name. A name change moves the skill directory and updates the frontmatter
+`name` together, which is the identity rule shared by the scanner and mainstream
+Agent Skills implementations. An existing target directory is `409`; an empty
+name, more than 64 characters, uppercase letters, underscores or another invalid
+character is `422`. Unknown frontmatter fields, the body, the BOM and the
+CRLF/LF style are preserved. A disabled skill is edited in `SKILL.md.disabled` and
+stays disabled. The written file is re-read and re-scanned; if the scanner no
+longer accepts it, the original file and directory are restored and the route
+fails. `404` means no such skill; `501` means no CLI.
 
 ### 4.74 `GET /api/mcp`
 
@@ -2566,11 +2580,13 @@ entry; `501` means no CLI. The write path is the same lock-and-validate as
 install.
 
 `PUT` replaces the editable fields of one entry: `transport`, `command`, `url`,
-`env`, `headers` and `timeoutMs`. The path name is the identity; a `name` in the
-body is overwritten by it and renaming is not supported. An empty command plus
-an empty URL is `422`. `disabled` and `oauth` are preserved, so saving a command
-cannot silently drop an authorization. The same lock, whole-config validation
-and `.json.bak` as install apply; `404` means no such entry; `501` means no CLI.
+`env`, `headers` and `timeoutMs`. The path name is the current identity; a
+`name` in the body is overwritten by it. A non-empty `newName` moves the entry
+key after checking that no other server owns it; a conflict is `409`. An empty
+command plus an empty URL is `422`. `disabled` and `oauth` are preserved, so
+saving a command cannot silently drop an authorization. The same lock,
+whole-config validation and `.json.bak` as install apply; `404` means no such
+entry; `501` means no CLI.
 
 ### 4.77 `POST /api/mcp/{name}/remove`
 

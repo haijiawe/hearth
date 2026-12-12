@@ -9,11 +9,12 @@
 //! file atomically, validating it with the loader the next process will use.
 
 use std::collections::BTreeMap;
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::io::Write;
 
 use agent_evolution_config::MCPServerConfig;
 use serde_json::{json, Value};
+
+use crate::configio::{config_path, patch_root};
 
 use agent_evolution_server::control_route::{McpEntry, McpReport, McpUpdateRequest, MutationReply};
 
@@ -42,6 +43,7 @@ oauth:
 flags:
   --json               machine-readable output
   --name <name>        server name (also a positional for enable/disable/update/remove)
+  --new-name <name>    move an existing entry to a new key (update only)
   --command <program>  stdio program; may be repeated, first is argv[0]
   --arg <value>        one stdio argument; may be repeated
   --url <url>          http endpoint
@@ -56,6 +58,7 @@ exit codes: 0 ok, 1 failure, 2 usage
 
 const VALUE_FLAGS: &[&str] = &[
     "name",
+    "new-name",
     "command",
     "arg",
     "url",
@@ -69,6 +72,7 @@ const VALUE_FLAGS: &[&str] = &[
 struct Options {
     json: bool,
     name: String,
+    new_name: String,
     commands: Vec<String>,
     args: Vec<String>,
     url: String,
@@ -143,6 +147,7 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> std::result::Result<Options
         match name.as_str() {
             "json" if inline.is_none() => opt.json = true,
             "name" => opt.name = take(&mut i)?,
+            "new-name" => opt.new_name = take(&mut i)?,
             "command" => opt.commands.push(take(&mut i)?),
             "arg" => opt.args.push(take(&mut i)?),
             "url" => opt.url = take(&mut i)?,
@@ -164,10 +169,6 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> std::result::Result<Options
         i += 1;
     }
     Ok(opt)
-}
-
-fn config_path() -> std::result::Result<PathBuf, String> {
-    agent_evolution_config::default_path().map_err(|error| error.message().to_string())
 }
 
 fn server_name<'a>(opt: &'a Options, args: &'a [String]) -> Option<&'a str> {
@@ -382,13 +383,18 @@ fn remove(opt: &Options, args: &[String], stdout: &mut dyn Write, stderr: &mut d
     }
 }
 
-/// Replace the editable fields of one server. `disabled` and `oauth` are
-/// deliberately untouched: the settings panel can turn a server off, but it
-/// cannot silently drop a credential or a disabled state while saving a form.
+/// Replace the editable fields of one server, optionally moving its key.
+/// `disabled` and `oauth` are deliberately untouched: the settings panel can
+/// turn a server off, but it cannot silently drop a credential or a disabled
+/// state while saving a form.
 pub fn update(request: &McpUpdateRequest) -> std::result::Result<MutationReply, String> {
     let name = request.name.trim();
     if name.is_empty() {
         return Err("an MCP server needs a name".to_string());
+    }
+    let new_name = request.new_name.trim();
+    if !new_name.is_empty() && new_name != name {
+        validate_mcp_name(new_name)?;
     }
     let transport = request.transport.trim();
     if !matches!(transport, "" | "stdio" | "http") {
@@ -417,32 +423,81 @@ pub fn update(request: &McpUpdateRequest) -> std::result::Result<MutationReply, 
     }
 
     let mut enabled = true;
-    patch_server(name, |entry| {
+    let final_name = if new_name.is_empty() || new_name == name {
+        name.to_string()
+    } else {
+        new_name.to_string()
+    };
+    patch_root(|root| {
+        let servers = servers_array(root)?;
+        let Some(index) = servers
+            .iter()
+            .position(|server| server.get("name").and_then(Value::as_str) == Some(name))
+        else {
+            return Err(format!("no MCP server named {name:?}"));
+        };
+        if final_name != name
+            && servers.iter().any(|server| {
+                server.get("name").and_then(Value::as_str) == Some(final_name.as_str())
+            })
+        {
+            return Err(format!("an MCP server named {final_name:?} already exists"));
+        }
+        let Some(entry) = servers[index].as_object_mut() else {
+            return Err(format!("mcp server {name:?} is not an object"));
+        };
         enabled = !entry
             .get("disabled")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        set_or_remove(entry, "transport", Value::String(transport.to_string()));
-        set_or_remove(
-            entry,
-            "command",
-            Value::Array(command.iter().cloned().map(Value::String).collect()),
-        );
-        set_or_remove(entry, "url", Value::String(request.url.trim().to_string()));
-        set_or_remove(
-            entry,
-            "env",
-            Value::Array(request.env.iter().cloned().map(Value::String).collect()),
-        );
-        set_or_remove(
-            entry,
-            "headers",
-            serde_json::to_value(&request.headers).map_err(|error| error.to_string())?,
-        );
-        set_or_remove(entry, "timeoutMs", Value::Number(request.timeout_ms.into()));
-        Ok(true)
+        if final_name != name {
+            entry.insert("name".to_string(), Value::String(final_name.clone()));
+        }
+        apply_editable_fields(entry, request, transport, &command)
     })?;
-    Ok(mutation(name, enabled, &format!("updated {name}")))
+    let action = if final_name == name {
+        format!("updated {name}")
+    } else {
+        format!("renamed {name} to {final_name}")
+    };
+    Ok(mutation(&final_name, enabled, &action))
+}
+
+fn validate_mcp_name(name: &str) -> std::result::Result<(), String> {
+    if name.len() > 128 {
+        return Err("an MCP server name is limited to 128 characters".to_string());
+    }
+    if name.chars().any(|ch| (ch as u32) < 0x20 || ch == '\u{7f}') {
+        return Err("an MCP server name cannot contain control characters".to_string());
+    }
+    Ok(())
+}
+
+fn apply_editable_fields(
+    entry: &mut serde_json::Map<String, Value>,
+    request: &McpUpdateRequest,
+    transport: &str,
+    command: &[String],
+) -> std::result::Result<(), String> {
+    set_or_remove(entry, "transport", Value::String(transport.to_string()));
+    set_or_remove(
+        entry,
+        "command",
+        Value::Array(command.iter().cloned().map(Value::String).collect()),
+    );
+    set_or_remove(entry, "url", Value::String(request.url.trim().to_string()));
+    set_or_remove(
+        entry,
+        "env",
+        Value::Array(request.env.iter().cloned().map(Value::String).collect()),
+    );
+    set_or_remove(
+        entry,
+        "headers",
+        serde_json::to_value(&request.headers).map_err(|error| error.to_string())?,
+    );
+    set_or_remove(entry, "timeoutMs", Value::Number(request.timeout_ms.into()));
+    Ok(())
 }
 
 /// Write one field, or remove it when it carries the config's default. The
@@ -483,6 +538,7 @@ fn update_command(
     };
     let request = McpUpdateRequest {
         name,
+        new_name: opt.new_name.trim().to_string(),
         transport: opt.transport.clone(),
         command,
         url: opt.url.clone(),
@@ -568,72 +624,6 @@ fn patch_server(
         }
         Ok(())
     })
-}
-
-fn patch_root(
-    edit: impl FnOnce(&mut Value) -> std::result::Result<(), String>,
-) -> std::result::Result<(), String> {
-    let path = config_path()?;
-    let _lock = lock_config(&path)?;
-    let raw = match std::fs::read(&path) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => b"{}".to_vec(),
-        Err(error) => return Err(format!("read {}: {error}", path.display())),
-    };
-    let mut root: Value = serde_json::from_slice(&raw)
-        .map_err(|error| format!("parse {}: {error}", path.display()))?;
-    edit(&mut root)?;
-    write_root(&path, &root)
-}
-
-fn write_root(path: &Path, root: &Value) -> std::result::Result<(), String> {
-    let encoded = serde_json::to_vec_pretty(root).map_err(|error| error.to_string())?;
-    let temp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-    {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-            .map_err(|error| format!("create {}: {error}", temp.display()))?;
-        file.write_all(&encoded)
-            .map_err(|error| format!("write {}: {error}", temp.display()))?;
-        file.sync_all()
-            .map_err(|error| format!("sync {}: {error}", temp.display()))?;
-    }
-    let loaded = match agent_evolution_config::Config::load(&temp) {
-        Ok(loaded) => loaded,
-        Err(error) => {
-            let _ = std::fs::remove_file(&temp);
-            return Err(format!("validate {}: {}", temp.display(), error.message()));
-        }
-    };
-    if let Err(error) = loaded.validate() {
-        let _ = std::fs::remove_file(&temp);
-        return Err(format!("validate {}: {}", temp.display(), error.message()));
-    }
-    if path.exists() {
-        let backup = path.with_extension("json.bak");
-        let _ = std::fs::copy(path, &backup);
-    }
-    std::fs::rename(&temp, path).map_err(|error| format!("replace {}: {error}", path.display()))
-}
-
-fn lock_config(path: &Path) -> std::result::Result<std::fs::File, String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("create {}: {error}", parent.display()))?;
-    }
-    let lock_path = path.with_extension("json.lock");
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(&lock_path)
-        .map_err(|error| format!("open {}: {error}", lock_path.display()))?;
-    file.lock()
-        .map_err(|error| format!("lock {}: {error}", lock_path.display()))?;
-    Ok(file)
 }
 
 /// Kept so `MutationReply` is constructed in one place if a caller needs it.

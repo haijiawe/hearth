@@ -47,12 +47,15 @@ import { parseBoards, type TeamBoardReport } from '../collaboration/teams';
 import {
   parseMcp,
   parseMutation,
+  parseSkillDetail,
   parseSkills,
   type McpInstallRequest,
   type McpReport,
   type McpUpdateRequest,
   type MutationReply,
+  type SkillDetail,
   type SkillInstallRequest,
+  type SkillRootsUpdateRequest,
   type SkillUpdateRequest,
   type SkillsReport,
 } from '../control/capabilityAdmin';
@@ -596,10 +599,14 @@ export interface AgentEvolutionApi {
   usage(id: string): Promise<SessionUsage>;
   /** The skills scanner's roster plus disabled copies. */
   skills(): Promise<SkillsReport>;
+  /** Read one skill body on demand for the editor. */
+  skill(name: string): Promise<SkillDetail>;
   /** Rename SKILL.md in either direction; never deletes the skill. */
   setSkillEnabled(name: string, enabled: boolean): Promise<MutationReply>;
-  /** Rewrite the frontmatter description; the body is preserved. */
+  /** Save name, description and body; a name change also moves the directory. */
   updateSkill(name: string, request: SkillUpdateRequest): Promise<MutationReply>;
+  /** Replace the directories the scanner walks; empty restores the default. */
+  updateSkillRoots(request: SkillRootsUpdateRequest): Promise<SkillsReport>;
   /** Copy one local directory into the first configured skill root. */
   installSkill(request: SkillInstallRequest): Promise<MutationReply>;
   /** Config.json MCP entries, disabled ones included. */
@@ -1284,6 +1291,23 @@ export class AgentEvolutionClient implements AgentEvolutionApi {
 
   skills(): Promise<SkillsReport> {
     return this.request<unknown>('/api/skills').then(parseSkills);
+  }
+
+  skill(name: string): Promise<SkillDetail> {
+    return this.request<unknown>(`/api/skills/${encodeURIComponent(name)}`).then((value) => {
+      const detail = parseSkillDetail(value);
+      if (detail === null) {
+        throw new ApiError('bad_skill_detail', '服务端没有返回可编辑的技能内容', 200);
+      }
+      return detail;
+    });
+  }
+
+  updateSkillRoots(request: SkillRootsUpdateRequest): Promise<SkillsReport> {
+    return this.request<unknown>('/api/skills', {
+      method: 'PUT',
+      body: JSON.stringify(request),
+    }).then(parseSkills);
   }
 
   setSkillEnabled(name: string, enabled: boolean): Promise<MutationReply> {

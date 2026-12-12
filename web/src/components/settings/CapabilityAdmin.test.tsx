@@ -9,7 +9,9 @@ import type {
   McpEntry,
   McpReport,
   MutationReply,
+  SkillDetail,
   SkillEntry,
+  SkillRootsUpdateRequest,
   SkillsReport,
 } from '../../api/control/capabilityAdmin';
 
@@ -39,6 +41,18 @@ function skills(count: number): SkillsReport {
   };
 }
 
+function skillDetail(name: string): SkillDetail {
+  return {
+    name,
+    description: `Capability number ${name.replace('skill-', '')}`,
+    body: '# Body\n\nKeep this.',
+    root: 'D:\\skills',
+    dir: `D:\\skills\\${name}`,
+    path: `D:\\skills\\${name}\\SKILL.md`,
+    enabled: true,
+  };
+}
+
 function mcpServer(name: string, enabled = true): McpEntry {
   return {
     name,
@@ -65,8 +79,13 @@ function reply(name: string, enabled = false, message = ''): MutationReply {
 function stub(overrides: Partial<CapabilityAdminClient> = {}): CapabilityAdminClient {
   return {
     skills: vi.fn(async () => skills(2)),
+    skill: vi.fn(async (name) => skillDetail(name)),
     setSkillEnabled: vi.fn(async (name) => reply(name, false)),
     updateSkill: vi.fn(async (name) => reply(name, true)),
+    updateSkillRoots: vi.fn(async (request: SkillRootsUpdateRequest) => ({
+      roots: request.roots,
+      skills: skills(2).skills,
+    })),
     installSkill: vi.fn(async () => reply('installed', true)),
     mcpServers: vi.fn(async () => mcp(['alpha', 'beta'])),
     setMcpEnabled: vi.fn(async (name) => reply(name, false)),
@@ -110,6 +129,16 @@ function deferred<T>(): {
 }
 
 describe('CapabilityAdmin', () => {
+  it('loads the disk list as soon as the skills panel mounts', async () => {
+    const client = stub({ skills: vi.fn(async () => skills(2)) });
+    live = mount(<CapabilityAdmin only="skills" client={client} />);
+    await waitFor(
+      () => live!.container.querySelector('[data-testid="settings-skills-summary"]') !== null,
+    );
+    expect(client.skills).toHaveBeenCalledTimes(1);
+    expect(live.container.querySelector('[data-testid="settings-skill-edit-skill-1"]')).not.toBeNull();
+  });
+
   it('filters long skill lists and keeps the visible window explicit', async () => {
     const client = stub({ skills: vi.fn(async () => skills(30)) });
     live = mount(<CapabilityAdmin client={client} />);
@@ -241,7 +270,7 @@ describe('CapabilityAdmin', () => {
     expect((button as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it('edits a skill description and waits for the refreshed list', async () => {
+  it('edits a skill body and waits for the refreshed list', async () => {
     const client = stub();
     live = mount(<CapabilityAdmin client={client} />);
     await loadSkills(live.container);
@@ -251,9 +280,15 @@ describe('CapabilityAdmin', () => {
     );
     const editor = live.container.querySelector('[data-testid="settings-skill-editor"]');
     expect(editor).not.toBeNull();
+    await waitFor(() => vi.mocked(client.skill).mock.calls.length === 1);
+    const description = live.container.querySelector(
+      '[data-testid="settings-skill-editor-description"]',
+    ) as HTMLTextAreaElement;
+    await waitFor(() => description.disabled === false);
+    typeInto(description, 'Updated capability description');
     typeInto(
-      live.container.querySelector('[data-testid="settings-skill-editor-description"]') as HTMLTextAreaElement,
-      'Updated capability description',
+      live.container.querySelector('[data-testid="settings-skill-editor-body"]') as HTMLTextAreaElement,
+      '# New body\n\nEdited in the panel.',
     );
     interact(() =>
       (live!.container.querySelector('[data-testid="settings-skill-editor-save"]') as HTMLElement).click(),
@@ -262,9 +297,65 @@ describe('CapabilityAdmin', () => {
     await waitFor(() => vi.mocked(client.updateSkill).mock.calls.length === 1);
     expect(client.updateSkill).toHaveBeenCalledWith('skill-1', {
       description: 'Updated capability description',
+      body: '# New body\n\nEdited in the panel.',
     });
     await waitFor(() => vi.mocked(client.skills).mock.calls.length === 2);
     await waitFor(() => live!.container.querySelector('[data-testid="settings-skill-editor"]') === null);
+  });
+
+  it('renames a skill together with its directory and body', async () => {
+    const client = stub();
+    live = mount(<CapabilityAdmin client={client} />);
+    await loadSkills(live.container);
+    interact(() =>
+      (live!.container.querySelector('[data-testid="settings-skill-edit-skill-1"]') as HTMLElement).click(),
+    );
+    await waitFor(() => vi.mocked(client.skill).mock.calls.length === 1);
+    const name = live.container.querySelector(
+      '[data-testid="settings-skill-editor-name"]',
+    ) as HTMLInputElement;
+    await waitFor(() => name.disabled === false);
+    typeInto(name, 'skill-one');
+    typeInto(
+      live.container.querySelector('[data-testid="settings-skill-editor-description"]') as HTMLTextAreaElement,
+      'Renamed skill',
+    );
+    typeInto(
+      live.container.querySelector('[data-testid="settings-skill-editor-body"]') as HTMLTextAreaElement,
+      '# Renamed body',
+    );
+    interact(() =>
+      (live!.container.querySelector('[data-testid="settings-skill-editor-save"]') as HTMLElement).click(),
+    );
+    await waitFor(() => vi.mocked(client.updateSkill).mock.calls.length === 1);
+    expect(client.updateSkill).toHaveBeenCalledWith('skill-1', {
+      description: 'Renamed skill',
+      body: '# Renamed body',
+      newName: 'skill-one',
+    });
+  });
+
+  it('saves the scan roots and refreshes the list', async () => {
+    const client = stub();
+    live = mount(<CapabilityAdmin client={client} />);
+    await loadSkills(live.container);
+    interact(() =>
+      (live!.container.querySelector('[data-testid="settings-skills-roots-edit"]') as HTMLElement).click(),
+    );
+    typeInto(
+      live.container.querySelector('[data-testid="settings-skills-roots-input"]') as HTMLTextAreaElement,
+      'D:\\skills\nE:\\shared-skills',
+    );
+    interact(() =>
+      (live!.container.querySelector('[data-testid="settings-skills-roots-save"]') as HTMLElement).click(),
+    );
+    await waitFor(() => vi.mocked(client.updateSkillRoots).mock.calls.length === 1);
+    expect(client.updateSkillRoots).toHaveBeenCalledWith({
+      roots: ['D:\\skills', 'E:\\shared-skills'],
+    });
+    await waitFor(() =>
+      live!.container.querySelector('[data-testid="settings-skills-roots-editor"]') === null,
+    );
   });
 
   it('edits an MCP entry with env, headers and a timeout', async () => {
@@ -302,5 +393,26 @@ describe('CapabilityAdmin', () => {
     });
     await waitFor(() => vi.mocked(client.mcpServers).mock.calls.length === 2);
     await waitFor(() => live!.container.querySelector('[data-testid="settings-mcp-editor"]') === null);
+  });
+
+  it('renames an MCP entry through newName', async () => {
+    const client = stub();
+    live = mount(<CapabilityAdmin client={client} />);
+    await loadMcp(live.container);
+    interact(() =>
+      (live!.container.querySelector('[data-testid="settings-mcp-edit-alpha"]') as HTMLElement).click(),
+    );
+    typeInto(
+      live.container.querySelector('[data-testid="settings-mcp-editor-name"]') as HTMLInputElement,
+      'alpha-next',
+    );
+    interact(() =>
+      (live!.container.querySelector('[data-testid="settings-mcp-editor-save"]') as HTMLElement).click(),
+    );
+    await waitFor(() => vi.mocked(client.updateMcp).mock.calls.length === 1);
+    expect(client.updateMcp).toHaveBeenCalledWith(
+      'alpha',
+      expect.objectContaining({ name: 'alpha-next', newName: 'alpha-next' }),
+    );
   });
 });

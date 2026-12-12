@@ -1778,6 +1778,36 @@ fn mcp_help_prints_its_usage_and_missing_command_is_usage_error() {
 }
 
 #[test]
+fn mcp_update_can_move_an_entry_key_without_dropping_state() {
+    let dir = TempDir::new("mcp-rename");
+    dir.write(
+        "config.json",
+        r#"{"mcp":{"servers":[{"name":"old","transport":"stdio","command":["node"],"disabled":true,"oauth":{"token":"keep"}}]}}"#,
+    );
+    let _home = AgentEvolutionHome::set(&dir);
+    let (code, stdout, stderr) = run_cli(&[
+        "mcp",
+        "update",
+        "old",
+        "--new-name",
+        "new",
+        "--command",
+        "node",
+        "--arg",
+        "server.js",
+    ]);
+    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    assert!(stdout.contains("renamed old to new"), "{stdout}");
+    let raw = fs::read_to_string(dir.path.join("config.json")).expect("config");
+    let config: serde_json::Value = serde_json::from_str(&raw).expect("json");
+    let server = &config["mcp"]["servers"][0];
+    assert_eq!(server["name"], "new");
+    assert_eq!(server["disabled"], true);
+    assert_eq!(server["oauth"]["token"], "keep");
+    assert_eq!(server["command"][1], "server.js");
+}
+
+#[test]
 fn github_help_and_usage_errors() {
     let (code, stdout, stderr) = run_cli(&["github", "--help"]);
     assert_eq!(code, 0, "{stderr}");

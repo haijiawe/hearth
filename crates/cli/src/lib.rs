@@ -71,6 +71,8 @@ pub mod subagentcmd;
 pub mod teamcmd;
 
 // market: plugins, skills, markets and MCP servers
+#[path = "market/configio.rs"]
+pub mod configio;
 #[path = "market/marketcmd.rs"]
 pub mod marketcmd;
 #[path = "market/mcp_oauth.rs"]

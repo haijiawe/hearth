@@ -156,14 +156,24 @@ pub const ROUTES: &[Route] = &[
         purpose: "已配置根下启用与停用的技能，含被改名为 SKILL.md.disabled 的",
     },
     Route {
+        method: "PUT",
+        path: "/api/skills",
+        purpose: "替换技能扫描根；绝对路径或 ~ 路径，空数组回到 <dataDir>/skills",
+    },
+    Route {
         method: "POST",
         path: "/api/skills/install",
         purpose: "把一个本地技能目录复制进第一个根，复制后必须被扫描器接受",
     },
     Route {
+        method: "GET",
+        path: "/api/skills/{name}",
+        purpose: "读取一个技能的正文，供设置页内联编辑器使用；不读取列表里其余技能",
+    },
+    Route {
         method: "PUT",
         path: "/api/skills/{name}",
-        purpose: "改写一个技能 frontmatter 里的 description；正文与名称不动",
+        purpose: "保存一个技能的名称、说明和正文；改名会同时移动目录并同步 frontmatter",
     },
     Route {
         method: "POST",
@@ -188,7 +198,7 @@ pub const ROUTES: &[Route] = &[
     Route {
         method: "PUT",
         path: "/api/mcp/{name}",
-        purpose: "替换一条 MCP 的可编辑字段；disabled 与 oauth 原样保留",
+        purpose: "替换一条 MCP 的可编辑字段；newName 会迁移条目键，disabled 与 oauth 原样保留",
     },
     Route {
         method: "POST",

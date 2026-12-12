@@ -72,6 +72,26 @@ function stubServer(
         ? Promise.resolve(jsonResponse({ skills: [{ name: 'office', detail: '文档读写', active: true }] }))
         : options.capabilities();
     }
+    if (url.endsWith('/api/skills')) {
+      return Promise.resolve(
+        jsonResponse({
+          roots: ['C:\\skills'],
+          skills: [
+            {
+              name: 'office',
+              description: '文档读写',
+              root: 'C:\\skills',
+              dir: 'C:\\skills\\office',
+              path: 'C:\\skills\\office\\SKILL.md',
+              enabled: true,
+            },
+          ],
+        }),
+      );
+    }
+    if (url.endsWith('/api/mcp')) {
+      return Promise.resolve(jsonResponse({ servers: [] }));
+    }
     if (url.endsWith('/api/providers')) {
       return options.providers === undefined
         ? Promise.resolve(
@@ -926,18 +946,22 @@ describe('SettingsPage capabilities', () => {
     await waitFor(() => container.querySelector('[data-testid="settings-version"]') !== null);
 
     openSection(container, 'skills');
-    await waitFor(() => container.querySelector('#settings-skills [data-testid="settings-capabilities"]') !== null);
+    await waitFor(
+      () => container.querySelector('#settings-skills [data-testid="settings-skills-summary"]') !== null,
+    );
     const skills = container.querySelector('#settings-skills');
-    expect(skills?.querySelectorAll('.settings-capability-block')).toHaveLength(1);
+    // The runtime snapshot lives on 能力总览; this tab is only the disk editor.
+    expect(skills?.querySelector('[data-testid="settings-capabilities"]')).toBeNull();
     expect(skills?.textContent).toContain('office');
     expect(skills?.textContent).not.toContain('filesystem');
     expect(container.querySelector('#settings-mcp')?.hasAttribute('hidden')).toBe(true);
 
     openSection(container, 'mcp');
-    await waitFor(() => container.querySelector('#settings-mcp [data-testid="settings-capabilities"]') !== null);
+    await waitFor(
+      () => container.querySelector('#settings-mcp [data-testid="settings-mcp-summary"]') !== null,
+    );
     const mcp = container.querySelector('#settings-mcp');
-    expect(mcp?.querySelectorAll('.settings-capability-block')).toHaveLength(1);
-    expect(mcp?.textContent).toContain('filesystem');
+    expect(mcp?.querySelector('[data-testid="settings-capabilities"]')).toBeNull();
     expect(mcp?.textContent).not.toContain('office');
 
     openSection(container, 'market');

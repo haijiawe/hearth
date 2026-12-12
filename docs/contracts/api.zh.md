@@ -2123,12 +2123,22 @@ spawn 之后的失败属于日志。`404` 表示会话未知，`422` 表示必�
 预算。`models` 按会话数降序。没有任何会话的机器回空列表加一条说明——这是事实，
 不是错误。路由不联网，也从不声称列的是供应商可用模型。
 
-### 4.71 `GET /api/skills`
+### 4.71 `GET /api/skills`、`GET /api/skills/{name}` 与 `PUT /api/skills`
 
-CLI 扫描器与停用文件扫描能看到的技能。`200` 回
+CLI 扫描器与停用文件扫描能看到的技能。`GET /api/skills` 回
 `{"roots":[…],"skills":[{"name","description","root","dir","path","enabled"}]}`。
 启用技能的 `path` 是 `SKILL.md`；停用的是 `SKILL.md.disabled`。`description`
-从实际承载条目的那个文件读 frontmatter，因此停用的技能也会显示描述。`roots` 只用于展示。没有 CLI 的服务端回
+从实际承载条目的那个文件读 frontmatter，因此停用的技能也会显示描述。
+
+`GET /api/skills/{name}` 只读取一个技能的正文，供内联编辑器使用，回
+`{"name","description","body","root","dir","path","enabled"}`；`body` 是
+frontmatter 之后的 Markdown，不含围栏。列表接口不携带正文，避免一次读取把
+所有脚本塞进响应。
+
+`PUT /api/skills` 替换扫描根。请求体 `{"roots":["D:\\skills","~/shared-skills"]}`；
+只接受绝对路径或 `~` 开头的路径，禁止空项、控制字符和重复项。空数组会移除
+`skills.roots`，回到默认的 `<dataDir>/skills`。`200` 回与 `GET` 相同的名册，
+即已经用新根重扫过；`422` 表示路径不合法。没有 CLI 的服务端回
 `501 not_implemented`；扫描失败是 `500`，不是空名册。
 
 ### 4.72 `POST /api/skills/install`
@@ -2149,11 +2159,15 @@ CLI 扫描器与停用文件扫描能看到的技能。`200` 回
 那种情况是 `409`。`404` 表示没有该名字的启用技能（停用）或停用副本（启用）。
 变化对**新**会话可见；运行中的会话保留它启动时的工具列表。
 
-`PUT` 只改写 frontmatter 里的 `description` 行。请求体 `{"description":"…"}`；
-空描述是 `422`。名称不可改，正文与脚本逐字节保留，文件保留自己的 BOM 和
-CRLF/LF 风格。停用技能改的是 `SKILL.md.disabled`，改完仍然停用。写回后会重新
-读取并重新扫描；扫描器不再接受它时恢复原始字节并让路由失败。`404` 表示没有该
-技能；`501` 表示没有 CLI。
+`PUT` 保存一个技能。请求体
+`{"description":"…","body":"…","newName":"new-name"}`；`body` 可省略，省略时
+正文保持原样；`newName` 为空表示不改名。名称改变时同时移动技能目录并更新
+frontmatter 的 `name`，这是扫描器与主流 Agent Skills 实现共同的身份规则。
+目标目录已存在时是 `409`；名称为空、超过 64 字符、含大写或下划线等非法字符是
+`422`。正文与未知 frontmatter 字段保留，文件保留自己的 BOM 和 CRLF/LF 风格。
+停用技能改的是 `SKILL.md.disabled`，改完仍然停用。写回后会重新读取并重新扫描；
+扫描器不再接受它时恢复原始文件和目录并让路由失败。`404` 表示没有该技能；
+`501` 表示没有 CLI。
 
 ### 4.74 `GET /api/mcp`
 
@@ -2181,10 +2195,11 @@ CRLF/LF 风格。停用技能改的是 `SKILL.md.disabled`，改完仍然停用�
 没有该条目；`501` 表示没有 CLI。写入路径与安装同一套加锁加校验。
 
 `PUT` 替换一条的可编辑字段：`transport`、`command`、`url`、`env`、`headers`
-和 `timeoutMs`。路径里的名字就是身份；请求体里的 `name` 会被它覆盖，不支持改名。
-命令与 URL 都空是 `422`。`disabled` 与 `oauth` 原样保留，保存命令不会悄悄丢掉
-授权。与安装同一套加锁、整份配置校验和 `.json.bak`；`404` 表示没有该条目；
-`501` 表示没有 CLI。
+和 `timeoutMs`。路径里的名字是当前身份，请求体 `name` 会被它覆盖。可选的
+`newName` 非空时会迁移条目键：先检查没有别的服务器占用该名，再在同一个
+`config.json` 写入新键；冲突是 `409`。命令与 URL 都空是 `422`。`disabled` 与
+`oauth` 原样保留，保存命令不会悄悄丢掉授权。与安装同一套加锁、整份配置校验和
+`.json.bak`；`404` 表示没有该条目；`501` 表示没有 CLI。
 
 ### 4.77 `POST /api/mcp/{name}/remove`
 

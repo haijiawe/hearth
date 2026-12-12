@@ -9,10 +9,10 @@
 use agent_evolution_server::api::Options;
 use agent_evolution_server::control_route::{
     Admin, GithubCredentialStatus, McpEntry, McpInstallRequest, McpReport, McpUpdateRequest,
-    MutationReply, PrPublishReply, PrPublishRequest, Problem, PromptReply, SkillEntry,
-    SkillInstallRequest, SkillUpdateRequest, SkillsReport, SubagentSpawnReply,
-    SubagentSpawnRequest, TeamDispatchReply, TeamDispatchRequest, TeamRoster, TeamRosterEntry,
-    TeamStopReply,
+    MutationReply, PrPublishReply, PrPublishRequest, Problem, PromptReply, SkillDetail, SkillEntry,
+    SkillInstallRequest, SkillRootsUpdateRequest, SkillUpdateRequest, SkillsReport,
+    SubagentSpawnReply, SubagentSpawnRequest, TeamDispatchReply, TeamDispatchRequest, TeamRoster,
+    TeamRosterEntry, TeamStopReply,
 };
 use agent_evolution_server::Server;
 use agent_evolution_subagent::{CatalogEntry, Mode};
@@ -126,6 +126,25 @@ impl Admin for FakeAdmin {
         })
     }
 
+    fn skill_detail(&self, name: &str) -> Result<SkillDetail, Problem> {
+        Ok(SkillDetail {
+            name: name.to_string(),
+            description: "read the diff".into(),
+            body: "# Review\n\nRead the diff.".into(),
+            root: "C:/skills".into(),
+            dir: format!("C:/skills/{name}"),
+            path: format!("C:/skills/{name}/SKILL.md"),
+            enabled: true,
+        })
+    }
+
+    fn set_skill_roots(&self, request: &SkillRootsUpdateRequest) -> Result<SkillsReport, Problem> {
+        Ok(SkillsReport {
+            roots: request.roots.clone(),
+            skills: self.skills()?.skills,
+        })
+    }
+
     fn set_skill_enabled(&self, name: &str, enabled: bool) -> Result<MutationReply, Problem> {
         self.skill_toggles
             .lock()
@@ -148,7 +167,11 @@ impl Admin for FakeAdmin {
             .expect("skill updates")
             .push((name.to_string(), request.clone()));
         Ok(MutationReply {
-            name: name.to_string(),
+            name: if request.new_name.trim().is_empty() {
+                name.to_string()
+            } else {
+                request.new_name.clone()
+            },
             enabled: true,
             message: "updated".into(),
         })
@@ -214,7 +237,11 @@ impl Admin for FakeAdmin {
             .expect("mcp updates")
             .push(request.clone());
         Ok(MutationReply {
-            name: request.name.clone(),
+            name: if request.new_name.trim().is_empty() {
+                request.name.clone()
+            } else {
+                request.new_name.clone()
+            },
             enabled: true,
             message: "updated".into(),
         })
@@ -807,6 +834,21 @@ fn every_control_post_checks_origin_before_it_starts_anything() {
         assert_eq!(status, 403, "{path}: {}", String::from_utf8_lossy(&bytes));
     }
 
+    for (path, body) in [
+        ("/api/skills", Some(json!({"roots": []}))),
+        (
+            "/api/skills/gate-skill",
+            Some(json!({"description": "blocked"})),
+        ),
+        (
+            "/api/mcp/gate-mcp",
+            Some(json!({"newName": "blocked", "command": ["npx"]})),
+        ),
+    ] {
+        let (status, bytes) = fixture.api_without_origin("PUT", path, body.as_ref());
+        assert_eq!(status, 403, "{path}: {}", String::from_utf8_lossy(&bytes));
+    }
+
     assert!(fixture.admin.prompts.lock().expect("prompts").is_empty());
     assert!(fixture
         .admin
@@ -904,6 +946,12 @@ fn skills_are_listed_and_a_disable_is_a_rename_not_a_delete() {
     let (status, _) = fixture.api("POST", "/api/skills/review/enabled");
     assert_eq!(status, 405, "an unknown verb under a skill is not a route");
 
+    let (status, body) = fixture.api("GET", "/api/skills/review");
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    let detail: Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(detail["body"], "# Review\n\nRead the diff.");
+    assert_eq!(detail["enabled"], true);
+
     let (status, body) = fixture.api_body(
         "PUT",
         "/api/skills/review",
@@ -914,6 +962,32 @@ fn skills_are_listed_and_a_disable_is_a_rename_not_a_delete() {
     assert_eq!(updates[0].0, "review");
     assert_eq!(updates[0].1.description, "rewritten by the panel");
     drop(updates);
+
+    let (status, body) = fixture.api_body(
+        "PUT",
+        "/api/skills/review",
+        Some(&json!({
+            "description": "renamed and rewritten",
+            "body": "# New body",
+            "newName": "audit"
+        })),
+    );
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    let payload: Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(payload["name"], "audit", "the replacement name is returned");
+    let updates = fixture.admin.skill_updates.lock().expect("skill updates");
+    assert_eq!(updates[1].1.new_name, "audit");
+    assert_eq!(updates[1].1.body.as_deref(), Some("# New body"));
+    drop(updates);
+
+    let (status, body) = fixture.api_body(
+        "PUT",
+        "/api/skills",
+        Some(&json!({"roots": ["C:/skills", "D:/shared-skills"]})),
+    );
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    let roots: Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(roots["roots"][1], "D:/shared-skills");
 
     let (status, _) = fixture.api_body(
         "PUT",
@@ -966,6 +1040,7 @@ fn mcp_entries_can_be_added_switched_and_removed_through_the_cli_seam() {
         "/api/mcp/filesystem",
         Some(&json!({
             "name": "ignored",
+            "newName": "filesystem-next",
             "transport": "stdio",
             "command": ["npx", "-y", "server"],
             "env": ["K=V"],
@@ -974,8 +1049,11 @@ fn mcp_entries_can_be_added_switched_and_removed_through_the_cli_seam() {
         })),
     );
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    let reply: Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(reply["name"], "filesystem-next");
     let updates = fixture.admin.mcp_updates.lock().expect("mcp updates");
     assert_eq!(updates[0].name, "filesystem", "the path is the identity");
+    assert_eq!(updates[0].new_name, "filesystem-next");
     assert_eq!(updates[0].env, vec!["K=V"]);
     assert_eq!(updates[0].timeout_ms, 30000);
     drop(updates);
