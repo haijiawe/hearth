@@ -1,13 +1,13 @@
 //! `agent-evolution session`: commands that operate on a session log without running a
-//! turn. The first one is `fork`, which is a rewrite-free copy and says nothing
-//! about a provider, a model or stdin — so an operator can branch a session
-//! before deciding what to ask it.
+//! turn. `fork` is a rewrite-free copy and says nothing about a provider, a model
+//! or stdin; `list`/`show`/`export` read the same logs without a provider either.
 
+use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use agent_evolution_core::{Error, ErrorKind};
-use agent_evolution_session::{fork, ForkOptions};
+use agent_evolution_core::{Error, ErrorKind, SessionId};
+use agent_evolution_session::{fork, ForkOptions, Projection, SessionView, Snapshot};
 
 use crate::{one_line, reorder_flags};
 
@@ -16,11 +16,23 @@ const EXIT_FAILURE: i32 = 1;
 const EXIT_USAGE: i32 = 2;
 
 pub const USAGE: &str = "usage: agent-evolution session <command> [flags]
-Try 'agent-evolution session fork --help' for one command.
+Try 'agent-evolution session <command> --help' for one command.
 
 Commands:
-  fork <parentId>     copy a session up to one of its seqs into a new session
-  archive <sessionId> record that the session starts no new work
+  list [--json]        list sessions in the data directory, newest first
+  show <id> [--json]   print one session's projection
+  export <id> [--out <path>]  copy the raw JSONL log to stdout or a file
+  fork <parentId>      copy a session up to one of its seqs into a new session
+  archive <sessionId>  record that the session starts no new work
+
+Flags for list:
+  --json            print one JSON array instead of columns
+
+Flags for show:
+  --json            print one JSON object with the view and the snapshot
+
+Flags for export:
+  --out <path>      write the log here instead of stdout (overwrites)
 
 Flags for fork:
   --at <seq>        last record to copy (default: the parent's last turn/end,
@@ -54,6 +66,9 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
             let _ = stdout.write_all(USAGE.as_bytes());
             EXIT_OK
         }
+        "list" => run_list(&args[1..], stdout, stderr),
+        "show" => run_show(&args[1..], stdout, stderr),
+        "export" => run_export(&args[1..], stdout, stderr),
         "fork" => run_fork(&args[1..], stdout, stderr),
         "archive" => run_archive(&args[1..], stdout, stderr),
         other => {
@@ -66,6 +81,514 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
             );
             EXIT_USAGE
         }
+    }
+}
+
+/// Lists the logs in `<dataDir>/sessions`, newest first. It reads each log through
+/// the same projection the server uses, so a row here cannot disagree with the
+/// session detail the UI shows.
+fn run_list(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
+    if crate::wants_help(args) {
+        let _ = stdout.write_all(USAGE.as_bytes());
+        return EXIT_OK;
+    }
+    let mut json = false;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => json = true,
+            other => {
+                let _ = writeln!(
+                    stderr,
+                    "agent-evolution session list: unknown argument {other:?}\n\n{USAGE}"
+                );
+                return EXIT_USAGE;
+            }
+        }
+    }
+    let data_dir = match crate::default_data_dir() {
+        Ok(dir) => dir,
+        Err(err) => {
+            let _ = writeln!(
+                stderr,
+                "agent-evolution session list: read config: {}",
+                one_line(err.message())
+            );
+            return EXIT_FAILURE;
+        }
+    };
+    let sessions = data_dir.join("sessions");
+    if !sessions.is_dir() {
+        if json {
+            let _ = writeln!(stdout, "[]");
+        }
+        return EXIT_OK;
+    }
+
+    let mut paths: Vec<PathBuf> = match fs::read_dir(&sessions) {
+        Ok(entries) => entries
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+            .collect(),
+        Err(err) => {
+            let _ = writeln!(
+                stderr,
+                "agent-evolution session list: read {}: {err}",
+                sessions.display()
+            );
+            return EXIT_FAILURE;
+        }
+    };
+    paths.sort();
+
+    let mut rows = Vec::new();
+    let mut broken = false;
+    for path in paths {
+        let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        if SessionId::parse(id).is_err() {
+            continue;
+        }
+        match read_session(&data_dir, id) {
+            Ok((view, _)) => rows.push(view),
+            Err(message) => {
+                let _ = writeln!(
+                    stderr,
+                    "agent-evolution session list: {}: {}",
+                    path.display(),
+                    one_line(&message)
+                );
+                broken = true;
+            }
+        }
+    }
+    rows.sort_by(|a, b| {
+        b.updated_at
+            .cmp(&a.updated_at)
+            .then_with(|| b.id.cmp(&a.id))
+    });
+
+    if json {
+        return match serde_json::to_string(&rows) {
+            Ok(line) => {
+                let _ = writeln!(stdout, "{line}");
+                if broken {
+                    EXIT_FAILURE
+                } else {
+                    EXIT_OK
+                }
+            }
+            Err(err) => {
+                let _ = writeln!(
+                    stderr,
+                    "agent-evolution session list: report: {}",
+                    one_line(&err.to_string())
+                );
+                EXIT_FAILURE
+            }
+        };
+    }
+
+    if let Err(err) = writeln!(stdout, "id\tupdated\tstatus\ttitle") {
+        let _ = writeln!(
+            stderr,
+            "agent-evolution session list: write: {}",
+            one_line(&err.to_string())
+        );
+        return EXIT_FAILURE;
+    }
+    for row in &rows {
+        if let Err(err) = writeln!(
+            stdout,
+            "{}\t{}\t{}\t{}",
+            row.id,
+            utc_stamp(row.updated_at),
+            row.status,
+            row.title
+        ) {
+            let _ = writeln!(
+                stderr,
+                "agent-evolution session list: write: {}",
+                one_line(&err.to_string())
+            );
+            return EXIT_FAILURE;
+        }
+    }
+    if broken {
+        EXIT_FAILURE
+    } else {
+        EXIT_OK
+    }
+}
+
+/// Prints one session's view and projection. `--json` is the full snapshot so a
+/// script can read messages without reparsing the raw append-only log.
+fn run_show(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
+    if crate::wants_help(args) {
+        let _ = stdout.write_all(USAGE.as_bytes());
+        return EXIT_OK;
+    }
+    let mut json = false;
+    let mut id: Option<String> = None;
+    let mut after_double_dash = false;
+    for arg in args {
+        if after_double_dash {
+            if id.is_some() {
+                let _ = writeln!(
+                    stderr,
+                    "agent-evolution session show: one session id at a time\n\n{USAGE}"
+                );
+                return EXIT_USAGE;
+            }
+            id = Some(arg.clone());
+            continue;
+        }
+        match arg.as_str() {
+            "--" => after_double_dash = true,
+            "--json" => json = true,
+            other if other.starts_with('-') => {
+                let _ = writeln!(
+                    stderr,
+                    "agent-evolution session show: unknown flag {other:?}\n\n{USAGE}"
+                );
+                return EXIT_USAGE;
+            }
+            other => {
+                if id.is_some() {
+                    let _ = writeln!(
+                        stderr,
+                        "agent-evolution session show: one session id at a time\n\n{USAGE}"
+                    );
+                    return EXIT_USAGE;
+                }
+                id = Some(other.to_string());
+            }
+        }
+    }
+    let Some(raw_id) = id else {
+        let _ = writeln!(
+            stderr,
+            "agent-evolution session show: needs a session id\n\n{USAGE}"
+        );
+        return EXIT_USAGE;
+    };
+    let id = match SessionId::parse(raw_id.clone()) {
+        Ok(id) => id.as_str().to_string(),
+        Err(_) => {
+            let _ = writeln!(
+                stderr,
+                "agent-evolution session show: {raw_id:?} is not a usable session id\n\n{USAGE}"
+            );
+            return EXIT_USAGE;
+        }
+    };
+    let data_dir = match crate::default_data_dir() {
+        Ok(dir) => dir,
+        Err(err) => {
+            let _ = writeln!(
+                stderr,
+                "agent-evolution session show: read config: {}",
+                one_line(err.message())
+            );
+            return EXIT_FAILURE;
+        }
+    };
+    let (view, snapshot) = match read_session(&data_dir, &id) {
+        Ok(pair) => pair,
+        Err(message) => {
+            let _ = writeln!(
+                stderr,
+                "agent-evolution session show: {}",
+                one_line(&message)
+            );
+            return EXIT_FAILURE;
+        }
+    };
+
+    if json {
+        #[derive(serde::Serialize)]
+        struct ShowDoc<'a> {
+            #[serde(flatten)]
+            view: &'a SessionView,
+            snapshot: &'a Snapshot,
+        }
+        let doc = ShowDoc {
+            view: &view,
+            snapshot: &snapshot,
+        };
+        return match serde_json::to_string(&doc) {
+            Ok(line) => {
+                let _ = writeln!(stdout, "{line}");
+                EXIT_OK
+            }
+            Err(err) => {
+                let _ = writeln!(
+                    stderr,
+                    "agent-evolution session show: report: {}",
+                    one_line(&err.to_string())
+                );
+                EXIT_FAILURE
+            }
+        };
+    }
+
+    let mut render = || -> std::io::Result<()> {
+        writeln!(stdout, "id: {}", view.id)?;
+        writeln!(stdout, "title: {}", view.title)?;
+        writeln!(
+            stdout,
+            "status: {}  turns: {}  lastSeq: {}",
+            view.status, view.turns, view.last_seq
+        )?;
+        writeln!(
+            stdout,
+            "created: {}  updated: {}",
+            utc_stamp(view.created_at),
+            utc_stamp(view.updated_at)
+        )?;
+        if !view.model.is_empty() {
+            writeln!(stdout, "model: {}", view.model)?;
+        }
+        if !view.workspace.is_empty() {
+            writeln!(stdout, "workspace: {}", view.workspace)?;
+        }
+        if view.archived {
+            writeln!(stdout, "archived: true")?;
+        }
+        for message in &snapshot.messages {
+            writeln!(
+                stdout,
+                "  #{:<5} {:<10} {}",
+                message.seq,
+                message.kind,
+                clip(&message.text, 160)
+            )?;
+        }
+        Ok(())
+    };
+    match render() {
+        Ok(()) => EXIT_OK,
+        Err(err) => {
+            let _ = writeln!(
+                stderr,
+                "agent-evolution session show: write: {}",
+                one_line(&err.to_string())
+            );
+            EXIT_FAILURE
+        }
+    }
+}
+
+/// Copies the exact JSONL bytes. No projection and no rewrite, because export
+/// is the path an operator uses when they want the log as evidence.
+fn run_export(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
+    if crate::wants_help(args) {
+        let _ = stdout.write_all(USAGE.as_bytes());
+        return EXIT_OK;
+    }
+    let mut id: Option<String> = None;
+    let mut out: Option<PathBuf> = None;
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        index += 1;
+        match arg.as_str() {
+            "--out" => {
+                let Some(value) = args.get(index) else {
+                    let _ = writeln!(
+                        stderr,
+                        "agent-evolution session export: --out needs a value\n\n{USAGE}"
+                    );
+                    return EXIT_USAGE;
+                };
+                out = Some(PathBuf::from(value));
+                index += 1;
+            }
+            other if other.starts_with("--out=") => {
+                out = Some(PathBuf::from(&other["--out=".len()..]));
+            }
+            other if other.starts_with('-') => {
+                let _ = writeln!(
+                    stderr,
+                    "agent-evolution session export: unknown flag {other:?}\n\n{USAGE}"
+                );
+                return EXIT_USAGE;
+            }
+            other => {
+                if id.is_some() {
+                    let _ = writeln!(
+                        stderr,
+                        "agent-evolution session export: one session id at a time\n\n{USAGE}"
+                    );
+                    return EXIT_USAGE;
+                }
+                id = Some(other.to_string());
+            }
+        }
+    }
+    let Some(raw_id) = id else {
+        let _ = writeln!(
+            stderr,
+            "agent-evolution session export: needs a session id\n\n{USAGE}"
+        );
+        return EXIT_USAGE;
+    };
+    let id = match SessionId::parse(raw_id.clone()) {
+        Ok(id) => id.as_str().to_string(),
+        Err(_) => {
+            let _ = writeln!(
+                stderr,
+                "agent-evolution session export: {raw_id:?} is not a usable session id\n\n{USAGE}"
+            );
+            return EXIT_USAGE;
+        }
+    };
+    let data_dir = match crate::default_data_dir() {
+        Ok(dir) => dir,
+        Err(err) => {
+            let _ = writeln!(
+                stderr,
+                "agent-evolution session export: read config: {}",
+                one_line(err.message())
+            );
+            return EXIT_FAILURE;
+        }
+    };
+    let source = data_dir.join("sessions").join(format!("{id}.jsonl"));
+    if !source.is_file() {
+        let _ = writeln!(
+            stderr,
+            "agent-evolution session export: no such session log: {}",
+            source.display()
+        );
+        return EXIT_FAILURE;
+    }
+
+    let target = match out {
+        Some(path) => path,
+        None => {
+            return match fs::read(&source) {
+                Ok(bytes) => match stdout.write_all(&bytes) {
+                    Ok(()) => EXIT_OK,
+                    Err(err) => {
+                        let _ = writeln!(
+                            stderr,
+                            "agent-evolution session export: write: {}",
+                            one_line(&err.to_string())
+                        );
+                        EXIT_FAILURE
+                    }
+                },
+                Err(err) => {
+                    let _ = writeln!(
+                        stderr,
+                        "agent-evolution session export: read {}: {err}",
+                        source.display()
+                    );
+                    EXIT_FAILURE
+                }
+            };
+        }
+    };
+    if same_file(&source, &target) {
+        let _ = writeln!(
+            stderr,
+            "agent-evolution session export: refusing to overwrite the source log\n\n{USAGE}"
+        );
+        return EXIT_USAGE;
+    }
+    match fs::copy(&source, &target) {
+        Ok(bytes) => {
+            let _ = writeln!(
+                stderr,
+                "agent-evolution session export: exported {id} to {} ({bytes} bytes)",
+                target.display()
+            );
+            EXIT_OK
+        }
+        Err(err) => {
+            let _ = writeln!(
+                stderr,
+                "agent-evolution session export: copy to {}: {err}",
+                target.display()
+            );
+            EXIT_FAILURE
+        }
+    }
+}
+
+/// One reader for all three read commands. The server and index also fold through
+/// `SessionView`, so the title/status/turn rules cannot fork here.
+fn read_session(data_dir: &Path, id: &str) -> Result<(SessionView, Snapshot), String> {
+    let path = data_dir.join("sessions").join(format!("{id}.jsonl"));
+    if !path.is_file() {
+        return Err(format!("no such session log: {}", path.display()));
+    }
+    let store =
+        agent_evolution_session::Store::open(&path, agent_evolution_session::store::configured())
+            .map_err(|err| format!("open {}: {}", path.display(), one_line(err.message())))?;
+    let snapshot = Projection::from_store(&store)
+        .map_err(|err| format!("read {}: {}", path.display(), one_line(err.message())))?;
+    let meta = fs::metadata(&path).map_err(|err| format!("stat {}: {err}", path.display()))?;
+    let updated = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_millis().min(i64::MAX as u128) as i64)
+        .unwrap_or(0);
+    let created = meta
+        .created()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_millis().min(i64::MAX as u128) as i64)
+        .unwrap_or(updated);
+    let archived = agent_evolution_subagent::archive::is_archived(data_dir, id).unwrap_or(false);
+    let view = SessionView::from_snapshot(&snapshot, created, updated, archived);
+    Ok((view, snapshot))
+}
+
+fn utc_stamp(ms: i64) -> String {
+    let (year, month, day, hour, minute, second) = crate::civil_from_epoch(ms / 1000);
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}")
+}
+
+fn clip(text: &str, limit: usize) -> String {
+    let folded = one_line(text);
+    if folded.chars().count() <= limit {
+        return folded;
+    }
+    let mut out: String = folded.chars().take(limit).collect();
+    out.push('…');
+    out
+}
+
+/// True when `target` names the same file as `source`, including a path that
+/// does not exist yet but resolves to the same parent and file name.
+fn same_file(source: &Path, target: &Path) -> bool {
+    let Ok(source) = fs::canonicalize(source) else {
+        return false;
+    };
+    if let Ok(target) = fs::canonicalize(target) {
+        return source == target;
+    }
+    let absolute = if target.is_absolute() {
+        target.to_path_buf()
+    } else {
+        match std::env::current_dir() {
+            Ok(cwd) => cwd.join(target),
+            Err(_) => return false,
+        }
+    };
+    let Some(parent) = absolute.parent() else {
+        return false;
+    };
+    let Some(name) = absolute.file_name() else {
+        return false;
+    };
+    match fs::canonicalize(parent) {
+        Ok(parent) => parent.join(name) == source,
+        Err(_) => false,
     }
 }
 

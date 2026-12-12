@@ -647,9 +647,9 @@ export function ProviderSetupPanel({
     if (isCustom) {
       const returned = new Set((discovered?.models ?? []).map((row) => row.id));
       const next: CustomProviderModel[] = [];
-      // A configured model the endpoint did not return is kept, matching DSH:
-      // discovery updates only what the endpoint can see. Fetched models that
-      // were unchecked are removed.
+      // A configured model the endpoint did not return is kept: discovery
+      // updates only what the endpoint can see. Fetched models that were
+      // unchecked are removed.
       for (const row of models) {
         if (!returned.has(row.id) || ids.includes(row.id)) next.push(row);
       }

@@ -2862,8 +2862,8 @@ without a CLI answers `501 not_implemented` on both routes, and an unknown id is
 ### 4.89 `GET /api/permissions`
 
 The permission presets this process offers. A preset is one decision, not two:
-choosing it moves the sandbox **and** the approval mode together, the way
-DSH's `PermissionSelect` does. There is no route that moves one knob alone.
+choosing it moves the sandbox **and** the approval mode together. There is no
+route that moves one knob alone.
 
 ```json
 {

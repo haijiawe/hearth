@@ -81,8 +81,13 @@ a bug, not contract. `agent-evolution` does not use exit code `1` for "unknown c
 | `agent-evolution --version` | `-v`, `version` | one version line on stdout | `0` |
 | `agent-evolution chat [flags] [prompt]` | `agent-evolution "<prompt>"` | streamed answer on stdout, diagnostics on stderr | `0`, `1`, `2` or `130` |
 | `agent-evolution web [flags]` | — | `serving <baseURL>` and `session=…` on stderr, plus a credential handoff: an interactive terminal gets `open <url with token>`, a redirected stderr gets `open-url-file <path>` to a 0600 file instead — and the UI in the browser it opens | `0`, `1`, `2` or `130` |
+| `agent-evolution session list [--json]` | — | columns (`id`, `updated`, `status`, `title`) or a JSON array on stdout | `0`, `1` or `2` |
+| `agent-evolution session show <id> [--json]` | — | a projection summary, or one JSON object with `snapshot`, on stdout | `0`, `1` or `2` |
+| `agent-evolution session export <id> [--out <path>]` | — | raw JSONL on stdout, or the `--out` file (stdout stays empty) | `0`, `1` or `2` |
 | `agent-evolution session fork <parentId> [flags]` | — | the new session id (or one JSON object) on stdout, diagnostics on stderr | `0`, `1` or `2` |
 | `agent-evolution session archive <sessionId> [flags]` | — | one sentence (or one JSON object) on stdout, diagnostics on stderr | `0`, `1` or `2` |
+| `agent-evolution config get [key] [--json]` | — | the effective value, or the whole effective config, on stdout | `0`, `1` or `2` |
+| `agent-evolution config set <key> <value>` | — | one `key = value` line on stdout, diagnostics on stderr | `0`, `1` or `2` |
 | `agent-evolution trace <sessionId> [flags]` | — | a summary and timeline (or one JSON object) on stdout | `0`, `1` or `2` |
 | `agent-evolution eval [flags]` | — | one line per task, or one JSON object, on stdout | `0`, `1` or `2` |
 | `agent-evolution verify [flags]` | — | one line per command, or one JSON object, on stdout; diagnostics on stderr | `0`, `1` or `2` |
@@ -108,11 +113,10 @@ a bug, not contract. `agent-evolution` does not use exit code `1` for "unknown c
 | `agent-evolution doctor` | — | human-readable check report on stdout | `0` or `1` |
 | `agent-evolution doctor --json` | — | JSON report on stdout | `0` or `1` |
 | `agent-evolution doctor --prune-profiles` | — | Deletes legacy Windows AppContainer profiles created by older builds, then reports what happened | `0` or `1` |
+| `agent-evolution doctor --fix` | — | Reports what it repaired, then reports the post-repair checks | `0` or `1` |
 
-`agent-evolution session` has two implemented subcommands today: `fork` and `archive`.
-`list`, `show`,
-`resume` and `export` are reserved words (§2.6) and exit `2` with a message rather
-than pretending to work. `agent-evolution resume` is not a command: resuming is
+`agent-evolution session` has five implemented subcommands today: `list`, `show`, `export`,
+`fork` and `archive`. `resume` is not a subcommand: resuming is
 `agent-evolution chat --resume <id>` (§2.3), because a resume is a chat turn on an existing
 log, not a separate operation.
 
@@ -147,6 +151,7 @@ usage:
   agent-evolution "<prompt>"             shorthand for agent-evolution chat
   agent-evolution web [flags]            serve the browser UI on loopback
   agent-evolution session <command>      operate on a session log without running a turn
+  agent-evolution config <command>       read or write one config key
   agent-evolution trace <sessionId>      summarize one session log for debugging
   agent-evolution cache probe [flags]    measure the prompt-cache TTL of a line (spends tokens)
   agent-evolution auth <command>         log in to an OAuth provider (login|status|logout)
@@ -752,7 +757,7 @@ below.
 
 Runs environment checks and reports them. The checks are read-only except for the
 data-directory probe, which creates and deletes `.write-probe` inside the data
-directory.
+directory; `--fix` is the explicit write mode described below.
 
 Flags:
 
@@ -760,6 +765,14 @@ Flags:
 | --- | --- | --- | --- |
 | `-json` / `--json` | bool | `false` | Emit the JSON report instead of the text report. Both spellings are accepted (`flag` package). |
 | `-prune-profiles` / `--prune-profiles` | bool | `false` | Windows only: delete every `agent-evolution.sandbox.*` package profile this tool created, then print a one-line summary (or a JSON object with `--json`). Runs *instead of* the checks, because it changes the machine and the checks must stay read-only. Exit `1` if any profile could not be deleted. |
+| `-fix` / `--fix` | bool | `false` | Repair what can be repaired safely, then run the checks and report the post-repair state. One repair exists today: when the config file cannot be parsed (bad JSON) or fails `validate()`, rename it to `config.json.invalid-<epoch>` in the same directory (with `-1`, `-2` suffixes if needed) and reload the defaults. The bytes of the original file are never changed; the backup stays put. Read I/O errors and errors a schema cannot decide automatically are not guessed at, so the `fail` stays a `fail`. |
+
+What `--fix` repaired: the human report prints one `fixed  {message}` line after the
+check table and before `{n} checks in {d} ms`, followed by a blank line. The `--json`
+report gains a `fixes` array only when at least one repair happened; each member is
+the same `message`. Without a repair the key is absent, and a report without `--fix`
+keeps its old shape. `--prune-profiles` still runs *instead of* the checks; when both
+flags are given, it wins.
 
 Checks, in this order (all eighteen always run; order and names are contract):
 
@@ -924,6 +937,8 @@ Usage of doctor:
     	machine-readable output
   -prune-profiles
     	delete the Windows sandbox profiles this tool created
+  -fix
+        move an unreadable config aside and use defaults
 ```
 
 `doctor` ignores positional arguments after its flags today: `agent-evolution doctor
@@ -2229,28 +2244,65 @@ by `compact`.
   success. **`2`**: unknown command/flag, missing
   flag value, unexpected positional, or a project scope without a workspace.
 
+### 2.19 `agent-evolution session list|show|export`
+
+All three read `<dataDir>/sessions/<id>.jsonl`; none runs a model or writes a log.
+`list` sorts by `updatedAt`, newest first; `show` and `export` accept one id. An id
+must have the `SessionId` shape (starts with a letter or digit, then only letters,
+digits, `.`, `_`, `-`; at most 128 bytes), otherwise exit `2`.
+
+- **`session list [--json]`**: a missing `sessions/` directory is not an error:
+  human mode prints nothing, `--json` prints `[]`, exit `0`. With logs, human mode
+  prints the header `id\tupdated\tstatus\ttitle` and one row per session; `updated`
+  is UTC `YYYY-MM-DD HH:MM:SS`. `--json` prints an array of `SessionView` with
+  `id`, `title`, `createdAt`, `updatedAt`, `status`, `lastSeq`, `turns`,
+  `workspace`, `model`, `archived`. A log that cannot be read is omitted, the file
+  is named on stderr, and the command exits `1` after printing the readable rows.
+- **`session show <id> [--json]`**: human mode prints `id:`, `title:`, status and
+  turn count, `created:`/`updated:`, plus non-empty `model:`/`workspace:` and
+  `archived: true` when archived. Each message is
+  `  #<seq> <kind> <text>`, with whitespace folded and text clipped at 160
+  characters. `--json` prints one object: the camelCase `SessionView` fields plus a
+  `snapshot` member holding the full projection `Snapshot` (that member keeps its
+  existing snake_case field names). Unknown id or a read failure exits `1`.
+- **`session export <id> [--out <path>]`**: by default writes the exact JSONL
+  bytes to stdout, with no reordering. With `--out`, stdout stays empty and stderr
+  prints `agent-evolution session export: exported <id> to <path> (<bytes> bytes)`.
+  An `--out` that names the source log itself is refused with exit `2`; an unknown
+  id exits `1`. Export never appends, repairs, or deletes a log.
+
+### 2.20 `agent-evolution config get|set`
+
+`config get` reads the **effective** configuration: `Config::load` fills defaults,
+so it is not limited to keys written in the file. `config set` patches the on-disk
+JSON document; unknown keys already in the document are preserved, the result is
+loaded through `Config::load` and `Config::validate` from a temporary file, then
+atomically renamed over `config.json`, leaving the old file as `config.json.bak`.
+
+- **Key paths**: dot-separated; a numeric segment indexes an array, every other
+  segment indexes an object. Example: `mcp.servers.0.command`. An empty segment
+  (`a..b`) or an empty key is a usage error, exit `2`.
+- **`config get [key] [--json]`**: without a key, prints the whole effective
+  config. With a key, a string prints as its raw text and other values print as
+  pretty JSON; `--json` forces JSON for every value (strings quoted). A missing
+  key exits `1`.
+- **`config set <key> <value>`**: `value` is parsed as JSON first; if that fails it
+  is written as a string. So `true`, `7`, `[1,2]` are JSON, while
+  `workspace-write` and `gpt-4o-mini` are strings. On success stdout is one
+  `<key> = <compact-json>` line. A key the runtime does not read writes **nothing**
+  and exits `1`; a missing key/value exits `2`. After `--`, the first word may be a
+  value that starts with `-`.
+
 ---
 
 ## 3. Reserved, not implemented
 
-These names are **reserved** so that a future release can add them without
-breaking scripts. They are **not implemented today**: invoking any of them is an
-unknown command, i.e. exit `2` with `agent-evolution: unknown command "..."` on stderr.
-Do not write tooling against them yet.
-
-| Reserved command | Planned milestone | Purpose |
-| --- | --- | --- |
-| `agent-evolution session list` | M4 | List sessions in the data directory. |
-| `agent-evolution session show <id>` | M4 | Projection of one session. |
-| `agent-evolution session export <id>` | M4 | Dump the event log / a transcript. |
-| `agent-evolution config get` / `agent-evolution config set` | M6 | Read and write config keys. |
-| `agent-evolution doctor --fix` | M6 | Apply safe repairs for failing checks. |
-
-`agent-evolution session` is no longer wholly reserved: `agent-evolution session fork <parentId>` is
-implemented (§2.6). `agent-evolution session resume <id>` is covered by
-`agent-evolution chat --resume <id>` (§2.3), so it is not planned as a separate subcommand.
-`agent-evolution "<prompt>"` is no longer reserved either: like `agent-evolution chat`, it shipped in
-M1 (§2.3), including the bare-prompt rule above.
+There are no reserved commands today. `session list`, `session show`, `session export`,
+`config get`, `config set` (§2.19, §2.20) and `doctor --fix` (§2.4) all shipped;
+`agent-evolution session resume <id>` is covered by `agent-evolution chat --resume <id>`
+(§2.3), so it is not planned as a separate subcommand. `agent-evolution "<prompt>"` is
+not reserved either: like `agent-evolution chat`, it shipped in M1 (§2.3), including
+the bare-prompt rule above.
 
 There is deliberately **no** `agent-evolution serve`: M3 shipped the local HTTP + WebSocket
 server as `agent-evolution web` (§2.8), which also serves the UI from the same origin, so a

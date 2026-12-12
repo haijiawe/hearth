@@ -1,7 +1,11 @@
-# DSH 有、agent-evolution 缺什么 —— Agent 层差距清单
+# 参考实现有、agent-evolution 缺什么 —— Agent 层差距清单
 
+> **边界：这是参考对照，不是产品承诺。** DSH 只是拿来对照的外部件；表里写“未实现”不等于
+> 产品必须做，做不做由本树自己的需求和代价决定。产品完成标准以 `README.md` 与
+> `docs/manual/` 为准，不以“和参考实现一样”为准。
+>
 > **这份文档要回答的问题**：拿原版 DSH（`deepseek-harness-master/`，`@deepseek-ai/dsh-root` 0.2.2-rc.5）
-> 当标尺，逐项检查 `agent-evolution` 的 agent 执行层**少了哪些能力**、现在到哪一步、缺的代价是什么。
+> 当参照，逐项检查 `agent-evolution` 的 agent 执行层**少了哪些能力**、现在到哪一步、缺的代价是什么。
 >
 > **谱系（先读这段，否则会误读全文）**：
 > 对标对象是 DSH（TypeScript，`deepseek-harness-master/` 0.2.2-rc.5）。本树是一个独立的 Rust

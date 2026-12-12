@@ -1,8 +1,8 @@
 // 设置页：通用、模型与线路、智能体预设、工作台、插件、诊断与维护。
 //
-// 这个形状是照着 DSH 的设置页收拢的：DSH 把语言、外观、字号、权限、快捷键、
-// 链接打开方式、Composer Enter、会话日志、版本都放在同一个「通用」页里，只把
-// 模型、插件、智能体预设拆成独立页。Agent Evolution 不需要照抄它的每一项能力，
+// 这个形状参考了成熟设置页的收拢方式：把语言、外观、字号、权限、快捷键、
+// 链接打开方式、Composer Enter、会话日志、版本放在同一个「通用」页里，只把
+// 模型、插件、智能体预设拆成独立页。Agent Evolution 不需要照抄每一项能力，
 // 但需要同样的分组：常用偏好集中在通用，重配置的模型单独一页，工作台与插件
 // 各自一页，智能体预设把「工作台 + 模型」存成可复用组合，诊断与索引不再和
 // 偏好混在一起。
@@ -19,7 +19,7 @@
 //   3. 读不回来的东西写「读取中…」「读不到」，不画成空态。版本来自 GET /healthz，
 //      它在 404 或断网时就是「—」，绝不按协议版本号编一个。
 //
-// 未选中的节不挂载子组件：这是从 DSH 的设置外壳学来的。以前九节全留在 DOM 里，
+// 未选中的节不挂载子组件：这是从成熟设置外壳学来的。以前九节全留在 DOM 里，
 // 打开设置会同时发 capabilities、doctor、index 三条读；现在只有当前节发请求。
 import { Fragment, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { AgentEvolutionClient, captureToken } from '../../api/core/client';

@@ -1,4 +1,8 @@
-# 16 —— 从 DSH 搬过来的界面
+# 16 —— 参考实现的界面移植记录
+
+> **边界：** 本文只记录来源、搬了什么、没搬什么和许可，**不是产品验收口径**。
+> DSH 在这里是参考实现；本树的产品需求与完成标准以 `README.md`、`docs/manual/` 和
+> `docs/agent-gaps.md` 的现状列为准，不以“和参考实现一样”为目标。
 
 **状态：** 已交付（三列外壳、设计令牌与亮暗主题、左栏导航、新建会话页、会话头部与工作台切换器、外观设置页、右栏停靠 chrome、文件/终端/手稿三条包声明页、跨包计划页与计划摘要条、改动页的 diff + 终端双区、回合尾的本轮改动摘要与精准定位、旧 Transcript 回退路径的改动行、停靠状态与右栏宽度的本地记忆、左栏版本号、自建右栏浏览器页签、工具卡档位收敛、结构化附件与图片通路、长会话有界首屏与向前分页、回合尾真实分叉、助手消息级分叉、压缩摘要卡与渲染路径词条补齐）。
 **读法：** 本文按时间顺序追加，同一件东西可能先写「没接」、后写「接上了」。判现状时以更晚的小节与代码为准，不要只读 §4 的某一行；缓存策略与统计条徽标见 [24-adr-prompt-cache.md](24-adr-prompt-cache.md) §5.3。
@@ -982,5 +986,3 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
-
-[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)

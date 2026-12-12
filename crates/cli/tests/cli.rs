@@ -18,7 +18,7 @@ use agent_evolution_cli::{reorder_flags, run, USAGE};
 use agent_evolution_core::{Event, EventType};
 use agent_evolution_session::{Options as StoreOptions, Store as SessionStore};
 
-const EXPECTED_USAGE: &str = "agent-evolution — an agent harness\n\nusage:\n  agent-evolution --version              print version (fast path, no config)\n  agent-evolution chat [flags] [prompt]  run one turn and stream the answer to stdout\n  agent-evolution \"<prompt>\"             shorthand for agent-evolution chat\n  agent-evolution web [flags]            serve the browser UI on loopback\n  agent-evolution session <command>      operate on a session log without running a turn\n  agent-evolution trace <sessionId>      summarize one session log for debugging\n  agent-evolution cache probe [flags]    measure the prompt-cache TTL of a line (spends tokens)\n  agent-evolution auth <command>         log in to an OAuth provider (login|status|logout)\n  agent-evolution mcp <command>          log in to an HTTP MCP server (login|status|logout)\n  agent-evolution eval [flags]           run the deterministic agent-loop eval\n  agent-evolution verify [flags]         run the repository's declared verify commands\n  agent-evolution pr [flags]             render a PR draft from a session log\n  agent-evolution github <command>       save or remove the GitHub token for PR publish\n  agent-evolution import <old-dir>       import a session tree from the old harness\n  agent-evolution index [flags]          rebuild or query the search index\n  agent-evolution memory <command>       list, forget, or compact the memory notebook\n  agent-evolution goal <command>         record, inspect or close a goal\n  agent-evolution schedule <command>     record recurring prompts and run the ones due\n  agent-evolution job daemon [flags]     run the background-job host for a workspace\n  agent-evolution job stop [flags]       ask that host to stop and wait for it\n  agent-evolution plugin <command>       inspect the installed plugin set\n  agent-evolution expert <command>       list or show the expert roster\n  agent-evolution skill <command>        list or show the skills the model was offered\n  agent-evolution self <command>         repair an eval failure in an isolated worktree\n  agent-evolution subagent <command>     list, walk, resume, stop, or run a child\n  agent-evolution team <command>         list teams, or run one over a shared board\n  agent-evolution market <command>       install or remove plugin bundles\n  agent-evolution office <command>       read or write Office documents natively\n  agent-evolution doctor [flags]         check the environment\n  agent-evolution help                   this message\n\ndocs: docs/README.md\n";
+const EXPECTED_USAGE: &str = "agent-evolution — an agent harness\n\nusage:\n  agent-evolution --version              print version (fast path, no config)\n  agent-evolution chat [flags] [prompt]  run one turn and stream the answer to stdout\n  agent-evolution \"<prompt>\"             shorthand for agent-evolution chat\n  agent-evolution web [flags]            serve the browser UI on loopback\n  agent-evolution session <command>      operate on a session log without running a turn\n  agent-evolution config <command>       read or write one config key\n  agent-evolution trace <sessionId>      summarize one session log for debugging\n  agent-evolution cache probe [flags]    measure the prompt-cache TTL of a line (spends tokens)\n  agent-evolution auth <command>         log in to an OAuth provider (login|status|logout)\n  agent-evolution mcp <command>          log in to an HTTP MCP server (login|status|logout)\n  agent-evolution eval [flags]           run the deterministic agent-loop eval\n  agent-evolution verify [flags]         run the repository's declared verify commands\n  agent-evolution pr [flags]             render a PR draft from a session log\n  agent-evolution github <command>       save or remove the GitHub token for PR publish\n  agent-evolution import <old-dir>       import a session tree from the old harness\n  agent-evolution index [flags]          rebuild or query the search index\n  agent-evolution memory <command>       list, forget, or compact the memory notebook\n  agent-evolution goal <command>         record, inspect or close a goal\n  agent-evolution schedule <command>     record recurring prompts and run the ones due\n  agent-evolution job daemon [flags]     run the background-job host for a workspace\n  agent-evolution job stop [flags]       ask that host to stop and wait for it\n  agent-evolution plugin <command>       inspect the installed plugin set\n  agent-evolution expert <command>       list or show the expert roster\n  agent-evolution skill <command>        list or show the skills the model was offered\n  agent-evolution self <command>         repair an eval failure in an isolated worktree\n  agent-evolution subagent <command>     list, walk, resume, stop, or run a child\n  agent-evolution team <command>         list teams, or run one over a shared board\n  agent-evolution market <command>       install or remove plugin bundles\n  agent-evolution office <command>       read or write Office documents natively\n  agent-evolution doctor [flags]         check the environment\n  agent-evolution help                   this message\n\ndocs: docs/README.md\n";
 
 fn env_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -1931,21 +1931,14 @@ fn unknown_command_is_exit_two_with_usage_on_stderr() {
 }
 
 #[test]
-fn reserved_config_words_are_unknown_commands_not_chat_prompts() {
-    for args in [
-        vec!["config"],
-        vec!["config", "get"],
-        vec!["config", "set", "model", "x"],
-    ] {
-        let (code, stdout, stderr) = run_cli(&args);
-        assert_eq!(code, 2, "{args:?}: stdout={stdout} stderr={stderr}");
-        assert!(stdout.is_empty(), "{args:?}");
-        assert!(
-            stderr.starts_with("agent-evolution: unknown command \"config"),
-            "{args:?}: {stderr}"
-        );
-        assert!(stderr.ends_with(EXPECTED_USAGE), "{args:?}: {stderr}");
-    }
+fn bare_config_is_usage_not_a_chat_prompt() {
+    let (code, stdout, stderr) = run_cli(&["config"]);
+    assert_eq!(code, 2);
+    assert!(stdout.is_empty());
+    assert!(
+        stderr.starts_with("usage: agent-evolution config <command> [flags]"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -2165,8 +2158,40 @@ fn doctor_unknown_flag_is_exit_two_with_the_flag_package_message() {
     assert!(stdout.is_empty());
     assert_eq!(
         stderr,
-        "flag provided but not defined: -nope\nUsage of doctor:\n  -json\n    \tmachine-readable output\n  -prune-profiles\n    \tdelete the Windows sandbox profiles this tool created\n"
+        "flag provided but not defined: -nope\nUsage of doctor:\n  -json\n    \tmachine-readable output\n  -prune-profiles\n    \tdelete the Windows sandbox profiles this tool created\n  -fix\n    \tmove an unreadable config aside and use defaults\n"
     );
+}
+
+#[test]
+fn doctor_fix_moves_an_unparseable_config_aside_and_reports_defaults() {
+    let dir = TempDir::new("doctor-fix");
+    dir.write("config.json", "{not json");
+    let _home = AgentEvolutionHome::set(&dir);
+    let (code, stdout, stderr) = run_cli(&["doctor", "--fix", "--json"]);
+    assert_eq!(code, 0, "unexpected failure: {stdout}\n{stderr}");
+    let value: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON");
+    let fixes = value["fixes"].as_array().expect("fixes array");
+    assert_eq!(fixes.len(), 1, "one repair expected: {stdout}");
+    assert!(fixes[0]
+        .as_str()
+        .unwrap_or("")
+        .contains("config.json.invalid-"));
+    assert!(
+        !dir.path.join("config.json").exists(),
+        "original moved away"
+    );
+    let backups: Vec<_> = fs::read_dir(&dir.path)
+        .expect("read temp dir")
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("config.json.invalid-")
+        })
+        .collect();
+    assert_eq!(backups.len(), 1, "one timestamped backup expected");
+    assert!(stderr.contains("fixed config:"), "stderr: {stderr}");
 }
 
 #[test]
@@ -2936,4 +2961,110 @@ fn web_provider_probe_makes_one_real_request_and_never_echoes_the_key() {
     assert!(value["latencyMs"].as_u64().is_some(), "{body}");
     assert!(!body.contains("test-key"), "{body}");
     assert_eq!(fake.count(), 1, "one minimal request for the probe");
+}
+
+#[test]
+fn session_list_show_and_export_read_a_log_without_rewriting_it() {
+    let dir = TempDir::new("session-read");
+    let _home = AgentEvolutionHome::set(&dir);
+    let workspace = dir.path.join("workspace");
+    fs::create_dir_all(&workspace).expect("workspace");
+    let log = write_session(&dir, "s-read", &workspace);
+    let before = fs::read(&log).expect("log bytes");
+
+    let (code, out, err) = run_cli(&["session", "list", "--json"]);
+    assert_eq!(code, 0, "stderr={err}");
+    let rows: serde_json::Value = serde_json::from_str(&out).expect("list json");
+    let rows = rows.as_array().expect("array");
+    assert_eq!(rows.len(), 1, "{out}");
+    assert_eq!(rows[0]["id"], "s-read");
+    assert_eq!(rows[0]["title"], "Add a greeting");
+    assert_eq!(rows[0]["status"], "ended");
+
+    let (code, out, err) = run_cli(&["session", "show", "s-read", "--json"]);
+    assert_eq!(code, 0, "stderr={err}");
+    let shown: serde_json::Value = serde_json::from_str(&out).expect("show json");
+    assert_eq!(shown["id"], "s-read");
+    assert_eq!(shown["title"], "Add a greeting");
+    assert_eq!(shown["snapshot"]["session_id"], "s-read");
+    assert_eq!(shown["snapshot"]["messages"][0]["text"], "Add a greeting");
+
+    let (code, out, err) = run_cli(&["session", "export", "s-read"]);
+    assert_eq!(code, 0, "stderr={err}");
+    assert_eq!(out, String::from_utf8(before.clone()).expect("utf8 log"));
+    assert!(err.is_empty(), "{err}");
+    assert_eq!(fs::read(&log).expect("log bytes after read"), before);
+
+    let target = dir.path.join("exported.jsonl");
+    let (code, out, err) = run_cli(&[
+        "session",
+        "export",
+        "s-read",
+        "--out",
+        &target.to_string_lossy(),
+    ]);
+    assert_eq!(code, 0, "stderr={err}");
+    assert!(out.is_empty(), "{out}");
+    assert!(err.contains("exported s-read"), "{err}");
+    assert_eq!(fs::read(&target).expect("exported bytes"), before);
+}
+
+#[test]
+fn config_set_writes_a_typed_key_and_refuses_an_unknown_one() {
+    let dir = TempDir::new("config-cmd");
+    let _home = AgentEvolutionHome::set(&dir);
+    fs::write(
+        dir.path.join("config.json"),
+        r#"{"model":"old","debug":false}"#,
+    )
+    .expect("config fixture");
+
+    let (code, out, err) = run_cli(&["config", "set", "model", "new-model"]);
+    assert_eq!(code, 0, "stderr={err}");
+    assert!(out.contains("model = \"new-model\""), "{out}");
+
+    let (code, out, err) = run_cli(&["config", "get", "model"]);
+    assert_eq!(code, 0, "stderr={err}");
+    assert_eq!(out, "new-model\n");
+
+    let (code, out, err) = run_cli(&["config", "get", "model", "--json"]);
+    assert_eq!(code, 0, "stderr={err}");
+    assert_eq!(out, "\"new-model\"\n");
+
+    let file: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(dir.path.join("config.json")).expect("config"))
+            .expect("config json");
+    assert_eq!(file["model"], "new-model");
+    assert_eq!(file["debug"], false);
+
+    let (code, _out, err) = run_cli(&["config", "set", "modle", "typo"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("not a key the runtime reads"), "{err}");
+    let after: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(dir.path.join("config.json")).expect("config"))
+            .expect("config json");
+    assert!(after.get("modle").is_none(), "{after}");
+}
+
+#[test]
+fn config_set_accepts_json_values_and_arrays() {
+    let dir = TempDir::new("config-json");
+    let _home = AgentEvolutionHome::set(&dir);
+    fs::write(dir.path.join("config.json"), "{}").expect("config fixture");
+
+    let (code, out, err) = run_cli(&["config", "set", "debug", "true"]);
+    assert_eq!(code, 0, "stderr={err}");
+    assert!(out.contains("debug = true"), "{out}");
+
+    let (code, _out, err) = run_cli(&[
+        "config",
+        "set",
+        "customProviders",
+        r#"[{"id":"local","label":"Local","api":"openai","baseUrl":"http://127.0.0.1:1/v1","models":[{"id":"m","name":"M"}]}]"#,
+    ]);
+    assert_eq!(code, 0, "stderr={err}");
+
+    let (code, out, err) = run_cli(&["config", "get", "customProviders.0.id"]);
+    assert_eq!(code, 0, "stderr={err}");
+    assert_eq!(out, "local\n");
 }

@@ -504,7 +504,7 @@
   border-bottom: 1px solid color-mix(in srgb, var(--line) 74%, transparent);
 }
 
-/* DSH 式工作区树：工作区是会话的父级，树本身承担滚动，不再把会话
+/* 参考式工作区树：工作区是会话的父级，树本身承担滚动，不再把会话
    摊到另一个「会话」分组里。 */
 .morrow-root .sb-workspaces.is-tree {
   flex: 1 1 auto;
@@ -752,7 +752,7 @@
   height: 11px;
 }
 
-/* DSH 的工作区行操作：悬停才出现，避免每个文件夹常驻两个按钮。 */
+/* 参考式工作区行操作：悬停才出现，避免每个文件夹常驻两个按钮。 */
 .morrow-root .sb-workspace-more {
   display: grid;
   width: 22px;

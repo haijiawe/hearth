@@ -74,8 +74,13 @@ agent-evolution <command> [flags]
 | `agent-evolution --version` | `-v`, `version` | stdout 上一行版本信息 | `0` |
 | `agent-evolution chat [flags] [prompt]` | `agent-evolution "<prompt>"` | 答案流式输出到 stdout，诊断输出到 stderr | `0`、`1`、`2` 或 `130` |
 | `agent-evolution web [flags]` | — | stderr 上 `serving <baseURL>` 与 `session=… model=… workspace=… sandbox=… approve=…`，再加一次凭证交接：交互终端拿到 `open <url with token>`，stderr 被重定向时改成 `open-url-file <path>`（0600 文件）——以及它打开的浏览器里的界面 | `0`、`1`、`2` 或 `130` |
+| `agent-evolution session list [--json]` | — | stdout 上的列（`id`、`updated`、`status`、`title`）或一个 JSON 数组 | `0`、`1` 或 `2` |
+| `agent-evolution session show <id> [--json]` | — | stdout 上的投影摘要，或一个带 `snapshot` 的 JSON 对象 | `0`、`1` 或 `2` |
+| `agent-evolution session export <id> [--out <path>]` | — | stdout 上的原始 JSONL，或写到 `--out` 文件（此时 stdout 为空） | `0`、`1` 或 `2` |
 | `agent-evolution session fork <parentId> [flags]` | — | stdout 上新会话 id（或一个 JSON 对象），诊断输出到 stderr | `0`、`1` 或 `2` |
 | `agent-evolution session archive <sessionId> [flags]` | — | stdout 上一句话（或一个 JSON 对象），诊断输出到 stderr | `0`、`1` 或 `2` |
+| `agent-evolution config get [key] [--json]` | — | stdout 上的有效配置值，或整份有效配置 | `0`、`1` 或 `2` |
+| `agent-evolution config set <key> <value>` | — | stdout 上一行 `key = value`，诊断输出到 stderr | `0`、`1` 或 `2` |
 | `agent-evolution trace <sessionId> [flags]` | — | stdout 上的摘要与时间线（或一个 JSON 对象） | `0`、`1` 或 `2` |
 | `agent-evolution eval [flags]` | — | stdout 上的每任务一行结果，或一个 JSON 对象 | `0`、`1` 或 `2` |
 | `agent-evolution verify [flags]` | — | stdout 上的每条命令一行结果，或一个 JSON 对象；诊断输出到 stderr | `0`、`1` 或 `2` |
@@ -101,11 +106,11 @@ agent-evolution <command> [flags]
 | `agent-evolution doctor` | — | stdout 上给人读的检查报告 | `0` 或 `1` |
 | `agent-evolution doctor --json` | — | stdout 上的 JSON 报告 | `0` 或 `1` |
 | `agent-evolution doctor --prune-profiles` | — | 删除旧版本创建的 Windows AppContainer profile，然后报告发生了什么 | `0` 或 `1` |
+| `agent-evolution doctor --fix` | — | 把修好的内容记在报告里，再报告修完后的检查状态 | `0` 或 `1` |
 
-`agent-evolution session` 今天有两个已实现的子命令：`fork` 与 `archive`。`list`、`show`、
-`resume` 和 `export` 是保留字（§2.6），它们以退出码 `2` 加一条消息收场，而不是假装能用。
-`agent-evolution resume` 不是命令：恢复是 `agent-evolution chat --resume <id>`（§2.3），因为恢复是在一份已有
-日志上跑一个 chat 轮次，不是一项独立操作。
+`agent-evolution session` 今天有五个已实现的子命令：`list`、`show`、`export`、`fork` 与
+`archive`。`resume` 不是子命令，恢复是 `agent-evolution chat --resume <id>`（§2.3），因为在
+一份已有日志上跑一个 chat 轮次不是一项独立操作。
 
 `--version` 是一条快速路径：它不碰配置文件、数据目录、工作区或网络，所以在一个坏掉的环境里
 它照样能用。
@@ -136,6 +141,7 @@ usage:
   agent-evolution "<prompt>"             shorthand for agent-evolution chat
   agent-evolution web [flags]            serve the browser UI on loopback
   agent-evolution session <command>      operate on a session log without running a turn
+  agent-evolution config <command>       read or write one config key
   agent-evolution trace <sessionId>      summarize one session log for debugging
   agent-evolution cache probe [flags]    measure the prompt-cache TTL of a line (spends tokens)
   agent-evolution auth <command>         log in to an OAuth provider (login|status|logout)
@@ -630,7 +636,7 @@ stdout 上一个 JSON 对象，紧凑（无缩进），后面跟一个 `\n`：
 ### 2.4 `agent-evolution doctor [flags]`
 
 跑环境检查并报告它们。这些检查是只读的，唯一例外是数据目录探针，它在数据目录里创建并删除
-`.write-probe`。
+`.write-probe`；`--fix` 是显式的写入模式，见下。
 
 flag：
 
@@ -638,6 +644,12 @@ flag：
 | --- | --- | --- | --- |
 | `-json` / `--json` | bool | `false` | 输出 JSON 报告而不是文本报告。两种拼写都被接受（`flag` 包）。 |
 | `-prune-profiles` / `--prune-profiles` | bool | `false` | 仅 Windows：删除本工具创建的每一个 `agent-evolution.sandbox.*` 包 profile，然后打印一行汇总（带 `--json` 时是一个 JSON 对象）。它跑*而不是*那些检查，因为这操作会改动机器，而检查必须保持只读。只要有任何一个 profile 删不掉就退出 `1`。 |
+| `-fix` / `--fix` | bool | `false` | 修能安全修的东西，然后照常跑检查并报告修完后的状态。今天只修一种：config 文件无法解析（JSON 坏了）或 `validate()` 失败时，把原文件改名成同目录的 `config.json.invalid-<epoch>`（必要时带 `-1`、`-2` 后缀），再用默认值重新加载。原文件内容一个字节都不改，备份留在原地。读 I/O 错误、schema 能读但无法自动决定的错误不猜，`fail` 保持 `fail`。 |
+
+`--fix` 的修复记录：人读报告在检查表之后、`{n} checks in {d} ms` 之前，每个修复一行
+`fixed  {message}`，然后一个空行；`--json` 的报告多一个 `fixes` 数组（只在真的有修复时出现），
+每个成员是同一句 `message`。没有修复时这个键不出现，普通报告（不带 `--fix`）的形状不变。
+`--prune-profiles` 仍然跑*而不是*检查；两个 flag 同时给时它优先。
 
 检查，按这个顺序（十八个总是全跑；顺序与名字都是契约）：
 
@@ -712,7 +724,7 @@ SKIP  general.data     CSV/JSON via fs_read + shell; SQLite unavailable: no sqli
 6. 对带 hint 的检查，多一行：状态列为空、名字列为空，细节列里放 `-> {hint}`。hint 被缩进到
    表格的细节列。
 7. 一个空行。
-8. `{n} checks in {d} ms`——`n` 是跑过的检查数（今天是 11），`d` 是耗时的毫秒数。两者都是
+8. `{n} checks in {d} ms`——`n` 是跑过的检查数（今天是 18），`d` 是耗时的毫秒数。两者都是
    整数。耗时每次运行都不同，不是契约。
 
 报告写到 stdout。退出码：任何检查状态为 `fail` 就是 `1`，否则 `0`。
@@ -791,6 +803,8 @@ Usage of doctor:
     	machine-readable output
   -prune-profiles
     	delete the Windows sandbox profiles this tool created
+  -fix
+        move an unreadable config aside and use defaults
 ```
 
 `doctor` 今天忽略它 flag 之后的位置参数：`agent-evolution doctor junk` **不是**用法错误（绝不退出
@@ -1878,25 +1892,55 @@ agent-evolution memory compact [--scope global|project] [--workspace <path>] [--
   下一次运行会接着整理，而这次失败不会被报告成成功。**`2`**：未知命令/flag、缺
   flag 值、多余位置参数，或 project scope 没给 workspace。
 
+### 2.19 `agent-evolution session list|show|export`
+
+三个命令都只读 `<dataDir>/sessions/<id>.jsonl`，不跑模型、不写日志。`list` 按
+`updatedAt` 从新到旧；`show` 和 `export` 只认一个 id。id 必须是 `SessionId` 的形状
+（字母或数字开头，只含字母、数字、`.`、`_`、`-`，最多 128 字节），否则退出 `2`。
+
+- **`session list [--json]`**：没有 `sessions/` 目录时不是错误：人读模式不打印任何行，
+  `--json` 打印 `[]`，退出 `0`。存在日志时，人读模式先打印表头
+  `id\tupdated\tstatus\ttitle`，每行一条；`updated` 是 UTC 的
+  `YYYY-MM-DD HH:MM:SS`。`--json` 打印一个 `SessionView` 数组，字段是
+  `id`、`title`、`createdAt`、`updatedAt`、`status`、`lastSeq`、`turns`、`workspace`、
+  `model`、`archived`。某条日志读不出来时，该行不进结果，stderr 点名文件，整体退出 `1`；
+  其余行仍然打印。
+- **`session show <id> [--json]`**：人读模式打印 `id:`、`title:`、状态与回合数、
+  `created:`/`updated:`，以及非空的 `model:`/`workspace:`；有归档标记时多一行
+  `archived: true`。消息每行是 `  #<seq> <kind> <text>`，文本折叠空白后最多 160 字符。
+  `--json` 打印一个对象：顶层是 `SessionView` 的 camelCase 字段，另有一个 `snapshot`
+  成员，内容是投影的完整 `Snapshot`（这个成员内部沿用既有 snake_case 字段名）。
+  未知 id 或读失败退出 `1`。
+- **`session export <id> [--out <path>]`**：默认把原始 JSONL 字节写到 stdout，逐字节
+  不重排；`--out` 时 stdout 为空，stderr 打印
+  `agent-evolution session export: exported <id> to <path> (<bytes> bytes)`。`--out`
+  指向源日志本身时拒绝并退出 `2`；未知 id 退出 `1`。导出不追加、不修复、不删除日志。
+
+### 2.20 `agent-evolution config get|set`
+
+`config get` 读的是**有效配置**：缺省值由 `Config::load` 补齐，不是只读文件里写了的键。
+`config set` 改的是磁盘上的 JSON 文档；文档里已有的未知键保留，改完先用临时文件走一遍
+`Config::load` 与 `Config::validate`，再原子替换 `config.json`，旧文件留一份 `config.json.bak`。
+
+- **键路径**：用点号分隔；纯数字段索引数组，其余段索引对象。例：
+  `mcp.servers.0.command`。空段（`a..b`）或空键是用法错误，退出 `2`。
+- **`config get [key] [--json]`**：没有 key 时打印整份有效配置。有 key 时，字符串默认
+  打印原文，其他值打印格式化 JSON；`--json` 强制所有值打印 JSON（字符串带引号）。
+  不存在的 key 退出 `1`。
+- **`config set <key> <value>`**：`value` 先按 JSON 解析；解析失败就按普通字符串写入。
+  所以 `true`、`7`、`[1,2]` 是 JSON，`workspace-write` 和 `gpt-4o-mini` 是字符串。
+  写入后 stdout 是一行 `<key> = <compact-json>`。key 不是运行时真正读的字段时，
+  **一个字节都不写**，退出 `1`；缺 key/value 退出 `2`。`--` 之后的第一个词可以是
+  以 `-` 开头的值。
+
 ---
 
 ## 3. 保留，未实现
 
-这些名字是**保留**的，好让将来的发布能加上它们而不弄坏脚本。它们**今天没有实现**：调用其中
-任何一个都是未知命令，也就是退出 `2`，并在 stderr 上给出 `agent-evolution: unknown command "..."`。
-暂时不要对着它们写工具。
-
-| 保留命令 | 计划里程碑 | 用途 |
-| --- | --- | --- |
-| `agent-evolution session list` | M4 | 列出数据目录里的会话。 |
-| `agent-evolution session show <id>` | M4 | 一个会话的投影。 |
-| `agent-evolution session export <id>` | M4 | 导出事件日志 / 一份 transcript。 |
-| `agent-evolution config get` / `agent-evolution config set` | M6 | 读和写配置键。 |
-| `agent-evolution doctor --fix` | M6 | 对失败的检查施加安全的修复。 |
-
-`agent-evolution session` 不再整体是保留的：`agent-evolution session fork <parentId>` 已实现（§2.6）。
-`agent-evolution session resume <id>` 由 `agent-evolution chat --resume <id>` 覆盖（§2.3），所以它不打算作为
-一个单独的子命令。`agent-evolution "<prompt>"` 也不再是保留的：它和 `agent-evolution chat` 一样在 M1 就发布了
+今天没有保留命令。`session list`、`session show`、`session export`、`config get`、`config set`
+（§2.19、§2.20）与 `doctor --fix`（§2.4）都已落地；`agent-evolution session resume <id>` 由
+`agent-evolution chat --resume <id>` 覆盖（§2.3），所以它不打算作为一个单独的子命令。
+`agent-evolution "<prompt>"` 也不是保留的：它和 `agent-evolution chat` 一样在 M1 就发布了
 （§2.3），包括上面那条裸 prompt 规则。
 
 特意**没有** `agent-evolution serve`：M3 把本地 HTTP + WebSocket 服务器作为 `agent-evolution web` 发布（§2.8），

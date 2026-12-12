@@ -5,12 +5,13 @@
 //! exit code; warnings are information.
 
 use std::fmt::Write as FmtWrite;
+use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 #[cfg(not(windows))]
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use agent_evolution_config::Config;
 use agent_evolution_core::{Error, ErrorKind};
@@ -78,6 +79,10 @@ pub struct Report {
     pub workspace: String,
     pub duration_ms: u64,
     pub checks: Vec<Check>,
+    /// One line per repair `doctor --fix` actually performed. Absent from
+    /// ordinary reports and from a `--fix` run that found nothing to repair.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixes: Vec<String>,
 }
 
 impl Report {
@@ -124,6 +129,12 @@ impl Report {
             }
         }
         writeln!(out)?;
+        for fix in &self.fixes {
+            writeln!(out, "fixed  {fix}")?;
+        }
+        if !self.fixes.is_empty() {
+            writeln!(out)?;
+        }
         writeln!(
             out,
             "{} checks in {} ms",
@@ -144,6 +155,7 @@ struct DoctorOptions<'a> {
 pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
     let mut json = false;
     let mut prune = false;
+    let mut fix = false;
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i];
@@ -159,6 +171,26 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
         }
         if arg == "-prune-profiles" || arg == "--prune-profiles" {
             prune = true;
+            i += 1;
+            continue;
+        }
+        if arg == "-fix" || arg == "--fix" {
+            fix = true;
+            i += 1;
+            continue;
+        }
+        if let Some(value) = arg
+            .strip_prefix("--fix=")
+            .or_else(|| arg.strip_prefix("-fix="))
+        {
+            match value {
+                "true" => fix = true,
+                "false" => fix = false,
+                _ => {
+                    write_bad_flag(stderr, "fix");
+                    return 2;
+                }
+            }
             i += 1;
             continue;
         }
@@ -200,6 +232,11 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
     };
 
     let loaded = Config::load(Path::new(&config_path));
+    let (loaded, fixes) = if fix {
+        repair_config_if_needed(loaded, &config_path, stderr)
+    } else {
+        (loaded, Vec::new())
+    };
     let (config, config_err) = match loaded {
         Ok(cfg) => {
             crate::adopt_store_policy(&cfg);
@@ -253,6 +290,7 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
         workspace: options.workspace.clone(),
         duration_ms: start.elapsed().as_millis() as u64,
         checks,
+        fixes,
     };
 
     if json {
@@ -275,6 +313,72 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
     } else {
         0
     }
+}
+
+/// Move a config file that cannot be parsed or validated out of the way, with
+/// a timestamped copy kept beside it, so a `--fix` run can fall back to the
+/// defaults without destroying what the operator wrote.
+fn repair_config_if_needed(
+    loaded: agent_evolution_core::Result<Config>,
+    config_path: &str,
+    stderr: &mut dyn Write,
+) -> (agent_evolution_core::Result<Config>, Vec<String>) {
+    let broken = match &loaded {
+        Err(err) => err.is(ErrorKind::Json) || err.is(ErrorKind::Invalid),
+        Ok(config) => config
+            .validate()
+            .err()
+            .is_some_and(|err| err.is(ErrorKind::Invalid)),
+    };
+    if !broken || !Path::new(config_path).is_file() {
+        return (loaded, Vec::new());
+    }
+    let backup = match backup_config(Path::new(config_path)) {
+        Ok(path) => path,
+        Err(err) => {
+            let _ = writeln!(
+                stderr,
+                "agent-evolution doctor: cannot move aside {}: {err}",
+                config_path
+            );
+            return (loaded, Vec::new());
+        }
+    };
+    let note = format!(
+        "config: moved {} to {}; defaults are in use again",
+        config_path,
+        backup.display()
+    );
+    let _ = writeln!(stderr, "agent-evolution doctor: fixed {note}");
+    (Config::load(Path::new(config_path)), vec![note])
+}
+
+fn backup_config(path: &Path) -> std::io::Result<PathBuf> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("config.json");
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0);
+    for attempt in 0..100 {
+        let suffix = if attempt == 0 {
+            format!("invalid-{secs}")
+        } else {
+            format!("invalid-{secs}-{attempt}")
+        };
+        let candidate = parent.join(format!("{name}.{suffix}"));
+        if !candidate.exists() {
+            fs::rename(path, &candidate)?;
+            return Ok(candidate);
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "every invalid-config backup name is taken",
+    ))
 }
 
 /// Delete the Windows package profiles this tool created, then say what happened.
@@ -361,6 +465,11 @@ fn write_bad_flag(stderr: &mut dyn Write, name: &str) {
         stderr,
         "    \tdelete the Windows sandbox profiles this tool created"
     );
+    let _ = writeln!(stderr, "  -fix");
+    let _ = writeln!(
+        stderr,
+        "    \tmove an unreadable config aside and use defaults"
+    );
 }
 
 fn check_config(options: &DoctorOptions<'_>) -> Check {
@@ -377,7 +486,7 @@ fn check_config(options: &DoctorOptions<'_>) -> Check {
     match config.validate() {
         Ok(()) => Check::new("config", Status::Ok, "valid"),
         Err(err) => Check::new("config", Status::Fail, err.to_string())
-            .with_hint("run: agent-evolution config init"),
+            .with_hint("run: agent-evolution doctor --fix"),
     }
 }
 

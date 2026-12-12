@@ -12,9 +12,9 @@ import { workspaceName } from '../../components/nav/format';
 import { t as ui } from '../../i18n';
 import type { SidebarArchived, SidebarGroupBy } from '../../state/preferences/preferences';
 
-/** DSH 的每个工作区默认只摊开五条非空白会话；有运行中/待确认/当前会话时按行号抬高。 */
+/** 参考式侧栏：每个工作区默认只摊开五条非空白会话；有运行中/待确认/当前会话时按行号抬高。 */
 const SESSION_WATERMARK_BASE = 5;
-/** 自动抬高上限；展开其余可以继续超过它，和 DSH 一致。 */
+/** 自动抬高上限；展开其余可以继续超过它，和参考式侧栏一致。 */
 const SESSION_WATERMARK_AUTO_MAX = 50;
 
 /**
@@ -155,7 +155,7 @@ export function MorrowSidebar({
   onArchive,
   onDelete,
 }: MorrowSidebarProps): JSX.Element {
-  // 文件夹优先：左栏按 DSH 的工作区树组织，每个工作区下面直接挂自己的会话。
+  // 文件夹优先：左栏按参考式工作区树组织，每个工作区下面直接挂自己的会话。
   // 没有 workspace 的旧数据（demo）仍退回按时间分组，预览页不会突然空掉。
   // 归档筛选与空白会话过滤在分组之前完成：数量、水位线和搜索看到的是同一份集合。
   const visibleSessions = useMemo(() => {
@@ -190,7 +190,7 @@ export function MorrowSidebar({
     const removed = new Set(removedWorkspaces);
     for (const session of ordered) {
       const raw = (session.workspace ?? '').trim();
-      // 移除登记只摘掉工作区分组：会话还在，但落到「未分组」，就像 DSH 的
+      // 移除登记只摘掉工作区分组：会话还在，但落到「未分组」，就像参考式侧栏的
       // Ungrouped 收纳桶。它的 cwd 仍是原路径，复制路径与打开会话都不变。
       const folder = add(raw !== '' && removed.has(raw) ? '' : raw);
       folder.sessions.push(session);
@@ -236,7 +236,7 @@ export function MorrowSidebar({
           needle === '' || folderHit
             ? folder.sessions
             : folder.sessions.filter((session) => (session.blank !== true && session.title.toLowerCase().includes(needle)));
-        // DSH 的水位线：默认只露出前 5 条；运行中、待确认、当前会话和手动展开
+        // 参考式侧栏的水位线：默认只露出前 5 条；运行中、待确认、当前会话和手动展开
         // 都能把它抬高。搜索是“把结果摊开”，不受水位线限制。
         let required = 0;
         let index = 0;
@@ -302,7 +302,7 @@ export function MorrowSidebar({
         next.delete(path);
       } else {
         next.add(path);
-        // DSH：折叠一个工作区会重置它自己的水位线，再展开回到前五条。
+        // 参考式侧栏：折叠一个工作区会重置它自己的水位线，再展开回到前五条。
         setWatermarks((marks) => {
           if (marks[path] === undefined) return marks;
           const after = { ...marks };
@@ -531,7 +531,7 @@ export function MorrowSidebar({
   // 这里只翻外壳能识别的几种相对时间，日期和轮次原样保留。
   const metaLabel = (meta: string, compact = false): string => {
     if (compact) {
-      // 树节点沿 DSH 的密度：今天的行只留时分，日期留给 hover 标题。
+      // 树节点沿参考式侧栏的密度：今天的行只留时分，日期留给 hover 标题。
       const clock = /^\d{2}-\d{2}\s+(\d{2}:\d{2})$/.exec(meta);
       if (clock?.[1] !== undefined) return clock[1];
     }

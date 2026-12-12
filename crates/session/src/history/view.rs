@@ -74,7 +74,8 @@ pub fn status(
 /// The summary fields shared by the HTTP list, the session detail, and the
 /// SQLite index. `title` is already folded; an absent title is the empty
 /// string because the crate's wire types omit it rather than invent one.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SessionView {
     pub id: String,
     pub title: String,
