@@ -52,7 +52,7 @@ agent-gaps 管“相对 DSH 的 agent 执行层”；这篇管“面对研究、
 | --- | --- | --- |
 | Agent 循环 | 常驻 `Agent`、持久 inbox、hooks、取消原因、目标与定时任务 | `crates/agent`、`crates/goal`、`crates/schedule` |
 | 工具面 | 18 个无条件工具，另有 browser、computer、pty、lsp、job、subagent、team 等条件工具 | `crates/tool/src/builtin/`、`GET /api/control/capabilities.ts` |
-| 扩展 | 技能、专家、MCP（含 resources/prompts/OAuth）、插件 | `crates/skill`、`crates/mcp`、`crates/plugin` |
+| 扩展 | 技能、专家、MCP（含 resources/prompts/OAuth）、插件、市场安装 | `crates/skill`、`crates/mcp`、`crates/plugin`、`crates/market` |
 | 记忆 | 词法检索与可选 embedding 召回、记忆工具、分层 `AGENTS.md` | `crates/cli/src/memory/`、`crates/agent` |
 | 多代理 | 子代理目录/续跑/中断/工时投影、团队任务板与 worker | `crates/subagent`、`crates/team` |
 | 工作区 | checkpoint、worktree、verify、PR 草稿/发布、远端 SSH 与远端文件面 | `crates/tool/src/builtin/`、`crates/cli/src/delivery/prcmd.rs` |
@@ -71,7 +71,7 @@ agent-gaps 管“相对 DSH 的 agent 执行层”；这篇管“面对研究、
 | 通信/日程 | 主要靠 MCP 自行配置 | 没有邮件、日历、联系人的预置连接器与权限模型 |
 | 记忆 | 能读、能召回、能写 | 缺自动提取、合并去重、作用域、TTL、遗忘与用户可见的编辑面 |
 | 多代理控制 | 后端 runner/team 已有；会话队列可查看/撤回/排序/暂停；worktree/checkpoint 有服务端路由与面板；会话页可对 `continuable` 子代理追加一轮、写取消标记，可派工/停止本进程启动的团队，团队停止会先写 runner 取消文件 | 不能从界面新建子代理、重试或恢复子代理；重启后旧板仍只读 |
-| 扩展管理 | CLI 有插件脚手架/启停；设置页只读 | 缺浏览器插件安装、来源校验、权限声明与卸载 |
+| 扩展管理 | CLI 有安装/启停；设置页只读 | 缺浏览器安装、来源校验、权限声明、卸载与市场 UI |
 | PR/CI | CLI 能 verify、生成/发布 PR；`verify`/`pr` 的结果写到 `<dataDir>/reports/sessions/<id>/`，会话页有只读面板 | 浏览器没有 PR 状态、CI 结果、review 队列；发布仍由 CLI 执行 |
 | 浏览器/桌面 | Chromium、Windows full-access 可用 | Firefox/Safari 未实现；桌面仅主屏、仅 Windows |
 | 多模态 | 能读图、PDF 文本、媒体元数据/抽帧/ASR 接线 | 没有 OCR、内置 ASR、图像生成、视频理解的一等工具 |
@@ -481,6 +481,7 @@ token 的 `preset` 与线路不一致时请求被拒绝，而不是把旧 bearer
 
 - Skills/MCP：浏览器安装/启停/卸载，显示来源、版本、校验和、权限；安装前预览
   它会看到的文件和会注入的提示词。
+- 市场：复用 `crates/market` 的摘要校验；安装失败要能回滚，卸载要能发现篡改。
 - PR/CI/review：只读面板先接 `agent-evolution pr` 的草稿、verify 结果、CI 状态；写操作
   （发布 PR、重跑 CI）必须显式确认。
 - 成本/观测：按会话/线路/工具聚合 token 与费用；trace 面板能跳到原始事件。

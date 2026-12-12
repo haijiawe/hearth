@@ -15,6 +15,7 @@
 | HTTP / WebSocket | [contracts/api.md](contracts/api.md) | 路径、状态码、帧形状；前端和外部客户端按它写 |
 | 插件协议 | `crates/plugin/src/protocol/mod.rs` 的 `PROTOCOL_VERSION` | 当前为 `1`；握手、请求/响应、错误码和工具描述都在这个版本内 |
 | 技能与工作台 | `agent-evolution-skill`、`agent-evolution-workbench` | `SKILL.md` 的 frontmatter、目录发现顺序、工作台 `workbench.json` 的字段 |
+| 市场包 | `agent-evolution-market` 的 bundle 格式 | `agent-evolution market pack` 产出的目录/清单可被 `install` 读取；安装只落文件，不执行代码 |
 
 三条兼容规则比表格本身更重要：
 
@@ -38,6 +39,17 @@ agent-evolution plugin doctor                    # 插件根目录，以及机�
 `new` 默认写 Node 插件，`--runtime python` 和 `--runtime exec` 分别写 Python 与原生可执行插件。生成的插件不是空壳：它回答握手并暴露一个工具，所以上面这条 `call` 在生成后就能跑通。`agent-evolution plugin doctor` 只探测机器上真实存在的运行时，不猜。
 
 插件是**独立进程**，通过 stdio 上的 JSON 协议与主机通信。主机的工具注册表在会话建立时装配；一个会话的插件集合不会在 turn 中途变化。这是有意的：运行中的 agent 不应因为磁盘上多了一个目录就换掉工具。
+
+### 市场包
+
+```bash
+agent-evolution market search <keyword>
+agent-evolution market install <name>
+agent-evolution market verify <name>
+agent-evolution market remove <name>
+```
+
+`install` 解包到 `<dataDir>/market`，并把包里的插件目录接到插件根。它不运行安装脚本，也不改用户的 `PATH`。一个包能做什么，在 `pack` 的清单里已经写死；装完之后能调用什么，由插件协议决定。
 
 ### 技能与工作台
 
@@ -76,7 +88,7 @@ make check
 
 - **链接检查**：文档里的相对链接必须能解析；新增文档要进 [docs/README.md](README.md) 的索引。
 - **译名检查**：同一概念在中文文档里用同一个词；不要一边“工作台”一边“工作区”。
-- **`tools/archcheck`**：crate 的 import 方向不能反向。生态扩展应落在 `plugin` / `skill` / `workbench` 这些叶子或适配层，不要让它们反过来依赖 `cli`。
+- **`tools/archcheck`**：crate 的 import 方向不能反向。生态扩展应落在 `plugin` / `skill` / `workbench` / `market` 这些叶子或适配层，不要让它们反过来依赖 `cli`。
 - **`tests/conformance/cases/**` 不改**：那是外部实现用来验证兼容性的语料。实现要过语料，不是语料迁就实现。
 
 ## 5. 明确不承诺的部分

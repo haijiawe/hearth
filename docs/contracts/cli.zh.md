@@ -98,6 +98,7 @@ agent-evolution <command> [flags]
 | `agent-evolution skill <command>` | — | stdout 上的技能表格、一份技能正文或 JSON | `0`、`1` 或 `2` |
 | `agent-evolution subagent <command>` | — | 一个会话的子会话、某个会话之下的树、名字解析、耗时、恢复、中断、后端，或者 worker | `0`、`1` 或 `2` |
 | `agent-evolution team <command>` | — | stdout 上的团队列举、worker 报告或工作板描述 | `0`、`1` 或 `2` |
+| `agent-evolution market <command>` | — | stdout 上已安装的 bundle、搜索命中、安装结果或漂移 | `0`、`1` 或 `2` |
 | `agent-evolution office <command>` | — | stdout 上的文档摘要、写入报告或 JSON；诊断输出到 stderr | `0`、`1` 或 `2` |
 | `agent-evolution auth <command>` | — | stdout 上的登录 URL/码、状态行或登出确认；诊断输出到 stderr | `0`、`1` 或 `2` |
 | `agent-evolution mcp <command>` | — | stdout 上的授权 URL、状态块或登出确认；诊断输出到 stderr | `0`、`1` 或 `2` |
@@ -161,6 +162,7 @@ usage:
   agent-evolution skill <command>        list or show the skills the model was offered
   agent-evolution subagent <command>     list, walk, resume, stop, or run a child
   agent-evolution team <command>         list teams, or run one over a shared board
+  agent-evolution market <command>       install or remove plugin bundles
   agent-evolution office <command>       read or write Office documents natively
   agent-evolution doctor [flags]         check the environment
   agent-evolution help                   this message
@@ -2173,13 +2175,14 @@ flags:
 ### 插件从哪里读
 
 `list`、`doctor`、`start` 与 `call` 读**两个**根：插件根（`<dataDir>/plugins`，或 `--dir`）
-以及历史 bundle 目录（`<dataDir>/market/bundles`）。已经没有安装命令了，但旧版本解包在那里
-的 bundle 仍对 `plugin list` 可见，也能按名字直接加载。`new` 只写插件根；它从不写进这个
-历史 bundle 存储。
+以及 market 的 bundle 目录（`<dataDir>/market/bundles`）。因此一个由
+`agent-evolution market install` 安装的插件对 `plugin list` 可见，也能按名字直接加载，不需要任何额外
+步骤——market 的安装承诺不会终止在一个没人加载的目录上。`new` 只写插件根；它从不写进 market
+的存储。
 
 两个根里都存在的名字被**拒绝，而不是按顺序解析**：两个目录里可能是不同的代码，而跑一个操作者
 并不想跑的那个，比不跑更糟。`list`/`doctor` 把它报告为 broken 并给出两个路径，`start`/`call`
-拒绝它。历史 bundle 目录不存在是正常情形，不是错误。
+拒绝它。market 目录不存在是正常情形（还没装任何东西），不是错误。
 
 ### 哪些子命令会拉起进程
 
@@ -2279,14 +2282,97 @@ $ agent-evolution plugin call greeter hello --args '{"name":"world"}'
 hello, world
 ```
 
-## 8. 已移除：`agent-evolution market <command>`
+## 8. `agent-evolution market <command>`
 
-没有 market 命令，也没有产品市场入口。bundle 格式与 `pack`/`install`/`verify`
-实现仍以库的形式留在 `agent-evolution-market`，但 CLI 不再暴露：
-`agent-evolution market` 是未知命令（退出 `2`）。
+### 用法
 
-旧版本已经解包到 `<dataDir>/market/bundles` 的 bundle 仍被当作历史插件根读取，
-升级不会让老插件凭空消失。新插件支持的根是 `<dataDir>/plugins`。
+```text
+usage: agent-evolution market <command> [flags]
+
+commands:
+  list                 show the installed bundles and their versions
+  search <text>        list index entries whose name or description matches
+  install <name>       install a bundle (accepts name or name@version)
+  remove <name>        uninstall a bundle, refusing if a file was edited
+  verify [name]        report files whose digest no longer matches
+  pack <dir>           pack a plugin directory into a bundle tarball
+
+flags:
+  --json               machine-readable output
+  --data-dir <dir>     data directory (default: the agent-evolution home's configured one)
+  --root <dir>         market root (default: <dataDir>/market)
+  --index <url>        index URL; required by `search` and `install`
+  --force              uninstall before installing (refuses edits either way)
+  --out <dir>          where `pack` writes the tarball (default: .)
+  --base-url <url>     `pack`: URL prefix for the tarball; writes/merges index.json
+  --os <os>            `pack`: target os for a native build (windows/linux/darwin)
+  --arch <arch>        `pack`: target arch for a native build (amd64/arm64)
+  -h, --help           this message
+```
+
+索引是 `{"version":1,"bundles":[...]}`。每个 bundle 带着 `name`、`version`、`description`、
+`tarball`（绝对的 http(s) URL）、`sha256` 与 `size`；安装时对着实际收到的字节验证摘要，遇到
+不一致、短了的主体、或者比所声明更大的主体都拒绝。版本要求是一个确切版本或 `*`；区间按名字
+拒绝。
+
+### `pack`
+
+发布一个插件：从 `<dir>/plugin.json` 读 `name`、`version` 与 `description`，把 `<dir>` 下
+每个文件打包进 `<out>/<name>-<version>[-<os>-<arch>].tar.gz`，并打印它的 `sha256` 与 `size`。
+
+带 `--base-url` 时，一条索引条目被写到（或合并进）`<out>/index.json`，其中 `tarball` 设为
+`<base-url>/<filename>`。合并键是 name + version + os + arch——与索引所强制的键相同——所以重新
+打包一个改动过的插件会**替换**它的条目而不是加一条重复，而合并后的文档在写出之前会重新校验。
+不带 `--base-url` 时，tarball 仍然产出，但不写索引；摘要与大小会被打印出来，好在条目将要被托管
+的地方把它补全。
+
+`--os` 与 `--arch` 必须一起给出（或者都不给），并且必须来自被接受的集合；只声明一半的平台是
+用法错误，不是默认值。tarball 用 market 自己的编码器写出，所以 `pack` 打印的摘要就是 `install`
+验证的摘要——同一个 codec，不是第二份实现。
+
+```text
+$ agent-evolution market pack examples/plugins/hello --out dist --base-url https://example.invalid/p
+packed hello 1.0.0 (3 file(s))
+  dist/hello-1.0.0.tar.gz
+  sha256 4070399c89c8…
+  size   11287
+  index  dist/index.json
+```
+
+### 退出码
+
+| 代码 | 名称 | 何时 |
+| --- | --- | --- |
+| `0` | 成功 | `list`、`verify`、`search`、`install`、`remove` 都跑完了。空的根目录上 `verify` 退 `0`：什么都没装，就是什么都没错。 |
+| `1` | 失败 | 事情没做成，工具拒绝继续：`verify` 查出某个已记录文件的摘要变了；`remove` 拒绝删这种文件；`install` 下到的字节与索引里的摘要不符；或者点名的 bundle 根本没装。 |
+| `2` | 用法错误 | 未知命令；需要索引的命令没带 `--index`（没有默认索引——这个工具自己造一个，就等于发布了一个没人发布过的索引）；flag 写错。 |
+
+### 平台特定 bundle
+
+一个 bundle 可以同时声明 `os` 与 `arch`。两者都缺席意味着一个与平台无关的源码 bundle（一个
+tarball 在它的运行时存在的地方都能装）；两者都在意味着一个恰好针对那一对平台的原生构建。被
+接受的拼写是发布流水线的那套——`windows`/`linux`/`darwin` 以及 `amd64`/`arm64`——而只声明一半
+（两个里只有一个）被拒绝。唯一性键是 name + version + os + arch，所以同一个版本的多个平台
+构建可以同时被列出。
+
+`search` 打印一列 `platform`（源码 bundle 显示 `any platform`），并在 stderr 上说明有多少条
+命中没有针对本机的构建。`install` 解析到本机的平台：一个只针对其他平台发布的版本被拒绝，并
+点名那些*确实*发布了的平台，而不是说“没有这个版本”。当一个源码 bundle 和一个原生构建都适配
+本机时，install 选择拒绝而不是猜。
+
+### 安装的 bundle 就是插件
+
+`install` 解包到 `<root>/bundles/<name>/`，而 `agent-evolution plugin` 把那个目录当作第二个根来读
+（§7）。所以一个已安装的 bundle 立刻对 `agent-evolution plugin list` 可见，也能按名字加载；不需要拷贝
+或链接的步骤。`remove` 只删除安装记录里列出的那些文件，并且只要有任何一个被编辑过就拒绝。
+
+### 退出码
+
+| 码 | 含义 |
+| --- | --- |
+| `0` | 命令做到了它说的事。空的搜索结果也是 `0`。 |
+| `1` | 摘要不一致、被截断或过大的主体、没有针对本平台的构建、歧义的解析、被编辑的文件挡住了 remove、下载失败，或者一个源缺失/为空/不可读的 `pack`。 |
+| `2` | 用法错误：未知命令或 flag、缺名字、`search`/`install` 没有 `--index`、`pack` 没有目录、`--os` 没有 `--arch`（或反过来），或者 os/arch 在被接受的集合之外。 |
 
 ## 9. `agent-evolution skill <command>`
 

@@ -280,7 +280,7 @@ workspace 相对路径，用同一棵远端文件面直接打开。`web` 保存�
   追加一条 `progress/update` 日志行，界面在阅读列画成细行，但**不**回放进模型历史——
   模型看到的只是工具结果本身。
 
-### 5.5 技能、专家、MCP、插件
+### 5.5 技能、专家、MCP、插件、市场
 
 | 能力 | 是什么 | 怎么用 |
 | --- | --- | --- |
@@ -288,6 +288,7 @@ workspace 相对路径，用同一棵远端文件面直接打开。`web` 保存�
 | 专家 / 团队 | Markdown 写的名册，描述一个 persona 或一组 persona | `agent-evolution expert list|show` |
 | MCP | 外部工具服务器，stdio 与 Streamable HTTP 两种传输 | 配置 `mcp.servers` |
 | 插件 | 目录 + `plugin.json`（`name`/`version`/`runtime`/`entry`），讲 stdio JSON-RPC | `agent-evolution plugin new|list|start|stop|call|doctor`；协议见 `crates/plugin/PROTOCOL.md` |
+| 市场 | 带摘要校验的安装、能发现篡改的卸载 | `agent-evolution market ...`；版本要求写**精确版本或 `*`**，区间被故意拒绝 |
 
 技能与插件都是**数据不是代码**：技能不许 import 任何 crate；插件不启动就不跑它的代码。
 

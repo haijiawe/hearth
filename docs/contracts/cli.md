@@ -105,6 +105,7 @@ a bug, not contract. `agent-evolution` does not use exit code `1` for "unknown c
 | `agent-evolution skill <command>` | — | a skill table, one skill body, or JSON on stdout | `0`, `1` or `2` |
 | `agent-evolution subagent <command>` | — | children of a session, the tree below one, name resolution, timing, resume, interrupt, backends, or the worker | `0`, `1` or `2` |
 | `agent-evolution team <command>` | — | team listings, a worker report, or a board description on stdout | `0`, `1` or `2` |
+| `agent-evolution market <command>` | — | installed bundles, search hits, an install result or drift on stdout | `0`, `1` or `2` |
 | `agent-evolution office <command>` | — | a document summary, a write report, or JSON on stdout; diagnostics on stderr | `0`, `1` or `2` |
 | `agent-evolution auth <command>` | — | a login URL/code, a status line, or a logout confirmation on stdout; diagnostics on stderr | `0`, `1` or `2` |
 | `agent-evolution mcp <command>` | — | an authorization URL, a status block, or a logout confirmation on stdout; diagnostics on stderr | `0`, `1` or `2` |
@@ -171,6 +172,7 @@ usage:
   agent-evolution skill <command>        list or show the skills the model was offered
   agent-evolution subagent <command>     list, walk, resume, stop, or run a child
   agent-evolution team <command>         list teams, or run one over a shared board
+  agent-evolution market <command>       install or remove plugin bundles
   agent-evolution office <command>       read or write Office documents natively
   agent-evolution doctor [flags]         check the environment
   agent-evolution help                   this message
@@ -2550,17 +2552,17 @@ as it does on `list`.
 ### Where plugins are read from
 
 `list`, `doctor`, `start` and `call` read **two** roots: the plugin root
-(`<dataDir>/plugins`, or `--dir`) and the legacy bundle directory
-(`<dataDir>/market/bundles`). There is no install command any more, but a bundle
-already unpacked there by an older build stays visible to `plugin list` and
-loadable by name. `new` writes only to the plugin root; it never writes into the
-legacy bundle store.
+(`<dataDir>/plugins`, or `--dir`) and the market's bundle directory
+(`<dataDir>/market/bundles`). A plugin installed by `agent-evolution market install` is
+therefore visible to `plugin list` and loadable by name without any extra step —
+the market's install promise does not end at a directory nothing loads. `new`
+writes only to the plugin root; it never writes into the market's store.
 
 A name present in both roots is **refused, not resolved by order**: the two
 directories can hold different code, and running the one the operator did not
 mean is worse than not running. `list`/`doctor` report it as broken with both
-paths named, and `start`/`call` refuse it. A missing legacy bundle directory is
-the normal case and is not an error.
+paths named, and `start`/`call` refuse it. A missing market directory is the
+normal case (nothing installed yet) and is not an error.
 
 ### Which subcommands start a process
 
@@ -2673,16 +2675,106 @@ $ agent-evolution plugin call greeter hello --args '{"name":"world"}'
 hello, world
 ```
 
-## 8. Removed: `agent-evolution market <command>`
+## 8. `agent-evolution market <command>`
 
-There is no market command and no product market entry. The bundle format and
-its `pack`/`install`/`verify` implementation remain available to library
-callers in `agent-evolution-market`, but the CLI no longer exposes them:
-`agent-evolution market` is an unknown command (exit `2`).
+### Usage
 
-A bundle already unpacked under `<dataDir>/market/bundles` is still read as a
-legacy plugin root, so an upgrade does not hide plugins an older build
-installed. `<dataDir>/plugins` is the supported root for new plugins.
+```text
+usage: agent-evolution market <command> [flags]
+
+commands:
+  list                 show the installed bundles and their versions
+  search <text>        list index entries whose name or description matches
+  install <name>       install a bundle (accepts name or name@version)
+  remove <name>        uninstall a bundle, refusing if a file was edited
+  verify [name]        report files whose digest no longer matches
+  pack <dir>           pack a plugin directory into a bundle tarball
+
+flags:
+  --json               machine-readable output
+  --data-dir <dir>     data directory (default: the agent-evolution home's configured one)
+  --root <dir>         market root (default: <dataDir>/market)
+  --index <url>        index URL; required by `search` and `install`
+  --force              uninstall before installing (refuses edits either way)
+  --out <dir>          where `pack` writes the tarball (default: .)
+  --base-url <url>     `pack`: URL prefix for the tarball; writes/merges index.json
+  --os <os>            `pack`: target os for a native build (windows/linux/darwin)
+  --arch <arch>        `pack`: target arch for a native build (amd64/arm64)
+  -h, --help           this message
+```
+
+The index is `{"version":1,"bundles":[...]}`. Each bundle carries `name`,
+`version`, `description`, `tarball` (absolute http(s) URL), `sha256` and `size`;
+the install proves the digest against the bytes actually received and refuses a
+mismatch, a short body, or a body larger than declared. A requirement is an exact
+version or `*`; ranges are refused by name.
+
+### `pack`
+
+Publishes a plugin: reads `<dir>/plugin.json` for `name`, `version` and
+`description`, packs every file under `<dir>` into
+`<out>/<name>-<version>[-<os>-<arch>].tar.gz`, and prints its `sha256` and `size`.
+
+With `--base-url`, an index entry is written to (or merged into)
+`<out>/index.json`, with `tarball` set to `<base-url>/<filename>`. The merge key
+is name + version + os + arch — the same key the index enforces — so re-packing a
+changed plugin **replaces** its entry instead of adding a duplicate, and the
+merged document is re-validated before it is written. Without `--base-url` the
+tarball is still produced and no index is written; the digest and size are
+printed so the entry can be completed wherever it will be hosted.
+
+`--os` and `--arch` must be given together (or not at all) and must be from the
+accepted sets; a half-declared platform is a usage error, not a default. The
+tarball is written with the market's own encoder, so the digest `pack` prints is
+the digest `install` verifies — the same codec, not a second implementation.
+
+```text
+$ agent-evolution market pack examples/plugins/hello --out dist --base-url https://example.invalid/p
+packed hello 1.0.0 (3 file(s))
+  dist/hello-1.0.0.tar.gz
+  sha256 4070399c89c8…
+  size   11287
+  index  dist/index.json
+```
+
+### Exit codes
+
+| Code | Name | When |
+| --- | --- | --- |
+| `0` | success | `list`, `verify`, `search`, `install` and `remove` all completed. `verify` on an empty root exits `0`: nothing installed is nothing wrong. |
+| `1` | failure | The work failed and the tool refused to go on: `verify` found a recorded file whose digest changed, `remove` refused to delete such a file, `install`'s download did not match the index digest, or the named bundle is not installed. |
+| `2` | usage error | Unknown command; a command that needs an index run without `--index` (there is no default index — one this tool invented would be an index nobody published); a bad flag. |
+
+### Platform-specific bundles
+
+A bundle may declare `os` and `arch` together. Both absent means a
+platform-independent source bundle (one tarball installs everywhere its runtime
+exists); both present means a native build for exactly that pair. The accepted
+spellings are the release pipeline's — `windows`/`linux`/`darwin` and
+`amd64`/`arm64` — and half-declared (only one of the two) is refused. The
+uniqueness key is name + version + os + arch, so several platform builds of one
+version can be listed.
+
+`search` prints a `platform` column (`any platform` for a source bundle) and, on
+stderr, how many hits have no build for the host. `install` resolves to the
+host's platform: a version published only for other platforms is refused with
+the platforms that *are* published named, not as "no such version". When a source
+bundle and a native build both fit the host, install refuses rather than guessing.
+
+### Installed bundles are plugins
+
+`install` unpacks into `<root>/bundles/<name>/`, and `agent-evolution plugin` reads that
+directory as a second root (§7). So an installed bundle is immediately visible to
+`agent-evolution plugin list` and loadable by name; no copy or link step is needed. `remove`
+deletes only the files the install record lists, and refuses if any was edited.
+
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | The command did what it says. An empty search result is `0`. |
+| `1` | A digest mismatch, a truncated/oversized body, no build for this platform, an ambiguous resolution, an edited file blocking remove, a failed download, or a `pack` whose source is missing/empty/unreadable. |
+| `2` | Usage error: unknown command or flag, a missing name, `search`/`install` without `--index`, `pack` without a directory, `--os` without `--arch` (or vice versa), or an os/arch outside the accepted sets. |
 
 ## 9. `agent-evolution skill <command>`
 

@@ -2,7 +2,7 @@
 //!
 //! This lives in the CLI rather than in `agent-evolution-server` for the reason stated in
 //! `agent_evolution_server::capabilities`: only this crate is allowed to know about
-//! plugins, rosters and skills. Everything here is a *read*: no child
+//! plugins, rosters, markets and skills. Everything here is a *read*: no child
 //! process is started, no plugin is loaded, and a root that does not exist is
 //! not an error — it just contributes no rows.
 //!
@@ -21,7 +21,7 @@ pub struct Facts<'a> {
     pub mode: &'a str,
     pub workspace: &'a str,
     pub model: &'a str,
-    /// Data directory; the legacy bundle store and the default plugin root live here.
+    /// Data directory; the market store and the default plugin root live here.
     pub data_dir: &'a Path,
 }
 
@@ -194,8 +194,8 @@ pub fn report(cfg: &Config, facts: &Facts<'_>) -> Report {
         ));
     }
 
-    // Bundles: legacy market records, read so an upgrade does not hide plugins
-    // that an older build installed. The product has no install command.
+    // Bundles: a market install is a plugin the host already knows how to find,
+    // so these rows say *where* it came from rather than duplicating the plugin.
     let store = agent_evolution_market::Store::new(facts.data_dir.join("market"));
     match store.list() {
         Ok(installed) => {

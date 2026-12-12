@@ -170,19 +170,20 @@ fn root_of(opt: &Options) -> agent_evolution_core::Result<PathBuf> {
     Ok(data_dir_of(opt)?.join("plugins"))
 }
 
-/// The legacy bundle root: an older build could unpack a bundle here, and the
-/// host must keep reading it or those plugins disappear after an upgrade.
-/// There is no install command any more; `plugins/` is the supported root.
-fn legacy_bundles_root(opt: &Options) -> agent_evolution_core::Result<PathBuf> {
+/// Where `agent-evolution market install` unpacks bundles. A plugin reaches the machine
+/// either by hand into `plugins/` or through the market into `market/bundles/`;
+/// the host must read both or the market's install promise ends at a directory
+/// nothing loads.
+fn market_bundles_root(opt: &Options) -> agent_evolution_core::Result<PathBuf> {
     Ok(data_dir_of(opt)?.join("market").join("bundles"))
 }
 
 fn host_of(opt: &Options) -> agent_evolution_core::Result<Arc<agent_evolution_plugin::Host>> {
     let root = root_of(opt)?;
     let mut host = agent_evolution_plugin::Host::start(&root);
-    // A missing legacy bundle directory is the normal case, so
+    // A missing market directory is the normal case (nothing installed yet), so
     // a failure to derive it must not sink the whole command.
-    if let Ok(bundles) = legacy_bundles_root(opt) {
+    if let Ok(bundles) = market_bundles_root(opt) {
         host.add_root(bundles);
     }
     if opt.timeout > 0 {

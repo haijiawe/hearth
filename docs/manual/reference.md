@@ -27,6 +27,7 @@
 | `agent-evolution skill list|show` | 模型实际被提供到的技能 |
 | `agent-evolution subagent ...` | 子代理树、计时、续跑、打断 |
 | `agent-evolution team ...` | 列团队或在共享板上跑一个 |
+| `agent-evolution market ...` | 安装 / 卸载插件包 |
 | `agent-evolution doctor` | 环境检查 |
 
 用法文本本身是冻结契约：[contracts/cli.md](../contracts/cli.md)。
