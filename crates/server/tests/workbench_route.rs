@@ -220,6 +220,24 @@ impl Fixture {
         )
     }
 
+    fn approve(&self, session: &str, mode: &str, key: &str) -> (u16, Value) {
+        self.api(
+            "POST",
+            &format!("/api/sessions/{session}/approve"),
+            Some(&json!({ "approve": mode })),
+            &[("Idempotency-Key", key)],
+        )
+    }
+
+    fn permission(&self, session: &str, preset: &str, confirm: bool, key: &str) -> (u16, Value) {
+        self.api(
+            "POST",
+            &format!("/api/sessions/{session}/permission"),
+            Some(&json!({ "preset": preset, "confirm": confirm })),
+            &[("Idempotency-Key", key)],
+        )
+    }
+
     fn detail(&self, session: &str) -> Value {
         let (status, value) = self.api("GET", &format!("/api/sessions/{session}"), None, &[]);
         assert_eq!(status, 200, "detail: {value}");
@@ -262,6 +280,10 @@ fn offered(data_dir: PathBuf) -> Options {
         poll_interval: Duration::from_millis(2),
         delta_interval: Duration::from_millis(2),
         workspace_write: true,
+        capabilities: agent_evolution_server::capabilities::Report {
+            mode: "workspace-write".to_string(),
+            ..Default::default()
+        },
         workbenches: catalog(),
         default_workbench: "general".to_string(),
         approvals: vec!["never".into(), "web".into(), "always".into()],
@@ -509,6 +531,166 @@ fn a_switch_appends_one_row_and_a_replay_appends_none() {
 }
 
 #[test]
+fn an_approve_switch_narrows_the_mode_and_a_replay_appends_none() {
+    let fixture = Fixture::serving("approve-replay");
+    let (_, value) = fixture.create_with(Some("general"), Some("web"));
+    let session = value["session"]["id"].as_str().expect("id").to_string();
+
+    let (status, value) = fixture.approve(&session, "never", "approve-one");
+    assert_eq!(status, 201, "approve: {value}");
+    assert_eq!(value["approve"], "never");
+    assert_eq!(value["from"], "web");
+    assert_eq!(value["sessionId"], json!(session));
+    let seq = value["seq"].as_u64().expect("seq");
+    assert!(seq > 1, "the row follows session/start");
+    assert_eq!(fixture.detail(&session)["approve"], "never");
+
+    let (status, replay) = fixture.approve(&session, "never", "approve-one");
+    assert_eq!(status, 200, "replay: {replay}");
+    assert_eq!(replay["seq"], json!(seq));
+    assert_eq!(replay["from"], "web");
+
+    let rows = fixture.rows(&session);
+    let changes: Vec<&Value> = rows
+        .iter()
+        .filter(|row| row["type"] == "session/approve")
+        .collect();
+    assert_eq!(changes.len(), 1, "a replay must not append a second row");
+    assert_eq!(changes[0]["payload"]["approve"], "never");
+    assert_eq!(changes[0]["payload"]["from"], "web");
+    assert_eq!(changes[0]["payload"]["idempotencyKey"], "approve-one");
+    assert_eq!(changes[0]["seq"], json!(seq));
+
+    // A second change moves the mode again, and the reader folds the last row.
+    let (status, value) = fixture.approve(&session, "always", "approve-two");
+    assert_eq!(status, 201, "second change: {value}");
+    assert_eq!(value["from"], "never");
+    assert_eq!(fixture.detail(&session)["approve"], "always");
+
+    // A late replay of the first key answers with the transition it recorded,
+    // not with a `from` recomputed from today's state.
+    let (status, late) = fixture.approve(&session, "never", "approve-one");
+    assert_eq!(status, 200, "late replay: {late}");
+    assert_eq!(late["seq"], json!(seq));
+    assert_eq!(late["from"], "web");
+    assert_eq!(late["approve"], "never");
+    assert_eq!(fixture.detail(&session)["approve"], "always");
+}
+
+#[test]
+fn an_approve_switch_needs_a_key_and_a_mode_this_server_offers() {
+    let fixture = Fixture::serving("approve-validation");
+    let (_, value) = fixture.create_with(Some("general"), Some("web"));
+    let session = value["session"]["id"].as_str().expect("id").to_string();
+
+    let (status, value) = fixture.api(
+        "POST",
+        &format!("/api/sessions/{session}/approve"),
+        Some(&json!({ "approve": "never" })),
+        &[],
+    );
+    assert_eq!(status, 428, "missing key: {value}");
+
+    let (status, value) = fixture.approve(&session, "  ", "approve-blank");
+    assert_eq!(status, 422, "blank mode: {value}");
+
+    let (status, value) = fixture.approve(&session, "sometimes", "approve-unknown");
+    assert_eq!(status, 400, "unknown mode: {value}");
+    assert_eq!(value["error"]["message"], "unknown approval mode");
+    assert_eq!(
+        value["error"]["details"]["allowed"],
+        json!(["never", "web", "always"])
+    );
+
+    let (status, _) = fixture.approve("s_does_not_exist", "never", "approve-missing");
+    assert_eq!(status, 404);
+
+    // None of those refusals may leave a row behind.
+    assert!(fixture
+        .rows(&session)
+        .iter()
+        .all(|row| row["type"] != "session/approve"));
+    assert_eq!(fixture.detail(&session)["approve"], "web");
+}
+
+#[test]
+fn a_server_that_exposed_one_mode_cannot_be_switched_to_another() {
+    let fixture = Fixture::start(
+        "approve-capped",
+        Options {
+            addr: "127.0.0.1:0".to_string(),
+            data_dir: unique_dir("approve-capped"),
+            version: "workbench-route-test".to_string(),
+            workspace_write: true,
+            workbenches: catalog(),
+            default_workbench: "general".to_string(),
+            approvals: vec!["never".into()],
+            default_approve: "never".to_string(),
+            ..Options::default()
+        },
+    );
+    let (_, value) = fixture.create(None);
+    let session = value["session"]["id"].as_str().expect("id").to_string();
+    assert_eq!(fixture.detail(&session)["approve"], "never");
+
+    let (status, value) = fixture.approve(&session, "web", "approve-wider");
+    assert_eq!(status, 400, "widening past the launch cap: {value}");
+    assert_eq!(value["error"]["details"]["allowed"], json!(["never"]));
+    assert_eq!(fixture.detail(&session)["approve"], "never");
+
+    // Re-naming the mode already in force is still a legal row: the operator
+    // may be restating the decision that a log has to carry.
+    let (status, value) = fixture.approve(&session, "never", "approve-same");
+    assert_eq!(status, 201, "same mode: {value}");
+}
+
+#[test]
+fn an_approve_switch_is_accepted_while_a_turn_runs_and_applies_to_the_next_one() {
+    let stop = Arc::new(AtomicBool::new(false));
+    let runner_stop = Arc::clone(&stop);
+    let slot: Arc<Mutex<Option<Server>>> = Arc::new(Mutex::new(None));
+    let runner_slot = Arc::clone(&slot);
+    let mut options = offered(unique_dir("approve-busy"));
+    options.new_runner = Some(Arc::new(move |_| {
+        Arc::new(HoldRunner {
+            stop: Arc::clone(&runner_stop),
+            server: Arc::clone(&runner_slot),
+        })
+    }));
+    let fixture = Fixture::start("approve-busy", options);
+    *slot.lock().expect("server slot") = Some(fixture.server.clone());
+    let (_, value) = fixture.create_with(Some("coding"), Some("web"));
+    let session = value["session"]["id"].as_str().expect("id").to_string();
+
+    let (status, value) = fixture.api(
+        "POST",
+        &format!("/api/sessions/{session}/messages"),
+        Some(&json!({ "text": "hold on" })),
+        &[("Idempotency-Key", "approve-message-key")],
+    );
+    assert_eq!(status, 202, "message: {value}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if fixture.detail(&session)["status"] == "running" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "turn never became running");
+        thread::sleep(Duration::from_millis(5));
+    }
+
+    // Unlike a pack switch, this is not refused mid-turn: the row is a decision
+    // about the next turn, and the running one keeps the approver it built.
+    let (status, value) = fixture.approve(&session, "never", "approve-busy");
+    assert_eq!(status, 201, "approve during a turn: {value}");
+    assert_eq!(value["from"], "web");
+    assert_eq!(fixture.detail(&session)["approve"], "never");
+
+    stop.store(true, Ordering::Relaxed);
+    fixture.wait_idle(&session);
+    assert_eq!(fixture.detail(&session)["approve"], "never");
+}
+
+#[test]
 fn a_running_turn_keeps_the_pack_it_started_with() {
     let stop = Arc::new(AtomicBool::new(false));
     let runner_stop = Arc::clone(&stop);
@@ -556,4 +738,142 @@ fn a_running_turn_keeps_the_pack_it_started_with() {
     assert_eq!(status, 201, "switch after the turn: {value}");
     assert_eq!(value["from"], "coding");
     assert_eq!(fixture.detail(&session)["workbench"], "writing");
+}
+
+#[test]
+fn the_permission_catalog_bundles_a_sandbox_and_an_approval_per_preset() {
+    let fixture = Fixture::serving("permission-catalog");
+    let (status, value) = fixture.api("GET", "/api/permissions", None, &[]);
+    assert_eq!(status, 200, "catalog: {value}");
+    let presets = value["presets"].as_array().expect("presets");
+    assert_eq!(presets.len(), 3);
+    assert_eq!(presets[0]["value"], "read-only");
+    assert_eq!(presets[0]["sandbox"], "read-only");
+    assert_eq!(presets[0]["approve"], "web");
+    assert_eq!(presets[1]["value"], "workspace-write");
+    assert_eq!(presets[1]["sandbox"], "workspace-write");
+    assert_eq!(presets[1]["approve"], "web");
+    assert_eq!(presets[2]["value"], "danger-full-access");
+    assert_eq!(presets[2]["sandbox"], "full-access");
+    assert_eq!(presets[2]["approve"], "never");
+    assert_eq!(value["defaultPreset"], "workspace-write");
+    assert_eq!(value["defaultSandbox"], "workspace-write");
+    assert_eq!(value["defaultApprove"], "web");
+}
+
+#[test]
+fn a_read_only_preset_narrows_the_sandbox_and_leaves_the_approval_alone() {
+    let fixture = Fixture::serving("permission-read-only");
+    let (status, created) = fixture.create(None);
+    assert_eq!(status, 201, "create: {created}");
+    let session = created["session"]["id"]
+        .as_str()
+        .expect("session")
+        .to_string();
+
+    let (status, value) = fixture.permission(&session, "read-only", false, "key-readonly");
+    assert_eq!(status, 201, "read-only: {value}");
+    assert_eq!(value["sandbox"], "read-only");
+    assert_eq!(value["approve"], "web");
+    assert!(value["seqs"]["sandbox"].as_u64().is_some());
+    assert!(
+        value["seqs"]["approve"].is_null(),
+        "approval was already web"
+    );
+    assert_eq!(fixture.detail(&session)["sandbox"], "read-only");
+    assert_eq!(fixture.detail(&session)["approve"], "web");
+
+    // From read-only, full access is a widening and still needs the gate.
+    let (status, value) = fixture.permission(&session, "danger-full-access", false, "key-widen");
+    assert_eq!(status, 400, "unconfirmed widening: {value}");
+    assert_eq!(fixture.detail(&session)["sandbox"], "read-only");
+
+    let (status, value) = fixture.permission(&session, "workspace-write", false, "key-workspace");
+    assert_eq!(status, 201, "back to workspace-write: {value}");
+    assert_eq!(value["approve"], "web");
+    assert!(value["seqs"]["approve"].is_null());
+    assert_eq!(fixture.detail(&session)["sandbox"], "workspace-write");
+}
+
+#[test]
+fn a_permission_switch_writes_both_knobs_and_refuses_an_unconfirmed_widening() {
+    let fixture = Fixture::serving("permission-switch");
+    let (status, created) = fixture.create(None);
+    assert_eq!(status, 201, "create: {created}");
+    let session = created["session"]["id"]
+        .as_str()
+        .expect("session")
+        .to_string();
+
+    // Unknown preset: refused, nothing written.
+    let (status, value) = fixture.permission(&session, "auto", false, "key-unknown");
+    assert_eq!(status, 400, "unknown preset: {value}");
+    assert!(fixture
+        .rows(&session)
+        .iter()
+        .all(|row| row["type"] != "sandbox/mode"));
+
+    // Widening without the risk gate is refused and leaves no row.
+    let (status, value) =
+        fixture.permission(&session, "danger-full-access", false, "key-unconfirmed");
+    assert_eq!(status, 400, "unconfirmed widening: {value}");
+    assert!(fixture
+        .rows(&session)
+        .iter()
+        .all(|row| row["type"] != "sandbox/mode"));
+    assert_eq!(fixture.detail(&session)["sandbox"], "workspace-write");
+
+    // Confirmed: sandbox first, approval second, one key covering both.
+    let (status, value) = fixture.permission(&session, "danger-full-access", true, "key-full");
+    assert_eq!(status, 201, "confirmed widening: {value}");
+    assert_eq!(value["preset"], "danger-full-access");
+    assert_eq!(value["sandbox"], "full-access");
+    assert_eq!(value["approve"], "never");
+    assert!(value["seqs"]["sandbox"].as_u64().is_some());
+    assert!(value["seqs"]["approve"].as_u64().is_some());
+    let detail = fixture.detail(&session);
+    assert_eq!(detail["sandbox"], "full-access");
+    assert_eq!(detail["approve"], "never");
+    let rows = fixture.rows(&session);
+    let sandbox_rows: Vec<&Value> = rows
+        .iter()
+        .filter(|row| row["type"] == "sandbox/mode")
+        .collect();
+    assert_eq!(sandbox_rows.len(), 1);
+    assert_eq!(sandbox_rows[0]["payload"]["from"], "workspace-write");
+    assert_eq!(sandbox_rows[0]["payload"]["idempotencyKey"], "key-full");
+
+    // Replay: 200, and not one extra row.
+    let before = fixture.rows(&session).len();
+    let (status, value) = fixture.permission(&session, "danger-full-access", true, "key-full");
+    assert_eq!(status, 200, "replay: {value}");
+    assert_eq!(
+        fixture.rows(&session).len(),
+        before,
+        "a replay must append nothing"
+    );
+
+    // Back to workspace-write: both knobs move, no confirmation needed.
+    let (status, value) = fixture.permission(&session, "workspace-write", false, "key-back");
+    assert_eq!(status, 201, "tightening: {value}");
+    assert_eq!(value["sandbox"], "workspace-write");
+    assert_eq!(value["approve"], "web");
+    assert_eq!(fixture.detail(&session)["sandbox"], "workspace-write");
+    assert_eq!(fixture.detail(&session)["approve"], "web");
+    assert_eq!(
+        fixture
+            .rows(&session)
+            .iter()
+            .filter(|row| row["type"] == "sandbox/mode")
+            .count(),
+        2
+    );
+
+    // Same preset again: 200, both seqs absent, nothing appended.
+    let before = fixture.rows(&session).len();
+    let (status, value) = fixture.permission(&session, "workspace-write", false, "key-noop");
+    assert_eq!(status, 200, "no-op: {value}");
+    assert!(value["seqs"]["sandbox"].is_null());
+    assert!(value["seqs"]["approve"].is_null());
+    assert_eq!(fixture.rows(&session).len(), before);
 }

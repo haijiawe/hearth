@@ -137,6 +137,7 @@ impl Server {
             model: String::new(),
             workbench: String::new(),
             approve: String::new(),
+            sandbox: String::new(),
             workspace: String::new(),
             turns: 0,
             max_turn: 0,
@@ -395,6 +396,32 @@ impl Server {
                     Ok(Response::json(200, &report))
                 }
                 (1, _) => Err(method_not_allowed("GET")),
+                (2, "GET") if segments[1] == "custom" => admin()?
+                    .custom_providers()
+                    .map(|reply| Response::json(200, &reply))
+                    .map_err(provider_admin_failure),
+                (2, "POST") if segments[1] == "custom" => {
+                    self.prepare_post(request)?;
+                    let body: crate::providers_route::CustomProviderRequest =
+                        self.parse_json(request)?.ok_or_else(|| {
+                            ApiFailure::new(
+                                422,
+                                code::UNPROCESSABLE,
+                                "a custom provider needs an id, base URL and at least one model",
+                            )
+                        })?;
+                    admin()?
+                        .save_custom_provider(body)
+                        .map(|reply| Response::json(200, &reply))
+                        .map_err(provider_admin_failure)
+                }
+                (3, "DELETE") if segments[1] == "custom" => {
+                    self.prepare_post(request)?;
+                    admin()?
+                        .delete_custom_provider(segments[2])
+                        .map(|reply| Response::json(200, &reply))
+                        .map_err(provider_admin_failure)
+                }
                 (2, "POST") if segments[1] == "select" => {
                     self.prepare_post(request)?;
                     let body: crate::providers_route::SelectRequest =
@@ -486,6 +513,21 @@ impl Server {
                         .map(|reply| Response::json(200, &reply))
                         .map_err(provider_admin_failure)
                 }
+                (3, "POST") if segments[1] == "catalog" && segments[2] == "draft" => {
+                    self.prepare_post(request)?;
+                    let body: crate::providers_route::DraftCatalogRequest =
+                        self.parse_json(request)?.ok_or_else(|| {
+                            ApiFailure::new(
+                                400,
+                                code::BAD_REQUEST,
+                                "POST /api/providers/catalog/draft needs a JSON object",
+                            )
+                        })?;
+                    admin()?
+                        .catalog_draft(body)
+                        .map(|reply| Response::json(200, &reply))
+                        .map_err(provider_admin_failure)
+                }
                 (2, "GET") if segments[1] == "catalog" => {
                     let body = crate::providers_route::CatalogRequest {
                         provider: request.query("provider").unwrap_or("").trim().to_string(),
@@ -513,6 +555,9 @@ impl Server {
                 {
                     Err(method_not_allowed("POST"))
                 }
+                (3, _) if segments[1] == "catalog" && segments[2] == "draft" => {
+                    Err(method_not_allowed("POST"))
+                }
                 (3, _) if segments[1] == "oauth" => Err(method_not_allowed("GET")),
                 _ => Err(ApiFailure::new(404, code::NOT_FOUND, "no such endpoint")),
             };
@@ -537,10 +582,10 @@ impl Server {
                 (1, "GET") => self.handle_skills(),
                 (2, "POST") if segments[1] == "install" => self.handle_skill_install(request),
                 (3, "POST") if segments[2] == "enable" => {
-                    self.handle_skill_toggle(segments[1], true)
+                    self.handle_skill_toggle(request, segments[1], true)
                 }
                 (3, "POST") if segments[2] == "disable" => {
-                    self.handle_skill_toggle(segments[1], false)
+                    self.handle_skill_toggle(request, segments[1], false)
                 }
                 (1, _) => Err(method_not_allowed("GET")),
                 (2, _) if segments[1] == "install" => Err(method_not_allowed("POST")),
@@ -552,11 +597,15 @@ impl Server {
             return match (segments.len(), request.method.as_str()) {
                 (1, "GET") => self.handle_mcp(),
                 (2, "POST") if segments[1] == "install" => self.handle_mcp_install(request),
-                (3, "POST") if segments[2] == "enable" => self.handle_mcp_toggle(segments[1], true),
-                (3, "POST") if segments[2] == "disable" => {
-                    self.handle_mcp_toggle(segments[1], false)
+                (3, "POST") if segments[2] == "enable" => {
+                    self.handle_mcp_toggle(request, segments[1], true)
                 }
-                (3, "POST") if segments[2] == "remove" => self.handle_mcp_remove(segments[1]),
+                (3, "POST") if segments[2] == "disable" => {
+                    self.handle_mcp_toggle(request, segments[1], false)
+                }
+                (3, "POST") if segments[2] == "remove" => {
+                    self.handle_mcp_remove(request, segments[1])
+                }
                 (1, _) => Err(method_not_allowed("GET")),
                 (2, _) if segments[1] == "install" => Err(method_not_allowed("POST")),
                 (3, _) => Err(method_not_allowed("POST")),
@@ -604,6 +653,21 @@ impl Server {
         // The packs this process can run. Beside `capabilities` for the same
         // reason: it describes the machine, not one log, and it answers from the
         // options the CLI filled in — no directory walk on the request path.
+        // The permission presets this process offers, beside `workbenches` for
+        // the same reason: they describe the machine, not one log. Which preset
+        // a session is in belongs to the session detail.
+        if segments.len() == 1 && segments[0] == "permissions" {
+            return match request.method.as_str() {
+                "GET" => Ok(Response::json(
+                    200,
+                    &super::permissions::catalog(
+                        self.shared.options.capabilities.mode.as_str(),
+                        self.shared.options.default_approve.as_str(),
+                    ),
+                )),
+                _ => Err(method_not_allowed("GET")),
+            };
+        }
         if segments.len() == 1 && segments[0] == "workbenches" {
             return match request.method.as_str() {
                 "GET" => Ok(Response::json(
@@ -845,6 +909,7 @@ impl Server {
             },
             3 => match segments[2] {
                 "events" if request.method == "GET" => self.handle_events(request, segments[1]),
+                "log" if request.method == "GET" => self.handle_session_log(segments[1]),
                 "delete" if request.method == "POST" => self.handle_delete(request, segments[1]),
                 "fork" if request.method == "POST" => self.handle_fork(request, segments[1]),
                 "messages" if request.method == "POST" => {
@@ -856,9 +921,19 @@ impl Server {
                 "workbench" if request.method == "POST" => {
                     self.handle_switch_workbench(request, segments[1])
                 }
+                "approve" if request.method == "POST" => {
+                    self.handle_set_approve(request, segments[1])
+                }
+                "permission" if request.method == "POST" => {
+                    self.handle_set_permission(request, segments[1])
+                }
                 "rename" if request.method == "POST" => self.handle_rename(request, segments[1]),
                 "archive" if request.method == "POST" => self.handle_archive(request, segments[1]),
                 "command" if request.method == "POST" => self.handle_command(request, segments[1]),
+                "compact" if request.method == "POST" => self.handle_compact(request, segments[1]),
+                "feedback" if request.method == "POST" => {
+                    self.handle_feedback(request, segments[1])
+                }
                 "goal" if request.method == "GET" => self.handle_goal(segments[1]),
                 "goal" if request.method == "POST" => self.handle_goal_start(request, segments[1]),
                 "inbox" if request.method == "GET" => self.handle_inbox(segments[1]),
@@ -894,6 +969,7 @@ impl Server {
                 }
                 "stream" => Err(method_not_allowed("GET")),
                 "events" => Err(method_not_allowed("GET")),
+                "log" => Err(method_not_allowed("GET")),
                 "fork" => Err(method_not_allowed("POST")),
                 "messages" => Err(method_not_allowed("POST")),
                 "retry" => Err(method_not_allowed("POST")),
@@ -901,6 +977,8 @@ impl Server {
                 "steer" => Err(method_not_allowed("POST")),
                 "workbench" => Err(method_not_allowed("POST")),
                 "command" => Err(method_not_allowed("POST")),
+                "compact" => Err(method_not_allowed("POST")),
+                "feedback" => Err(method_not_allowed("POST")),
                 "goal" => Err(method_not_allowed("GET, POST")),
                 "inbox" => Err(method_not_allowed("GET")),
                 "todos" => Err(method_not_allowed("GET")),
@@ -1398,6 +1476,21 @@ impl Server {
         Ok(workspace)
     }
 
+    /// Whether this session may change bytes on disk.
+    ///
+    /// The process flag is only the default for a session with nothing recorded.
+    /// Once a permission preset has moved the sandbox, that folded value wins:
+    /// a `read-only` session must not have an editor or a worktree action write
+    /// on its behalf. An unknown mode fails closed rather than guessing.
+    pub(super) fn session_writes(&self, id: &str) -> ApiResult<bool> {
+        let state = self.fold_session(id).map_err(fold_failure)?;
+        let sandbox = state.sandbox.trim();
+        if sandbox.is_empty() {
+            return Ok(self.shared.options.workspace_write);
+        }
+        Ok(matches!(sandbox, "workspace-write" | "full-access"))
+    }
+
     /// The maintenance admin for this process, or the failure that says why the
     /// route cannot answer. A server embedded without a CLI has no way to spawn
     /// git, so it refuses instead of reporting an empty worktree list.
@@ -1430,11 +1523,11 @@ impl Server {
                 .map(|report| Response::json(200, &report))
                 .map_err(maintenance_failure),
             "POST" => {
-                if !self.shared.options.workspace_write {
+                if !self.session_writes(id)? {
                     return Err(ApiFailure::new(
                         403,
                         code::FORBIDDEN,
-                        "this server was started without permission to edit the workspace",
+                        "this session may not edit the workspace",
                     ));
                 }
                 self.prepare_post(request)?;
@@ -1495,11 +1588,11 @@ impl Server {
         id: &str,
         checkpoint_id: &str,
     ) -> ApiResult<Response> {
-        if !self.shared.options.workspace_write {
+        if !self.session_writes(id)? {
             return Err(ApiFailure::new(
                 403,
                 code::FORBIDDEN,
-                "this server was started without permission to edit the workspace",
+                "this session may not edit the workspace",
             ));
         }
         self.prepare_post(request)?;
@@ -1520,11 +1613,11 @@ impl Server {
         id: &str,
         checkpoint_id: &str,
     ) -> ApiResult<Response> {
-        if !self.shared.options.workspace_write {
+        if !self.session_writes(id)? {
             return Err(ApiFailure::new(
                 403,
                 code::FORBIDDEN,
-                "this server was started without permission to edit the workspace",
+                "this session may not edit the workspace",
             ));
         }
         self.prepare_post(request)?;
@@ -1549,6 +1642,19 @@ impl Server {
         id: &str,
     ) -> ApiResult<Response> {
         let workspace = self.session_workspace(id)?;
+        // `?q=` is the composer's `@` picker: a bounded path search. Without
+        // it the route keeps its original meaning, one directory listing.
+        if let Some(query) = request.query("q") {
+            let limit = parse_positive(
+                request.query("limit"),
+                crate::workspace_route::SEARCH_PATH_LIMIT_DEFAULT,
+                crate::workspace_route::SEARCH_PATH_LIMIT_MAX,
+                "limit must be a positive integer",
+            )?;
+            return crate::workspace_route::search_paths(&workspace, query, limit)
+                .map(|found| Response::json(200, &found.to_json()))
+                .map_err(workspace_failure);
+        }
         let path = request.query("path").unwrap_or("");
         let listing = match &self.shared.options.workspace_backend {
             Some(backend) => backend.list(&workspace, path),
@@ -1605,11 +1711,11 @@ impl Server {
         request: &Request,
         id: &str,
     ) -> ApiResult<Response> {
-        if !self.shared.options.workspace_write {
+        if !self.session_writes(id)? {
             return Err(ApiFailure::new(
                 403,
                 code::FORBIDDEN,
-                "this server was started without permission to edit the workspace",
+                "this session may not edit the workspace",
             ));
         }
         self.prepare_post(request)?;
@@ -1685,11 +1791,11 @@ impl Server {
         request: &Request,
         id: &str,
     ) -> ApiResult<Response> {
-        if !self.shared.options.workspace_write {
+        if !self.session_writes(id)? {
             return Err(ApiFailure::new(
                 403,
                 code::FORBIDDEN,
-                "this server was started without permission to edit the workspace",
+                "this session may not edit the workspace",
             ));
         }
         self.prepare_post(request)?;
@@ -2178,7 +2284,13 @@ impl Server {
         Ok(Response::json(200, &report))
     }
 
-    pub(super) fn handle_skill_toggle(&self, name: &str, enabled: bool) -> ApiResult<Response> {
+    pub(super) fn handle_skill_toggle(
+        &self,
+        request: &Request,
+        name: &str,
+        enabled: bool,
+    ) -> ApiResult<Response> {
+        self.prepare_post(request)?;
         let admin = self.capability_admin()?;
         let reply = admin
             .set_skill_enabled(name, enabled)
@@ -2214,7 +2326,13 @@ impl Server {
         Ok(Response::json(200, &report))
     }
 
-    pub(super) fn handle_mcp_toggle(&self, name: &str, enabled: bool) -> ApiResult<Response> {
+    pub(super) fn handle_mcp_toggle(
+        &self,
+        request: &Request,
+        name: &str,
+        enabled: bool,
+    ) -> ApiResult<Response> {
+        self.prepare_post(request)?;
         let admin = self.capability_admin()?;
         let reply = admin
             .set_mcp_enabled(name, enabled)
@@ -2240,7 +2358,8 @@ impl Server {
         Ok(Response::json(201, &reply))
     }
 
-    pub(super) fn handle_mcp_remove(&self, name: &str) -> ApiResult<Response> {
+    pub(super) fn handle_mcp_remove(&self, request: &Request, name: &str) -> ApiResult<Response> {
+        self.prepare_post(request)?;
         let admin = self.capability_admin()?;
         let reply = admin.remove_mcp(name).map_err(control_failure)?;
         Ok(Response::json(200, &reply))
@@ -2555,6 +2674,77 @@ impl Server {
     pub(super) fn handle_detail(&self, id: &str) -> ApiResult<Response> {
         let state = self.fold_session(id).map_err(fold_failure)?;
         Ok(Response::json(200, &state.detail()))
+    }
+
+    /// Fold older history into one summary record on demand.
+    ///
+    /// This is the `/compact` command's server half. It refuses while a turn is
+    /// open (the planner would cut into the prompt the user is waiting on) and
+    /// in a read-only session (a summary is a write). `compacted:false` is a
+    /// real answer: the log was shorter than the compaction floor.
+    pub(super) fn handle_compact(&self, request: &Request, id: &str) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        if !valid_session_id(id) {
+            return Err(ApiFailure::new(404, code::NOT_FOUND, "no such session"));
+        }
+        if !self.session_writes(id)? {
+            return Err(ApiFailure::new(
+                403,
+                code::FORBIDDEN,
+                "this session is read-only; compaction writes a summary",
+            ));
+        }
+        let state = self.fold_session(id).map_err(fold_failure)?;
+        if state.turn_open || !state.pending.is_empty() {
+            return Err(ApiFailure::new(
+                409,
+                code::CONFLICT,
+                "a turn is running; wait for it to finish before compacting",
+            ));
+        }
+        let Some(factory) = self.shared.options.new_runner.as_ref() else {
+            return Err(ApiFailure::new(
+                503,
+                "unavailable",
+                "turn execution is not configured in this process",
+            ));
+        };
+        let runner = factory(id);
+        let compacted = runner.compact(id).map_err(|failure| {
+            let message = failure.message();
+            let status = if message.contains("not supported") {
+                501
+            } else {
+                500
+            };
+            ApiFailure::new(status, code::INTERNAL, message)
+        })?;
+        Ok(Response::json(
+            200,
+            &json!({ "sessionId": id, "compacted": compacted }),
+        ))
+    }
+
+    /// The session's own JSONL log, exactly as it sits on disk.
+    ///
+    /// This is the record the agent wrote, not a projection: the download is
+    /// meant to be attached to a bug report or replayed elsewhere. It is served
+    /// as an attachment so a browser saves it instead of rendering it.
+    pub(super) fn handle_session_log(&self, id: &str) -> ApiResult<Response> {
+        if !valid_session_id(id) {
+            return Err(ApiFailure::new(404, code::NOT_FOUND, "no such session"));
+        }
+        let path = self.session_path(id);
+        let bytes = std::fs::read(&path).map_err(|_| {
+            ApiFailure::new(404, code::NOT_FOUND, "this session has no readable log")
+        })?;
+        let filename = format!("{id}.jsonl");
+        Ok(Response::new(200, bytes)
+            .header("Content-Type", "application/x-ndjson; charset=utf-8")
+            .header(
+                "Content-Disposition",
+                format!("attachment; filename=\"{filename}\""),
+            ))
     }
 
     pub(super) fn handle_events(&self, request: &Request, id: &str) -> ApiResult<Response> {

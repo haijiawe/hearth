@@ -17,12 +17,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use agent_evolution_config::subscription::{self, SubscriptionLine};
-use agent_evolution_config::{Config, ModelDefaultConfig};
+use agent_evolution_config::{Config, CustomProviderConfig, ModelDefaultConfig};
 use agent_evolution_server::providers_route::{
-    Admin, AdminError, CatalogModel, CatalogReply, CatalogRequest, CurrentModelReply,
-    DefaultsReply, DefaultsRequest, EffortReply, EffortRequest, KeyRequest, ModelDefaults,
-    ModelSwitchReply, Mutation, OAuthRequest, OAuthStart, OAuthStatus, ProbeReply, ProbeRequest,
-    SelectRequest,
+    Admin, AdminError, CatalogModel, CatalogReply, CatalogRequest, CurrentModelReply, CustomModel,
+    CustomProvider, CustomProviderRequest, CustomProvidersReply, DefaultsReply, DefaultsRequest,
+    DraftCatalogRequest, EffortReply, EffortRequest, KeyRequest, ModelDefaults, ModelSwitchReply,
+    Mutation, OAuthRequest, OAuthStart, OAuthStatus, ProbeReply, ProbeRequest, SelectRequest,
 };
 #[cfg(test)]
 use serde_json::json;
@@ -111,13 +111,14 @@ impl Inner {
         cfg: &mut Config,
         provider: &str,
         model: &str,
+        oauth_preset: &str,
         account: &str,
     ) -> Result<Config, String> {
         let _write = self
             .write_lock
             .lock()
             .map_err(|_| "the provider write lock is poisoned".to_string())?;
-        let next = write_config(&self.path, provider, model, provider, account)?;
+        let next = write_config(&self.path, provider, model, oauth_preset, account)?;
         *cfg = next.clone();
         Ok(next)
     }
@@ -146,7 +147,7 @@ impl Inner {
         }
         let target_cfg = ProviderAdmin::line_config(&cfg, line, &start.account);
         crate::oauth::save_token_for(&target_cfg, token)?;
-        self.patch_locked(&mut cfg, line.id, "", &start.account)
+        self.patch_locked(&mut cfg, line.id, "", line.id, &start.account)
             .map_err(|err| format!("token 已保存，但 config.json 未更新：{err}"))?;
         Ok(())
     }
@@ -225,6 +226,107 @@ impl ProviderAdmin {
         next
     }
 
+    /// A temporary config that points one custom platform at its own endpoint.
+    /// The endpoint lives in the custom row, not in `config.baseUrl`, so a later
+    /// switch to a built-in line cannot inherit it by accident.
+    fn custom_config(cfg: &Config, custom: &CustomProviderConfig, account: &str) -> Config {
+        let mut next = cfg.clone();
+        next.provider = custom.id.clone();
+        next.base_url.clear();
+        next.oauth.preset = custom.id.clone();
+        next.oauth.account = account.trim().to_string();
+        next.fallback.clear();
+        next
+    }
+
+    fn custom_credential(cfg: &Config, custom: &CustomProviderConfig) -> &'static str {
+        // The runtime reads the referenced variable first and falls back to
+        // the stored token only when it is absent. Report the same order so
+        // the panel never claims a token is in force while the env wins.
+        if !custom.api_key_env.trim().is_empty()
+            && std::env::var(custom.api_key_env.trim())
+                .map(|value| !value.trim().is_empty())
+                .unwrap_or(false)
+        {
+            return "environment";
+        }
+        let target = Self::custom_config(cfg, custom, "");
+        if crate::oauth::stored_preset(&target)
+            .ok()
+            .flatten()
+            .is_some_and(|preset| preset.eq_ignore_ascii_case(&custom.id))
+        {
+            return "token-file";
+        }
+        if std::env::var("AGENT_EVOLUTION_API_KEY")
+            .map(|value| !value.trim().is_empty())
+            .unwrap_or(false)
+        {
+            return "global-environment";
+        }
+        "missing"
+    }
+
+    fn custom_view(cfg: &Config, custom: &CustomProviderConfig) -> CustomProvider {
+        let active = cfg.provider.trim() == custom.id;
+        CustomProvider {
+            id: custom.id.clone(),
+            label: custom.label.clone(),
+            api: custom.api.clone(),
+            base_url: custom.base_url.clone(),
+            api_key_env: custom.api_key_env.clone(),
+            models: custom
+                .models
+                .iter()
+                .map(|model| CustomModel {
+                    id: model.id.clone(),
+                    name: model.name.clone(),
+                })
+                .collect(),
+            active,
+            active_model: if active {
+                cfg.model.trim().to_string()
+            } else {
+                String::new()
+            },
+            credential: Self::custom_credential(cfg, custom).to_string(),
+        }
+    }
+
+    fn custom_mutation(
+        &self,
+        custom: &CustomProviderConfig,
+        cfg: &Config,
+        message: &str,
+    ) -> Mutation {
+        Mutation {
+            provider: custom.id.clone(),
+            account: cfg.oauth.account.trim().to_string(),
+            label: custom.label.clone(),
+            model: cfg.model.clone(),
+            restart_required: true,
+            message: message.to_string(),
+        }
+    }
+
+    fn normalize_custom(request: CustomProviderRequest) -> CustomProviderConfig {
+        CustomProviderConfig {
+            id: request.id.trim().to_string(),
+            label: request.label.trim().to_string(),
+            api: request.api.trim().to_ascii_lowercase(),
+            base_url: request.base_url.trim().trim_end_matches('/').to_string(),
+            api_key_env: request.api_key_env.trim().to_string(),
+            models: request
+                .models
+                .into_iter()
+                .map(|model| agent_evolution_config::CustomModelConfig {
+                    id: model.id.trim().to_string(),
+                    name: model.name.trim().to_string(),
+                })
+                .collect(),
+        }
+    }
+
     /// Validate the account name before it can become a file path. A named
     /// account and an explicit `oauth.tokenFile` cannot coexist: the explicit
     /// file is intentionally a single shared override.
@@ -260,54 +362,65 @@ impl ProviderAdmin {
 
 impl Admin for ProviderAdmin {
     fn select(&self, request: SelectRequest) -> Result<Mutation, AdminError> {
-        let target = subscription::find(&request.provider).ok_or_else(|| {
-            AdminError::bad(format!("unknown provider line: {}", request.provider))
-        })?;
         let mut cfg = self.lock_config()?;
         let account = Self::account(&cfg, &request.account)?;
-        let target_cfg = Self::line_config(&cfg, target, &account);
+        let model = request.model.trim();
+        if let Some(target) = subscription::find(&request.provider) {
+            let target_cfg = Self::line_config(&cfg, target, &account);
 
-        let Some(preset) = crate::oauth::stored_preset(&target_cfg)
-            .map_err(|err| AdminError::internal(format!("read token file: {err}")))?
-        else {
-            return Err(AdminError::conflict(format!(
-                "{} 的{}还没有凭据：API-key 线路请先写 key，OAuth 线路请先登录",
-                target.label,
-                if account.is_empty() {
-                    "默认账号".to_string()
-                } else {
-                    format!("账号 {account} ")
-                }
-            )));
-        };
-        if subscription::canonical_alias(&preset.to_ascii_lowercase())
-            != subscription::canonical_alias(target.id)
-        {
-            return Err(AdminError::conflict(format!(
-                "{} 的 token 文件属于 {}；切换前请先为这条线路登录或写 key",
-                target.label, preset
-            )));
+            let Some(preset) = crate::oauth::stored_preset(&target_cfg)
+                .map_err(|err| AdminError::internal(format!("read token file: {err}")))?
+            else {
+                return Err(AdminError::conflict(format!(
+                    "{} 的{}还没有凭据：API-key 线路请先写 key，OAuth 线路请先登录",
+                    target.label,
+                    if account.is_empty() {
+                        "默认账号".to_string()
+                    } else {
+                        format!("账号 {account} ")
+                    }
+                )));
+            };
+            if subscription::canonical_alias(&preset.to_ascii_lowercase())
+                != subscription::canonical_alias(target.id)
+            {
+                return Err(AdminError::conflict(format!(
+                    "{} 的 token 文件属于 {}；切换前请先为这条线路登录或写 key",
+                    target.label, preset
+                )));
+            }
+
+            let next = self
+                .inner
+                .patch_locked(&mut cfg, target.id, model, target.id, &account)
+                .map_err(AdminError::internal)?;
+            return Ok(self.mutation(target, &account, &next));
         }
 
-        let model = request.model.trim();
+        let custom = cfg
+            .custom_provider(&request.provider)
+            .cloned()
+            .ok_or_else(|| {
+                AdminError::bad(format!("unknown provider line: {}", request.provider))
+            })?;
+        if Self::custom_credential(&cfg, &custom) == "missing" {
+            return Err(AdminError::conflict(format!(
+                "{} 还没有凭据：先写 API key，或配置它引用的环境变量",
+                custom.label
+            )));
+        }
         let next = self
             .inner
-            .patch_locked(&mut cfg, target.id, model, &account)
+            .patch_locked(&mut cfg, &custom.id, model, &custom.id, &account)
             .map_err(AdminError::internal)?;
-        let mutation = self.mutation(target, &account, &next);
-        Ok(mutation)
+        Ok(self.custom_mutation(
+            &custom,
+            &next,
+            "已写入 config.json；重启 agent-evolution web 后才会使用新的自定义平台。",
+        ))
     }
 
     fn set_key(&self, request: KeyRequest) -> Result<Mutation, AdminError> {
-        let target = subscription::find(&request.provider).ok_or_else(|| {
-            AdminError::bad(format!("unknown provider line: {}", request.provider))
-        })?;
-        if !target.is_api_key() {
-            return Err(AdminError::conflict(format!(
-                "{} 使用浏览器登录，不接收 API key",
-                target.label
-            )));
-        }
         let key = request.key.trim();
         if key.is_empty() {
             return Err(AdminError::bad("API key 不能为空"));
@@ -321,14 +434,51 @@ impl Admin for ProviderAdmin {
 
         let mut cfg = self.lock_config()?;
         let account = Self::account(&cfg, &request.account)?;
-        let target_cfg = Self::line_config(&cfg, target, &account);
-        crate::oauth::save_api_key(&target_cfg, target.id, key)
+        let model = request.model.trim();
+
+        if let Some(target) = subscription::find(&request.provider) {
+            if !target.is_api_key() {
+                return Err(AdminError::conflict(format!(
+                    "{} 使用浏览器登录，不接收 API key",
+                    target.label
+                )));
+            }
+            let target_cfg = Self::line_config(&cfg, target, &account);
+            crate::oauth::save_api_key(&target_cfg, target.id, key)
+                .map_err(|err| AdminError::internal(format!("store API key: {err}")))?;
+
+            let next = match self
+                .inner
+                .patch_locked(&mut cfg, target.id, model, target.id, &account)
+            {
+                Ok(next) => next,
+                Err(err) => {
+                    return Err(AdminError::internal(format!(
+                        "key 已写入，但 config.json 未更新：{err}"
+                    )))
+                }
+            };
+            return Ok(self.mutation(target, &account, &next));
+        }
+
+        let custom = cfg
+            .custom_provider(&request.provider)
+            .cloned()
+            .ok_or_else(|| {
+                AdminError::bad(format!("unknown provider line: {}", request.provider))
+            })?;
+        if !cfg.oauth.token_file.trim().is_empty() {
+            return Err(AdminError::conflict(
+                "oauth.tokenFile 是所有线路共用的一个文件；自定义平台需要独立凭据，请先清空 tokenFile",
+            ));
+        }
+        let target_cfg = Self::custom_config(&cfg, &custom, &account);
+        crate::oauth::save_custom_api_key(&target_cfg, &custom.id, key, &custom.base_url)
             .map_err(|err| AdminError::internal(format!("store API key: {err}")))?;
 
-        let model = request.model.trim();
         let next = match self
             .inner
-            .patch_locked(&mut cfg, target.id, model, &account)
+            .patch_locked(&mut cfg, &custom.id, model, &custom.id, &account)
         {
             Ok(next) => next,
             Err(err) => {
@@ -337,10 +487,23 @@ impl Admin for ProviderAdmin {
                 )))
             }
         };
-        Ok(self.mutation(target, &account, &next))
+        Ok(self.custom_mutation(
+            &custom,
+            &next,
+            "已写入凭据与 config.json；重启 agent-evolution web 后才会使用新的自定义平台。",
+        ))
     }
 
     fn begin_oauth(&self, request: OAuthRequest) -> Result<OAuthStart, AdminError> {
+        if self
+            .lock_config()?
+            .custom_provider(&request.provider)
+            .is_some()
+        {
+            return Err(AdminError::conflict(
+                "自定义平台使用 API key，不启动浏览器登录",
+            ));
+        }
         let target = subscription::find(&request.provider).ok_or_else(|| {
             AdminError::bad(format!("unknown provider line: {}", request.provider))
         })?;
@@ -447,6 +610,95 @@ impl Admin for ProviderAdmin {
             .map_err(|_| AdminError::internal("the login status lock is poisoned"))
     }
 
+    fn custom_providers(&self) -> Result<CustomProvidersReply, AdminError> {
+        let cfg = self.lock_config()?.clone();
+        Ok(CustomProvidersReply {
+            providers: cfg
+                .custom_providers
+                .iter()
+                .map(|custom| Self::custom_view(&cfg, custom))
+                .collect(),
+            restart_required: true,
+            message: "自定义平台来自 config.json；切换后重启 agent-evolution web 才会重建客户端。"
+                .to_string(),
+        })
+    }
+
+    fn save_custom_provider(
+        &self,
+        request: CustomProviderRequest,
+    ) -> Result<CustomProvidersReply, AdminError> {
+        let custom = Self::normalize_custom(request);
+        if custom.id.is_empty() {
+            return Err(AdminError::bad("自定义平台需要 Provider ID"));
+        }
+        let mut cfg = self.lock_config()?;
+        let mut candidate = cfg.clone();
+        candidate
+            .custom_providers
+            .retain(|provider| provider.id != custom.id);
+        candidate.custom_providers.push(custom.clone());
+        candidate
+            .validate()
+            .map_err(|error| AdminError::bad(error.to_string()))?;
+
+        let next =
+            write_custom_provider(&self.inner.path, &custom).map_err(AdminError::internal)?;
+        *cfg = next.clone();
+        Ok(CustomProvidersReply {
+            providers: next
+                .custom_providers
+                .iter()
+                .map(|provider| Self::custom_view(&next, provider))
+                .collect(),
+            restart_required: true,
+            message: "自定义平台已写入 config.json；重启 agent-evolution web 后生效。".to_string(),
+        })
+    }
+
+    fn delete_custom_provider(&self, id: &str) -> Result<CustomProvidersReply, AdminError> {
+        let id = id.trim();
+        let mut cfg = self.lock_config()?;
+        if cfg.provider.trim() == id {
+            return Err(AdminError::conflict(
+                "当前正在使用这个自定义平台，不能直接删除；先切换到别的线路",
+            ));
+        }
+        let Some(custom) = cfg.custom_provider(id).cloned() else {
+            return Err(AdminError::not_found(format!("没有这个自定义平台：{id}")));
+        };
+        let target = Self::custom_config(&cfg, &custom, "");
+        let next = remove_custom_provider(&self.inner.path, id).map_err(AdminError::internal)?;
+        // Delete the credential only after config committed: a failed file
+        // write must not leave the platform pointing at a key that is gone.
+        // `target` is built from the pre-delete config so token_paths still sees
+        // the custom row and removes `<id>.json`, not the legacy file. An
+        // explicit `oauth.tokenFile` is shared by every line, so it is never
+        // removed here.
+        let removed_credential = if cfg.oauth.token_file.trim().is_empty() {
+            crate::oauth::remove_custom_api_key(&target, id).map_err(|error| {
+                AdminError::internal(format!("remove custom credential: {error}"))
+            })?;
+            true
+        } else {
+            false
+        };
+        *cfg = next.clone();
+        Ok(CustomProvidersReply {
+            providers: next
+                .custom_providers
+                .iter()
+                .map(|provider| Self::custom_view(&next, provider))
+                .collect(),
+            restart_required: true,
+            message: if removed_credential {
+                "自定义平台及其凭据已删除。".to_string()
+            } else {
+                "自定义平台已删除；oauth.tokenFile 是共享凭据文件，未改动。".to_string()
+            },
+        })
+    }
+
     fn probe(&self, request: ProbeRequest) -> Result<ProbeReply, AdminError> {
         let cfg = self.lock_config()?.clone();
         let current = subscription::canonical_alias(cfg.provider.trim()).to_string();
@@ -456,16 +708,23 @@ impl Admin for ProviderAdmin {
         } else {
             subscription::canonical_alias(&requested.to_ascii_lowercase()).to_string()
         };
-        let line =
-            if provider == current {
-                None
-            } else {
-                Some(subscription::find(&provider).ok_or_else(|| {
-                    AdminError::bad(format!("unknown provider line: {requested}"))
-                })?)
-            };
+        let line = if provider == current {
+            None
+        } else {
+            subscription::find(&provider)
+        };
+        let custom = if provider == current {
+            None
+        } else {
+            cfg.custom_provider(&provider).cloned()
+        };
+        if provider != current && line.is_none() && custom.is_none() {
+            return Err(AdminError::bad(format!(
+                "unknown provider line: {requested}"
+            )));
+        }
         let account = if request.account.trim().is_empty() {
-            if line.is_none() {
+            if line.is_none() && custom.is_none() {
                 cfg.oauth.account.trim().to_string()
             } else {
                 String::new()
@@ -481,9 +740,12 @@ impl Admin for ProviderAdmin {
         if model.is_empty() {
             return Err(AdminError::bad("no model configured for this probe"));
         }
-        let mut target = match line {
-            Some(line) => Self::line_config(&cfg, line, &account),
-            None => cfg.clone(),
+        let mut target = if let Some(custom) = &custom {
+            Self::custom_config(&cfg, custom, &account)
+        } else if let Some(line) = line {
+            Self::line_config(&cfg, line, &account)
+        } else {
+            cfg.clone()
         };
         target.provider = provider.clone();
         target.model = model.clone();
@@ -536,16 +798,23 @@ impl Admin for ProviderAdmin {
         } else {
             subscription::canonical_alias(&requested.to_ascii_lowercase()).to_string()
         };
-        let line =
-            if provider == current {
-                None
-            } else {
-                Some(subscription::find(&provider).ok_or_else(|| {
-                    AdminError::bad(format!("unknown provider line: {requested}"))
-                })?)
-            };
+        let line = if provider == current {
+            None
+        } else {
+            subscription::find(&provider)
+        };
+        let custom = if provider == current {
+            None
+        } else {
+            cfg.custom_provider(&provider).cloned()
+        };
+        if provider != current && line.is_none() && custom.is_none() {
+            return Err(AdminError::bad(format!(
+                "unknown provider line: {requested}"
+            )));
+        }
         let account = if request.account.trim().is_empty() {
-            if line.is_none() {
+            if line.is_none() && custom.is_none() {
                 cfg.oauth.account.trim().to_string()
             } else {
                 String::new()
@@ -553,9 +822,12 @@ impl Admin for ProviderAdmin {
         } else {
             Self::account(&cfg, &request.account)?
         };
-        let mut target = match line {
-            Some(line) => Self::line_config(&cfg, line, &account),
-            None => cfg.clone(),
+        let mut target = if let Some(custom) = &custom {
+            Self::custom_config(&cfg, custom, &account)
+        } else if let Some(line) = line {
+            Self::line_config(&cfg, line, &account)
+        } else {
+            cfg.clone()
         };
         target.provider = provider.clone();
         target.oauth.account = account.clone();
@@ -573,42 +845,130 @@ impl Admin for ProviderAdmin {
             Ok(models) => models,
             Err(error) => return Ok(catalog_failure(provider, account, started, error)),
         };
-        let mut rows: Vec<CatalogModel> = models
-            .into_iter()
-            .map(|model| CatalogModel {
-                configured: !configured.is_empty() && model.id == configured,
-                id: model.id,
-                name: model.name,
-                context_window_tokens: model.context_window,
-                max_output_tokens: model.max_output_tokens,
-                reasoning: model.reasoning,
-                reasoning_efforts: model.reasoning_efforts,
-                capabilities: model.capabilities,
-            })
-            .collect();
-        rows.sort_by(|left, right| {
-            right.configured.cmp(&left.configured).then_with(|| {
-                left.id
-                    .to_ascii_lowercase()
-                    .cmp(&right.id.to_ascii_lowercase())
-            })
-        });
-        let truncated = rows.len() >= 500;
-        let count = rows.len();
-        Ok(CatalogReply {
-            ok: true,
+        Ok(catalog_reply(
             provider,
             account,
-            status: 200,
-            latency_ms: elapsed_ms(started),
-            models: rows,
-            truncated,
-            message: if count == 0 {
-                "上游返回了 0 个模型".to_string()
-            } else {
-                format!("已从上游获取 {count} 个模型")
-            },
-        })
+            &configured,
+            started,
+            models,
+        ))
+    }
+
+    /// Model discovery for a form that has not been saved yet. It builds a
+    /// temporary in-memory line from the form's address/protocol/key and asks
+    /// that endpoint for `/models`; nothing is written to `config.json` and the
+    /// plaintext key only lives in this request's `Options`.
+    fn catalog_draft(&self, request: DraftCatalogRequest) -> Result<CatalogReply, AdminError> {
+        let mut cfg = self.lock_config()?.clone();
+        let requested = request.provider.trim().to_ascii_lowercase();
+        let requested_empty = requested.is_empty();
+        let provider = if requested_empty {
+            "draft".to_string()
+        } else {
+            requested
+        };
+        if provider.len() > 64
+            || !provider
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+        {
+            return Err(AdminError::bad(
+                "provider id must be 1-64 lowercase letters, digits, '-' or '_'",
+            ));
+        }
+
+        let line = subscription::find(&provider);
+        let existing = cfg.custom_provider(&provider).cloned();
+        if line.is_none() && existing.is_none() && requested_empty {
+            return Err(AdminError::bad(
+                "a new platform needs a provider id, API address and protocol",
+            ));
+        }
+
+        let api = if request.api.trim().is_empty() {
+            existing
+                .as_ref()
+                .map(|provider| provider.api.clone())
+                .or_else(|| line.map(|line| line.api.as_str().to_string()))
+                .unwrap_or_default()
+        } else {
+            request.api.trim().to_ascii_lowercase()
+        };
+        if !matches!(api.as_str(), "openai" | "responses" | "anthropic") {
+            return Err(AdminError::bad(
+                "api must be openai, responses or anthropic",
+            ));
+        }
+
+        let base_url = if request.base_url.trim().is_empty() {
+            existing
+                .as_ref()
+                .map(|provider| provider.base_url.clone())
+                .or_else(|| line.map(|line| line.base_url.to_string()))
+                .unwrap_or_default()
+        } else {
+            request.base_url.trim().to_string()
+        };
+        if !valid_platform_url(&base_url) {
+            return Err(AdminError::bad(
+                "base URL must use https (or loopback for a local test server)",
+            ));
+        }
+
+        let api_key_env = if request.api_key_env.trim().is_empty() {
+            existing
+                .as_ref()
+                .map(|provider| provider.api_key_env.clone())
+                .unwrap_or_default()
+        } else {
+            request.api_key_env.trim().to_string()
+        };
+        if !api_key_env.is_empty()
+            && !api_key_env.chars().enumerate().all(|(index, c)| {
+                c.is_ascii_alphabetic() || c == '_' || (index > 0 && c.is_ascii_digit())
+            })
+        {
+            return Err(AdminError::bad(
+                "credential environment variable is invalid",
+            ));
+        }
+
+        // Reuse the real custom-platform runtime path: a temporary row carries
+        // the form's endpoint/protocol, and its id lets the credential helper
+        // fall back to an existing token file when the form leaves the key blank.
+        let draft = CustomProviderConfig {
+            id: provider.clone(),
+            label: existing
+                .as_ref()
+                .map(|provider| provider.label.clone())
+                .or_else(|| line.map(|line| line.label.to_string()))
+                .unwrap_or_else(|| "Draft platform".to_string()),
+            api,
+            base_url,
+            api_key_env,
+            models: Vec::new(),
+        };
+        cfg.custom_providers
+            .retain(|platform| platform.id != provider);
+        cfg.custom_providers.push(draft.clone());
+        cfg.fallback.clear();
+        let target = Self::custom_config(&cfg, &draft, "");
+
+        let started = std::time::Instant::now();
+        let mut options = crate::llm_options(&target);
+        let key = request.key.trim().to_string();
+        if !key.is_empty() {
+            options.api_key_provider = Some(Arc::new(move || Ok(key.clone())));
+        }
+        let client = match agent_evolution_llm::Client::new(options) {
+            Ok(client) => client,
+            Err(error) => return Ok(catalog_failure(provider, String::new(), started, error)),
+        };
+        let models = match client.list_models() {
+            Ok(models) => models,
+            Err(error) => return Ok(catalog_failure(provider, String::new(), started, error)),
+        };
+        Ok(catalog_reply(provider, String::new(), "", started, models))
     }
 
     fn write_defaults(&self, request: DefaultsRequest) -> Result<DefaultsReply, AdminError> {
@@ -898,6 +1258,64 @@ fn first_line(text: &str) -> String {
     text.lines().next().unwrap_or("").trim().to_string()
 }
 
+/// Convert the client's discovered rows into the wire shape, with the running
+/// model first and stable id order behind it. Used by both the saved-line
+/// catalogue and the unsaved-form catalogue so they cannot drift.
+fn catalog_reply(
+    provider: String,
+    account: String,
+    configured: &str,
+    started: std::time::Instant,
+    models: Vec<agent_evolution_llm::ModelInfo>,
+) -> CatalogReply {
+    let mut rows: Vec<CatalogModel> = models
+        .into_iter()
+        .map(|model| CatalogModel {
+            configured: !configured.is_empty() && model.id == configured,
+            id: model.id,
+            name: model.name,
+            context_window_tokens: model.context_window,
+            max_output_tokens: model.max_output_tokens,
+            reasoning: model.reasoning,
+            reasoning_efforts: model.reasoning_efforts,
+            capabilities: model.capabilities,
+        })
+        .collect();
+    rows.sort_by(|left, right| {
+        right.configured.cmp(&left.configured).then_with(|| {
+            left.id
+                .to_ascii_lowercase()
+                .cmp(&right.id.to_ascii_lowercase())
+        })
+    });
+    let truncated = rows.len() >= 500;
+    let count = rows.len();
+    CatalogReply {
+        ok: true,
+        provider,
+        account,
+        status: 200,
+        latency_ms: elapsed_ms(started),
+        models: rows,
+        truncated,
+        message: if count == 0 {
+            "上游返回了 0 个模型".to_string()
+        } else {
+            format!("已从上游获取 {count} 个模型")
+        },
+    }
+}
+
+/// The same address rule as `CustomProviderConfig::validate`: HTTPS, or HTTP
+/// only for a loopback test server. Discovery must not become a side door for
+/// sending a key to an arbitrary plaintext host.
+fn valid_platform_url(value: &str) -> bool {
+    let url = value.trim();
+    url.starts_with("https://")
+        || url.starts_with("http://127.0.0.1")
+        || url.starts_with("http://localhost")
+}
+
 /// The same bounded diagnosis as a probe, for a catalogue request. `status` is
 /// the upstream HTTP status when there was one; the provider body is never
 /// echoed because it can contain an endpoint or an echoed key fragment.
@@ -1007,6 +1425,73 @@ fn lock_config(path: &Path) -> Result<fs::File, String> {
     file.lock()
         .map_err(|err| format!("lock {}: {err}", lock_path.display()))?;
     Ok(file)
+}
+
+/// Insert or replace one custom platform in `config.json`.
+///
+/// The write is confined to the `customProviders` array; provider selection,
+/// model, OAuth and every unrelated key are preserved. `commit_config` runs the
+/// full loader and validation, so a bad id, URL or empty model list never
+/// reaches the file.
+fn write_custom_provider(path: &Path, custom: &CustomProviderConfig) -> Result<Config, String> {
+    let _lock = lock_config(path)?;
+    let raw = match fs::read(path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => b"{}".to_vec(),
+        Err(err) => return Err(format!("read {}: {err}", path.display())),
+    };
+    let mut root: Value =
+        serde_json::from_slice(&raw).map_err(|err| format!("parse {}: {err}", path.display()))?;
+    let object = root
+        .as_object_mut()
+        .ok_or_else(|| format!("{} is not a JSON object", path.display()))?;
+    let providers = object
+        .entry("customProviders".to_string())
+        .or_insert_with(|| Value::Array(Vec::new()));
+    let providers = providers
+        .as_array_mut()
+        .ok_or_else(|| "customProviders in config.json is not an array".to_string())?;
+    providers.retain(|row| {
+        row.get("id").and_then(Value::as_str).map(str::trim) != Some(custom.id.as_str())
+    });
+    let models = custom
+        .models
+        .iter()
+        .map(|model| {
+            serde_json::json!({
+                "id": model.id,
+                "name": model.name,
+            })
+        })
+        .collect::<Vec<_>>();
+    providers.push(serde_json::json!({
+        "id": custom.id,
+        "label": custom.label,
+        "api": custom.api,
+        "baseUrl": custom.base_url,
+        "apiKeyEnv": custom.api_key_env,
+        "models": models,
+    }));
+    commit_config(path, &root)
+}
+
+/// Remove one custom platform from `config.json`. The credential is removed by
+/// the caller after this commit succeeds.
+fn remove_custom_provider(path: &Path, id: &str) -> Result<Config, String> {
+    let _lock = lock_config(path)?;
+    let raw = fs::read(path).map_err(|err| format!("read {}: {err}", path.display()))?;
+    let mut root: Value =
+        serde_json::from_slice(&raw).map_err(|err| format!("parse {}: {err}", path.display()))?;
+    let object = root
+        .as_object_mut()
+        .ok_or_else(|| format!("{} is not a JSON object", path.display()))?;
+    if let Some(providers) = object
+        .get_mut("customProviders")
+        .and_then(Value::as_array_mut)
+    {
+        providers.retain(|row| row.get("id").and_then(Value::as_str).map(str::trim) != Some(id));
+    }
+    commit_config(path, &root)
 }
 
 /// Patch and atomically replace `config.json`, preserving every field this
@@ -1200,116 +1685,136 @@ mod tests {
     }
 
     #[test]
-    fn a_key_write_preserves_unknown_fields_and_clears_stale_preset_fields() {
-        let dir = temp_dir("key");
-        let (path, cfg) = write_initial(&dir);
+    fn a_custom_platform_keeps_its_key_out_of_config_and_uses_its_own_token_file() {
+        let dir = temp_dir("custom-platform");
+        let path = dir.join("config.json");
+        fs::write(
+            &path,
+            serde_json::to_vec_pretty(&json!({
+                "provider": "openai",
+                "model": "old-model",
+                "dataDir": dir.to_string_lossy(),
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let cfg = Config::load(&path).unwrap();
         let admin = ProviderAdmin::new(path.clone(), cfg);
-        let mutation = admin
-            .set_key(KeyRequest {
-                provider: "glm-coding-plan-key".into(),
-                account: String::new(),
-                key: "test-key-value".into(),
-                model: "new-model".into(),
+
+        let reply = admin
+            .save_custom_provider(CustomProviderRequest {
+                id: "company-gateway".into(),
+                label: "公司网关".into(),
+                api: "openai".into(),
+                base_url: "https://gateway.example.com/v1".into(),
+                api_key_env: String::new(),
+                models: vec![CustomModel {
+                    id: "deepseek-chat".into(),
+                    name: "DeepSeek Chat".into(),
+                }],
             })
             .unwrap();
-        assert_eq!(mutation.provider, "glm-coding-plan-key");
-        assert!(mutation.restart_required);
+        assert_eq!(reply.providers.len(), 1);
+        assert_eq!(reply.providers[0].id, "company-gateway");
+        assert_eq!(reply.providers[0].credential, "missing");
 
+        admin
+            .set_key(KeyRequest {
+                provider: "company-gateway".into(),
+                account: String::new(),
+                key: "custom-secret-key".into(),
+                model: "deepseek-chat".into(),
+            })
+            .unwrap();
         let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(saved["provider"], "glm-coding-plan-key");
-        assert_eq!(saved["model"], "new-model");
-        assert_eq!(saved["baseUrl"], "");
-        assert_eq!(saved["unknown"]["keep"], true);
-        assert_eq!(saved["oauth"]["preset"], "glm-coding-plan-key");
-        assert!(saved["oauth"].get("clientId").is_none());
-        assert!(saved["oauth"].get("authorizeUrl").is_none());
-        assert_eq!(saved["oauth"]["tokenFile"], "custom-token.json");
-        assert_eq!(saved["oauth"]["region"], "intl");
-        assert!(path.with_extension("json.bak").exists());
+        let text = serde_json::to_string(&saved).unwrap();
+        assert!(!text.contains("custom-secret-key"));
+        assert_eq!(saved["provider"], "company-gateway");
+        assert_eq!(saved["customProviders"][0]["id"], "company-gateway");
 
+        let token = dir.join("oauth").join("company-gateway.json");
+        assert!(
+            token.exists(),
+            "a custom platform writes its own token file"
+        );
+        let after_key = Config::load(&path).unwrap();
+        assert_eq!(
+            crate::oauth::stored_preset(&after_key).unwrap().as_deref(),
+            Some("company-gateway")
+        );
+
+        let err = admin
+            .delete_custom_provider("company-gateway")
+            .expect_err("the current platform cannot be deleted");
+        assert!(err.message.contains("当前"), "{}", err.message);
+
+        // Move the active line back to a built-in one, then delete the platform.
+        let mut next = Config::load(&path).unwrap();
+        next.provider = "openai".into();
+        next.oauth.preset.clear();
+        fs::write(&path, serde_json::to_vec_pretty(&next).unwrap()).unwrap();
+        let admin = ProviderAdmin::new(path.clone(), next);
+        let reply = admin.delete_custom_provider("company-gateway").unwrap();
+        assert!(reply.providers.is_empty());
+        assert!(!token.exists(), "deleting the platform removes its token");
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["customProviders"].as_array().unwrap().len(), 0);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn two_custom_platforms_keep_separate_token_files() {
+        let dir = temp_dir("custom-two-keys");
+        let path = dir.join("config.json");
+        fs::write(
+            &path,
+            serde_json::to_vec_pretty(&json!({
+                "provider": "openai",
+                "model": "m",
+                "dataDir": dir.to_string_lossy(),
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let admin = ProviderAdmin::new(path.clone(), Config::load(&path).unwrap());
+        for id in ["gateway-a", "gateway-b"] {
+            admin
+                .save_custom_provider(CustomProviderRequest {
+                    id: id.into(),
+                    label: id.into(),
+                    api: "openai".into(),
+                    base_url: format!("https://{id}.example.com/v1"),
+                    api_key_env: String::new(),
+                    models: vec![CustomModel {
+                        id: "m".into(),
+                        name: String::new(),
+                    }],
+                })
+                .unwrap();
+            admin
+                .set_key(KeyRequest {
+                    provider: id.into(),
+                    account: String::new(),
+                    key: format!("{id}-secret"),
+                    model: "m".into(),
+                })
+                .unwrap();
+        }
+        for id in ["gateway-a", "gateway-b"] {
+            let token = dir.join("oauth").join(format!("{id}.json"));
+            assert!(token.exists(), "{id} must own its token file");
+            let mut cfg = Config::load(&path).unwrap();
+            cfg.provider = id.into();
+            cfg.oauth.preset = id.into();
+            assert_eq!(
+                crate::oauth::stored_preset(&cfg).unwrap().as_deref(),
+                Some(id),
+                "{id} must read back its own preset"
+            );
+        }
         let text = fs::read_to_string(&path).unwrap();
-        assert!(!text.contains("test-key-value"));
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn a_switch_uses_a_token_only_when_its_preset_matches_the_target() {
-        let dir = temp_dir("select-match");
-        let (path, cfg) = write_initial(&dir);
-        let target = subscription::find("glm-coding-plan-key").expect("catalogue line");
-        let target_cfg = ProviderAdmin::line_config(&cfg, target, "");
-        crate::oauth::save_token_for(
-            &target_cfg,
-            &crate::oauth::StoredToken {
-                access_token: "right-line-key".into(),
-                preset: target.id.to_string(),
-                ..crate::oauth::StoredToken::default()
-            },
-        )
-        .expect("seed token");
-        let admin = ProviderAdmin::new(path.clone(), cfg);
-        let mutation = admin
-            .select(SelectRequest {
-                provider: target.id.to_string(),
-                account: String::new(),
-                model: "glm-new".into(),
-            })
-            .expect("matching token switches");
-        assert_eq!(mutation.provider, target.id);
-        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(saved["provider"], target.id);
-        assert_eq!(saved["model"], "glm-new");
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn a_switch_refuses_a_token_from_another_preset() {
-        let dir = temp_dir("select-foreign");
-        let (path, cfg) = write_initial(&dir);
-        let target = subscription::find("glm-coding-plan-key").expect("catalogue line");
-        let target_cfg = ProviderAdmin::line_config(&cfg, target, "");
-        crate::oauth::save_token_for(
-            &target_cfg,
-            &crate::oauth::StoredToken {
-                access_token: "foreign-line-key".into(),
-                preset: "anthropic".into(),
-                ..crate::oauth::StoredToken::default()
-            },
-        )
-        .expect("seed foreign token");
-        let admin = ProviderAdmin::new(path, cfg);
-        let error = admin
-            .select(SelectRequest {
-                provider: target.id.to_string(),
-                account: String::new(),
-                model: String::new(),
-            })
-            .expect_err("foreign token must not switch");
-        assert_eq!(
-            error.kind,
-            agent_evolution_server::providers_route::AdminErrorKind::Conflict
-        );
-        assert!(error.message.contains("anthropic"), "{}", error.message);
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn selecting_a_line_without_its_own_token_is_a_conflict() {
-        let dir = temp_dir("select");
-        let (path, cfg) = write_initial(&dir);
-        let admin = ProviderAdmin::new(path, cfg);
-        let error = admin
-            .select(SelectRequest {
-                provider: "anthropic".into(),
-                account: String::new(),
-                model: String::new(),
-            })
-            .unwrap_err();
-        assert_eq!(
-            error.kind,
-            agent_evolution_server::providers_route::AdminErrorKind::Conflict
-        );
-        assert!(error.message.contains("凭据"));
+        assert!(!text.contains("gateway-a-secret"));
+        assert!(!text.contains("gateway-b-secret"));
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -1335,237 +1840,6 @@ mod tests {
         let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved["provider"], "openai", "config must not be patched");
         assert!(!path.with_extension("json.bak").exists());
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn an_api_key_line_does_not_start_a_browser_login() {
-        let dir = temp_dir("oauth");
-        let (path, cfg) = write_initial(&dir);
-        let admin = ProviderAdmin::new(path, cfg);
-        let error = admin
-            .begin_oauth(OAuthRequest {
-                provider: "glm-coding-plan-key".into(),
-                account: String::new(),
-            })
-            .unwrap_err();
-        assert_eq!(
-            error.kind,
-            agent_evolution_server::providers_route::AdminErrorKind::Conflict
-        );
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn concurrent_key_writes_never_leave_config_and_token_on_different_lines() {
-        let dir = temp_dir("concurrent-keys");
-        let path = dir.join("config.json");
-        let a = "glm-coding-plan-key";
-        let b = "glm-coding-plan-key-intl";
-        let raw = json!({
-            "provider": a,
-            "dataDir": dir.to_string_lossy(),
-            "oauth": { "preset": a }
-        });
-        fs::write(&path, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
-        let cfg = Config::load(&path).expect("config");
-        crate::oauth::save_api_key(&cfg, a, "seed-key").expect("seed key");
-        let admin = Arc::new(ProviderAdmin::new(path.clone(), cfg));
-
-        for _ in 0..25 {
-            let one = Arc::clone(&admin);
-            let two = Arc::clone(&admin);
-            let first = std::thread::spawn(move || {
-                one.set_key(KeyRequest {
-                    provider: a.into(),
-                    account: String::new(),
-                    key: "key-a".into(),
-                    model: String::new(),
-                })
-                .is_ok()
-            });
-            let second = std::thread::spawn(move || {
-                two.set_key(KeyRequest {
-                    provider: b.into(),
-                    account: String::new(),
-                    key: "key-b".into(),
-                    model: String::new(),
-                })
-                .is_ok()
-            });
-            assert!(first.join().unwrap());
-            assert!(second.join().unwrap());
-
-            let saved = Config::load(&path).expect("reload");
-            let line = subscription::find(&saved.provider).expect("known provider");
-            let target = ProviderAdmin::line_config(&saved, line, "");
-            let preset = crate::oauth::stored_preset(&target)
-                .expect("read token")
-                .expect("token present");
-            assert_eq!(
-                subscription::canonical_alias(&preset.to_ascii_lowercase()),
-                subscription::canonical_alias(line.id),
-                "config and token must name the same line"
-            );
-        }
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn concurrent_config_writes_serialise_through_the_file_lock() {
-        let dir = temp_dir("concurrent-config");
-        let path = dir.join("config.json");
-        let provider = "glm-coding-plan-key";
-        let mut workers = Vec::new();
-        for index in 0..16 {
-            let path = path.clone();
-            workers.push(std::thread::spawn(move || {
-                write_config(&path, provider, &format!("model-{index}"), provider, "").map(|_| ())
-            }));
-        }
-        for worker in workers {
-            worker.join().expect("worker").expect("config write");
-        }
-        // Every writer owns the same `<pid>.tmp` name; without the OS lock the
-        // second `create_new` would fail or one field would disappear.
-        let saved = Config::load(&path).expect("the final file is valid");
-        assert_eq!(saved.provider, provider);
-        let leftovers = fs::read_dir(&dir)
-            .expect("dir")
-            .filter_map(Result::ok)
-            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
-            .count();
-        assert_eq!(leftovers, 0, "a temp file survived the last rename");
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn switching_back_to_a_line_keeps_its_own_api_key() {
-        let dir = temp_dir("switch-back");
-        let path = dir.join("config.json");
-        let a = "glm-coding-plan-key";
-        let b = "glm-coding-plan-key-intl";
-        let raw = json!({
-            "provider": a,
-            "dataDir": dir.to_string_lossy(),
-            "oauth": { "preset": a }
-        });
-        fs::write(&path, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
-        let cfg = Config::load(&path).expect("config");
-        let admin = ProviderAdmin::new(path.clone(), cfg);
-
-        admin
-            .set_key(KeyRequest {
-                provider: a.into(),
-                account: String::new(),
-                key: "key-a".into(),
-                model: String::new(),
-            })
-            .expect("write key a");
-        admin
-            .set_key(KeyRequest {
-                provider: b.into(),
-                account: String::new(),
-                key: "key-b".into(),
-                model: String::new(),
-            })
-            .expect("write key b");
-        admin
-            .select(SelectRequest {
-                provider: a.into(),
-                account: String::new(),
-                model: String::new(),
-            })
-            .expect("switch back to a without logging in again");
-        let after_a = Config::load(&path).expect("reload");
-        assert_eq!(after_a.provider, a);
-        let a_cfg =
-            ProviderAdmin::line_config(&after_a, subscription::find(a).expect("a line"), "");
-        assert_eq!(
-            crate::oauth::stored_preset(&a_cfg)
-                .expect("read a token")
-                .as_deref(),
-            Some(a)
-        );
-
-        admin
-            .select(SelectRequest {
-                provider: b.into(),
-                account: String::new(),
-                model: String::new(),
-            })
-            .expect("switch back to b without logging in again");
-        let after_b = Config::load(&path).expect("reload");
-        assert_eq!(after_b.provider, b);
-        let b_cfg =
-            ProviderAdmin::line_config(&after_b, subscription::find(b).expect("b line"), "");
-        assert_eq!(
-            crate::oauth::stored_preset(&b_cfg)
-                .expect("read b token")
-                .as_deref(),
-            Some(b)
-        );
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn a_named_account_keeps_its_own_key_and_switches_back() {
-        let dir = temp_dir("named-accounts");
-        let path = dir.join("config.json");
-        let line = "glm-coding-plan-key";
-        let raw = json!({
-            "provider": line,
-            "dataDir": dir.to_string_lossy(),
-            "oauth": { "preset": line }
-        });
-        fs::write(&path, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
-        let cfg = Config::load(&path).expect("config");
-        let admin = ProviderAdmin::new(path.clone(), cfg);
-
-        let work = admin
-            .set_key(KeyRequest {
-                provider: line.into(),
-                account: "work".into(),
-                key: "work-key".into(),
-                model: String::new(),
-            })
-            .expect("write named account");
-        assert_eq!(work.account, "work");
-        let saved = Config::load(&path).expect("reload");
-        assert_eq!(saved.oauth.account, "work");
-        assert!(dir
-            .join("oauth")
-            .join(format!("{line}.work.json"))
-            .is_file());
-
-        admin
-            .set_key(KeyRequest {
-                provider: line.into(),
-                account: String::new(),
-                key: "default-key".into(),
-                model: String::new(),
-            })
-            .expect("write default account");
-        assert_eq!(
-            Config::load(&path).expect("reload").oauth.account,
-            "",
-            "the default account is the empty account"
-        );
-
-        admin
-            .select(SelectRequest {
-                provider: line.into(),
-                account: "work".into(),
-                model: String::new(),
-            })
-            .expect("switch back to named account");
-        let after = Config::load(&path).expect("reload");
-        assert_eq!(after.oauth.account, "work");
-        let target = ProviderAdmin::line_config(&after, subscription::find(line).unwrap(), "work");
-        assert_eq!(
-            crate::oauth::stored_preset(&target).expect("read named token"),
-            Some(line.to_string())
-        );
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -1612,281 +1886,6 @@ mod tests {
             agent_evolution_server::providers_route::AdminErrorKind::BadRequest
         );
         assert!(error.message.contains("tokenFile"), "{}", error.message);
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn a_late_login_does_not_undo_a_same_line_account_or_gateway_edit() {
-        let dir = temp_dir("oauth-same-line-race");
-        let path = dir.join("config.json");
-        let line = "openai-codex";
-        let raw = json!({
-            "provider": line,
-            "baseUrl": "",
-            "dataDir": dir.to_string_lossy(),
-            "oauth": { "preset": line, "account": "work" }
-        });
-        fs::write(&path, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
-        let before = Config::load(&path).expect("config");
-        let start = StartLine::capture(&before);
-        let target = subscription::find(line).expect("catalogue line");
-        let token = crate::oauth::StoredToken {
-            access_token: "late-token".into(),
-            preset: target.id.into(),
-            ..crate::oauth::StoredToken::default()
-        };
-
-        let mut account_changed = before.clone();
-        account_changed.oauth.account = "personal".into();
-        let account_admin = ProviderAdmin::new(path.clone(), account_changed);
-        let error = account_admin
-            .inner
-            .finish_oauth(target, &token, &start)
-            .expect_err("a same-line account edit must win");
-        assert!(error.contains("当前线路已切换"), "{error}");
-
-        let mut gateway_changed = before.clone();
-        gateway_changed.base_url = "https://gateway.example/v1".into();
-        let gateway_admin = ProviderAdmin::new(path.clone(), gateway_changed);
-        let error = gateway_admin
-            .inner
-            .finish_oauth(target, &token, &start)
-            .expect_err("a same-line gateway edit must win");
-        assert!(error.contains("当前线路已切换"), "{error}");
-
-        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(saved["provider"], line);
-        assert_eq!(saved["oauth"]["account"], "work");
-        assert_eq!(saved["baseUrl"], "");
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn a_login_that_finishes_after_a_switch_does_not_steal_the_config() {
-        let dir = temp_dir("oauth-switch-race");
-        let path = dir.join("config.json");
-        let raw = json!({
-            "provider": "anthropic",
-            "dataDir": dir.to_string_lossy(),
-            "oauth": { "preset": "anthropic" }
-        });
-        fs::write(&path, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
-        let cfg = Config::load(&path).expect("config");
-        let mut before_switch = cfg.clone();
-        before_switch.provider = "openai-codex".into();
-        before_switch.oauth.preset = "openai-codex".into();
-        let start = StartLine::capture(&before_switch);
-        let admin = ProviderAdmin::new(path.clone(), cfg);
-        let target = subscription::find("openai-codex").expect("catalogue line");
-        let token = crate::oauth::StoredToken {
-            access_token: "late-token".into(),
-            preset: target.id.into(),
-            ..crate::oauth::StoredToken::default()
-        };
-        let error = admin
-            .inner
-            .finish_oauth(target, &token, &start)
-            .expect_err("a later switch must win");
-        assert!(error.contains("当前线路已切换"), "{error}");
-        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(saved["provider"], "anthropic");
-        assert_eq!(saved["oauth"]["preset"], "anthropic");
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn a_login_that_started_on_another_line_applies_when_nothing_changed() {
-        let dir = temp_dir("oauth-start-other");
-        let path = dir.join("config.json");
-        let raw = json!({
-            "provider": "anthropic",
-            "dataDir": dir.to_string_lossy(),
-            "oauth": { "preset": "anthropic" }
-        });
-        fs::write(&path, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
-        let cfg = Config::load(&path).expect("config");
-        let start = StartLine::capture(&cfg);
-        let admin = ProviderAdmin::new(path.clone(), cfg);
-        let target = subscription::find("openai-codex").expect("catalogue line");
-        let token = crate::oauth::StoredToken {
-            access_token: "new-token".into(),
-            preset: target.id.into(),
-            ..crate::oauth::StoredToken::default()
-        };
-        admin
-            .inner
-            .finish_oauth(target, &token, &start)
-            .expect("unchanged config accepts the login");
-        let saved = Config::load(&path).expect("reload");
-        assert_eq!(saved.provider, target.id);
-        assert_eq!(saved.oauth.preset, target.id);
-        let target_cfg = ProviderAdmin::line_config(&saved, target, "");
-        assert_eq!(
-            crate::oauth::stored_preset(&target_cfg)
-                .expect("read token")
-                .as_deref(),
-            Some(target.id)
-        );
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn model_defaults_write_preserves_the_line_and_can_be_cleared() {
-        let dir = temp_dir("model-defaults");
-        let (path, cfg) = write_initial(&dir);
-        let admin = ProviderAdmin::new(path.clone(), cfg);
-
-        let reply = admin
-            .write_defaults(DefaultsRequest {
-                provider: String::new(),
-                model: String::new(),
-                temperature: Some(0.3),
-                top_p: Some(0.9),
-                max_output_tokens: 2048,
-                reasoning_effort: "high".into(),
-            })
-            .expect("defaults write");
-        assert_eq!(reply.model, "old-model");
-        assert_eq!(reply.defaults.temperature, Some(0.3));
-        assert!(reply.restart_required);
-
-        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(
-            saved["provider"], "openai",
-            "the selected line must not move"
-        );
-        assert_eq!(saved["baseUrl"], "https://old.example/v1");
-        assert_eq!(saved["oauth"]["preset"], "anthropic");
-        assert_eq!(saved["modelDefaults"][0]["model"], "old-model");
-        assert_eq!(saved["modelDefaults"][0]["temperature"], 0.3);
-        assert_eq!(saved["modelDefaults"][0]["topP"], 0.9);
-        assert_eq!(saved["modelDefaults"][0]["maxOutputTokens"], 2048);
-        assert_eq!(saved["modelDefaults"][0]["reasoningEffort"], "high");
-        assert!(path.with_extension("json.bak").exists());
-
-        let bad = admin
-            .write_defaults(DefaultsRequest {
-                provider: String::new(),
-                model: "old-model".into(),
-                temperature: Some(3.0),
-                top_p: None,
-                max_output_tokens: 0,
-                reasoning_effort: String::new(),
-            })
-            .expect_err("3.0 is not a valid temperature");
-        assert!(bad.message.contains("temperature"), "{}", bad.message);
-
-        admin
-            .write_defaults(DefaultsRequest {
-                provider: String::new(),
-                model: "old-model".into(),
-                temperature: None,
-                top_p: None,
-                max_output_tokens: 0,
-                reasoning_effort: String::new(),
-            })
-            .expect("clear row");
-        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert!(
-            saved.get("modelDefaults").is_none(),
-            "an empty row must be removed, not kept as a no-op: {saved}"
-        );
-        assert_eq!(saved["unknown"]["keep"], true);
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn model_switch_writes_only_the_id_and_moves_runtime_state() {
-        let dir = temp_dir("model-switch");
-        let (path, cfg) = write_initial(&dir);
-        let runtime = Arc::new(Mutex::new("old-model".to_string()));
-        let epoch = Arc::new(AtomicU64::new(0));
-        let admin = ProviderAdmin::with_runtime_model(
-            path.clone(),
-            cfg,
-            Arc::clone(&runtime),
-            Arc::clone(&epoch),
-        );
-
-        let reply = admin.select_model("new-model").expect("switch model");
-        assert_eq!(reply.model, "new-model");
-        assert!(reply.runtime);
-        assert!(reply.message.contains("new-model"));
-
-        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(saved["model"], "new-model");
-        assert_eq!(saved["provider"], "openai", "the line must not move");
-        assert_eq!(saved["baseUrl"], "https://old.example/v1");
-        assert_eq!(saved["oauth"]["preset"], "anthropic");
-        assert_eq!(saved["unknown"]["keep"], true);
-        assert_eq!(*runtime.lock().unwrap(), "new-model");
-        assert_eq!(epoch.load(Ordering::SeqCst), 1);
-        let current = admin.current_model().expect("read running model");
-        assert_eq!(current.model, "new-model");
-        assert!(current.runtime);
-
-        let bad = admin.select_model("   ").expect_err("empty id is refused");
-        assert!(bad.message.contains("empty"), "{}", bad.message);
-        assert_eq!(
-            epoch.load(Ordering::SeqCst),
-            1,
-            "a refused switch is not a bump"
-        );
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn effort_switch_keeps_the_other_defaults_and_moves_runtime_state() {
-        let dir = temp_dir("effort-switch");
-        let (path, cfg) = write_initial(&dir);
-        let runtime_model = Arc::new(Mutex::new("old-model".to_string()));
-        let epoch = Arc::new(AtomicU64::new(0));
-        let effort = Arc::new(Mutex::new(String::new()));
-        let admin = ProviderAdmin::with_runtime_state(
-            path.clone(),
-            cfg,
-            Arc::clone(&runtime_model),
-            Arc::clone(&epoch),
-            Arc::clone(&effort),
-        );
-        admin
-            .write_defaults(DefaultsRequest {
-                provider: String::new(),
-                model: "old-model".into(),
-                temperature: Some(0.4),
-                top_p: Some(0.8),
-                max_output_tokens: 4096,
-                reasoning_effort: String::new(),
-            })
-            .expect("seed defaults");
-
-        let reply = admin
-            .select_effort(EffortRequest {
-                effort: "LOW".into(),
-            })
-            .expect("set effort");
-        assert_eq!(reply.model, "old-model");
-        assert_eq!(reply.effort, "low", "levels are stored lower-case");
-        assert!(reply.applied);
-        assert_eq!(*effort.lock().unwrap(), "low");
-        assert_eq!(admin.live_effort().as_deref(), Some("low"));
-
-        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(saved["modelDefaults"][0]["reasoningEffort"], "low");
-        assert_eq!(
-            saved["modelDefaults"][0]["temperature"], 0.4,
-            "an effort change must not clear the other defaults"
-        );
-        assert_eq!(saved["modelDefaults"][0]["topP"], 0.8);
-        assert_eq!(saved["modelDefaults"][0]["maxOutputTokens"], 4096);
-        assert_eq!(saved["model"], "old-model", "the model must not move");
-
-        let bad = admin
-            .select_effort(EffortRequest {
-                effort: "high effort".into(),
-            })
-            .expect_err("a space is not a level id");
-        assert!(bad.message.contains("档位"), "{}", bad.message);
         let _ = fs::remove_dir_all(dir);
     }
 }

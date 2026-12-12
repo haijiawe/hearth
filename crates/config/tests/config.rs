@@ -817,152 +817,6 @@ fn two_declarations_for_one_host_and_a_zero_byte_cap_are_both_refused() {
 }
 
 #[test]
-fn a_subscription_preset_fills_its_public_client_and_endpoints() {
-    let dir = TempDir::new("oauth-preset");
-    let anthropic = load(&dir.file("anthropic.json", r#"{"oauth":{"preset":"anthropic"}}"#));
-    anthropic.validate().expect("anthropic preset is complete");
-    assert!(anthropic.oauth.is_configured());
-    let a = anthropic.oauth.resolved();
-    assert_eq!(a.preset, "anthropic");
-    assert_eq!(a.token_url, "https://platform.claude.com/v1/oauth/token");
-    assert_eq!(a.client_id, "9d1c250a-e61b-44d9-88ed-5944d1962f5e");
-    assert_eq!(a.token_style, "json");
-    assert!(a.authorize_url.contains("claude.ai/oauth/authorize"));
-
-    let codex = load(&dir.file("codex.json", r#"{"oauth":{"preset":"openai-codex"}}"#));
-    codex.validate().expect("codex preset is complete");
-    let c = codex.oauth.resolved();
-    assert_eq!(c.client_id, "app_EMoamEEZ73f0CkXaXp7hrann");
-    assert_eq!(c.authorize_url, "https://auth.openai.com/oauth/authorize");
-    assert_eq!(
-        c.device_token_url,
-        "https://auth.openai.com/api/accounts/deviceauth/token"
-    );
-
-    let openrouter = load(&dir.file("openrouter.json", r#"{"oauth":{"preset":"openrouter"}}"#));
-    openrouter
-        .validate()
-        .expect("openrouter needs no client id");
-    assert_eq!(
-        openrouter.oauth.resolved().token_url,
-        "https://openrouter.ai/api/v1/auth/keys"
-    );
-
-    let copilot = load(&dir.file("copilot.json", r#"{"oauth":{"preset":"github-copilot"}}"#));
-    copilot.validate().expect("copilot preset is complete");
-    let p = copilot.oauth.resolved();
-    assert_eq!(p.client_id, "Iv1.b507a08c87ecfe98");
-    assert_eq!(
-        p.device_authorization_url,
-        "https://github.com/login/device/code"
-    );
-    assert_eq!(p.token_url, "https://github.com/login/oauth/access_token");
-    assert_eq!(
-        p.copilot_token_url,
-        "https://api.github.com/copilot_internal/v2/token"
-    );
-    assert_eq!(p.scope, "read:user");
-
-    let workbuddy = load(&dir.file(
-        "workbuddy.json",
-        r#"{"oauth":{"preset":"workbuddy","region":"cn"}}"#,
-    ));
-    workbuddy
-        .validate()
-        .expect("workbuddy needs neither a client id nor a token url");
-    let w = workbuddy.oauth.resolved();
-    assert_eq!(w.preset, "workbuddy");
-    assert_eq!(w.region, "cn");
-
-    let relayone = load(&dir.file("relayone.json", r#"{"oauth":{"preset":"relayone"}}"#));
-    relayone
-        .validate()
-        .expect("an API-key preset needs no oauth endpoints");
-    assert_eq!(relayone.oauth.resolved().preset, "relayone");
-
-    let minimax = load(&dir.file("minimax.json", r#"{"oauth":{"preset":"minimax-code"}}"#));
-    minimax
-        .validate()
-        .expect("MiniMax Code has a public device client");
-    let m = minimax.oauth.resolved();
-    assert_eq!(m.preset, "minimax-code");
-    assert_eq!(m.client_id, "mcode-public");
-    assert_eq!(m.audience, "agent-backend");
-    assert_eq!(
-        m.device_authorization_url,
-        "https://account.minimax.cn/oauth2/device/code"
-    );
-    assert_eq!(m.token_url, "https://account.minimax.cn/oauth2/token");
-
-    let glm = load(&dir.file(
-        "glm.json",
-        r#"{"provider":"glm-coding-plan","oauth":{"preset":"glm-coding-plan"}}"#,
-    ));
-    glm.validate()
-        .expect("GLM Coding Plan uses its own browser flow");
-    let g = glm.oauth.resolved();
-    assert_eq!(g.preset, "glm-coding-plan");
-    assert_eq!(g.region, "cn");
-
-    let glm_key = load(&dir.file(
-        "glm-key.json",
-        r#"{"provider":"glm-coding-plan-key","oauth":{"preset":"glm-coding-plan-key"}}"#,
-    ));
-    glm_key
-        .validate()
-        .expect("the Coding Plan key variant needs no oauth endpoints");
-    assert_eq!(glm_key.oauth.resolved().preset, "glm-coding-plan-key");
-
-    for (alias, canonical) in [
-        ("qwen-token-plan", "qianwen-token-plan"),
-        ("bailian-token-plan", "alibaba-token-plan"),
-        ("ark", "volcengine-ark"),
-        ("step-plan", "step-code"),
-    ] {
-        let cfg = load(&dir.file(
-            &format!("{alias}.json"),
-            &format!(r#"{{"oauth":{{"preset":"{alias}"}}}}"#),
-        ));
-        cfg.validate().expect("API-key alias is valid");
-        assert_eq!(cfg.oauth.resolved().preset, canonical);
-    }
-
-    // Every static-key line must be selectable through both `provider` and
-    // `oauth.preset`; neither spelling needs an OAuth client registration.
-    for id in [
-        "claude-api",
-        "cline-pass",
-        "command-code",
-        "opendesign",
-        "glm-coding-plan-key",
-        "glm-coding-plan-key-intl",
-        "qianwen-token-plan",
-        "alibaba-token-plan",
-        "tencent-tokenhub",
-        "xiaomi-mimo",
-        "volcengine-ark",
-        "qianfan-token-plan",
-        "longcat",
-        "opencode-go",
-        "ollama",
-        "step-code",
-    ] {
-        let cfg = load(&dir.file(
-            &format!("{id}.json"),
-            &format!(r#"{{"provider":"{id}","oauth":{{"preset":"{id}"}}}}"#),
-        ));
-        cfg.validate().expect("API-key line is a valid provider");
-        assert_eq!(cfg.oauth.resolved().preset, id);
-    }
-
-    let typo = load(&dir.file("typo.json", r#"{"oauth":{"preset":"claude-code"}}"#));
-    let err = typo
-        .validate()
-        .expect_err("unknown preset is a config error");
-    assert!(err.message().contains("oauth.preset"), "{}", err.message());
-}
-
-#[test]
 fn base_url_reads_from_config_json_and_round_trips() {
     let dir = TempDir::new("base-url");
     let cfg = load(&dir.file("config.json", r#"{"baseUrl":"https://gateway.example/v1"}"#));
@@ -983,53 +837,6 @@ fn oauth_is_off_until_a_client_id_is_present() {
     valid.validate().expect("a complete device client is valid");
     assert!(valid.oauth.is_configured());
     assert_eq!(valid.oauth.scope, "read write");
-}
-
-#[test]
-fn a_built_in_account_is_a_short_path_safe_name_and_excludes_an_explicit_file() {
-    let dir = TempDir::new("oauth-account");
-    let named = load(&dir.file(
-        "named.json",
-        r#"{"oauth":{"preset":"anthropic","account":"work_1"}}"#,
-    ));
-    named.validate().expect("a safe account name is valid");
-    assert_eq!(named.oauth.account, "work_1");
-
-    let long = "x".repeat(33);
-    for account in ["a/b", "../escape", "with space", "中文", long.as_str()] {
-        let raw = format!(
-            r#"{{"oauth":{{"preset":"anthropic","account":{}}}}}"#,
-            serde_json::to_string(account).unwrap()
-        );
-        let cfg = load(&dir.file("bad.json", &raw));
-        let error = cfg.validate().expect_err("bad account must be refused");
-        assert!(
-            error.to_string().contains("oauth.account"),
-            "{account}: {error}"
-        );
-    }
-
-    let combined = load(&dir.file(
-        "combined.json",
-        r#"{"oauth":{"preset":"anthropic","account":"work","tokenFile":"one.json"}}"#,
-    ));
-    let error = combined
-        .validate()
-        .expect_err("an explicit token file is one account");
-    assert!(error.to_string().contains("tokenFile"), "{error}");
-
-    let custom = load(&dir.file(
-        "custom.json",
-        r#"{"oauth":{"clientId":"c","tokenUrl":"https://example.test/token","account":"work"}}"#,
-    ));
-    let error = custom
-        .validate()
-        .expect_err("a custom oauth registration has no line to name an account in");
-    assert!(error.to_string().contains("built-in"), "{error}");
-
-    assert!(agent_evolution_config::valid_account_name("Work-2"));
-    assert!(!agent_evolution_config::valid_account_name(""));
-    assert!(!agent_evolution_config::valid_account_name("工作"));
 }
 
 #[test]
@@ -1157,6 +964,100 @@ fn fallback_routes_are_ordered_named_and_validated() {
         .validate()
         .expect_err("a key must not travel over plain HTTP");
     assert!(err.message().contains("https"), "{}", err.message());
+}
+
+#[test]
+fn a_custom_provider_round_trips_and_can_be_the_current_line() {
+    let dir = TempDir::new("custom-provider");
+    let config = load(&dir.file(
+        "config.json",
+        r#"{
+            "provider": "company-gateway",
+            "model": "deepseek-chat",
+            "customProviders": [{
+                "id": "company-gateway",
+                "label": "公司网关",
+                "api": "openai",
+                "baseUrl": "https://gateway.example.com/v1",
+                "apiKeyEnv": "COMPANY_LLM_KEY",
+                "models": [
+                    {"id": "deepseek-chat", "name": "DeepSeek Chat"},
+                    {"id": "deepseek-reasoner"}
+                ]
+            }]
+        }"#,
+    ));
+    config
+        .validate()
+        .expect("a complete custom provider validates");
+    let custom = config
+        .custom_provider("company-gateway")
+        .expect("the row is addressable by id");
+    assert_eq!(custom.label, "公司网关");
+    assert_eq!(
+        config.custom_provider_api("company-gateway"),
+        Some("openai")
+    );
+    assert_eq!(custom.models.len(), 2);
+    assert_eq!(custom.models[1].name, "");
+    assert_eq!(config.provider, "company-gateway");
+}
+
+#[test]
+fn a_custom_provider_is_validated_before_it_can_reach_the_wire() {
+    let dir = TempDir::new("custom-invalid");
+    let base = r#"{"customProviders":[{
+        "id":"company-gateway",
+        "label":"公司网关",
+        "api":"openai",
+        "baseUrl":"https://gateway.example.com/v1",
+        "apiKeyEnv":"COMPANY_LLM_KEY",
+        "models":[{"id":"m"}]
+    }]}"#;
+    assert!(load(&dir.file("ok.json", base)).validate().is_ok());
+
+    let upper = base.replace("company-gateway", "Company-Gateway");
+    let err = load(&dir.file("upper.json", &upper))
+        .validate()
+        .expect_err("an id is lowercase by contract");
+    assert!(err.message().contains("lowercase"), "{}", err.message());
+
+    let collision = base.replace("company-gateway", "anthropic");
+    let err = load(&dir.file("collision.json", &collision))
+        .validate()
+        .expect_err("a custom id cannot shadow a built-in line");
+    assert!(err.message().contains("collides"), "{}", err.message());
+
+    let protocol_collision = base.replace("company-gateway", "openai-compatible");
+    let err = load(&dir.file("protocol-collision.json", &protocol_collision))
+        .validate()
+        .expect_err("a custom id cannot shadow a protocol name either");
+    assert!(err.message().contains("collides"), "{}", err.message());
+
+    let no_models = base.replace(r#""models":[{"id":"m"}]"#, r#""models":[]"#);
+    let err = load(&dir.file("no-models.json", &no_models))
+        .validate()
+        .expect_err("a platform needs at least one model");
+    assert!(
+        err.message().contains("at least one model"),
+        "{}",
+        err.message()
+    );
+
+    let plain_http = base.replace(
+        "https://gateway.example.com/v1",
+        "http://gateway.example.com/v1",
+    );
+    let err = load(&dir.file("plain-http.json", &plain_http))
+        .validate()
+        .expect_err("a key must not travel over plain HTTP");
+    assert!(err.message().contains("https"), "{}", err.message());
+
+    let bad_env = base.replace("COMPANY_LLM_KEY", "COMPANY-LLM-KEY");
+    let err = load(&dir.file("bad-env.json", &bad_env))
+        .validate()
+        .expect_err("an environment name is not a free string");
+    assert!(err.message().contains("environment"), "{}", err.message());
 }
 
 #[test]

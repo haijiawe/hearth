@@ -44,6 +44,10 @@ pub(super) struct WebRunner {
     /// in tests: a runner without an enforcer would start commands unrestricted
     /// while `--sandbox` claimed otherwise.
     pub(super) exec_sandbox: Option<Arc<dyn agent_evolution_exec::Sandbox>>,
+    /// One enforcer per sandbox mode this process can build, so a session that
+    /// switched presets runs under the mode its log names rather than the one
+    /// the process started with. Empty in tests, where no child starts.
+    pub(super) exec_sandboxes: HashMap<SandboxMode, Arc<dyn agent_evolution_exec::Sandbox>>,
     /// When set, `shell` commands go to this SSH host. File tools remain local
     /// unless `remote_fs` is also set.
     pub(super) remote: Option<agent_evolution_tool::RemoteShell>,
@@ -99,6 +103,7 @@ impl WebRunner {
             workspace,
             sandbox,
             exec_sandbox: None,
+            exec_sandboxes: HashMap::new(),
             remote: None,
             remote_sandbox: None,
             remote_fs: None,
@@ -144,6 +149,17 @@ impl WebRunner {
         sandbox: Option<Arc<dyn agent_evolution_exec::Sandbox>>,
     ) -> Self {
         self.exec_sandbox = sandbox;
+        self
+    }
+
+    /// Hand the per-mode enforcers to every host this runner builds. The
+    /// session's folded sandbox picks one; a mode missing here is a refusal,
+    /// never an unrestricted fallback.
+    pub(super) fn with_exec_sandboxes(
+        mut self,
+        sandboxes: HashMap<SandboxMode, Arc<dyn agent_evolution_exec::Sandbox>>,
+    ) -> Self {
+        self.exec_sandboxes = sandboxes;
         self
     }
 
@@ -391,6 +407,10 @@ pub(super) struct ResidentHost {
     /// narrower than the process cap; the host must match that decision rather
     /// than the cap it was launched with.
     pub(super) approve: WebApproveMode,
+    /// The sandbox mode this host was built under, folded from the same log as
+    /// `approve`. The tool set, the prompt and the executor sandbox are all
+    /// fixed at build time, so a preset switch that changes this must rebuild.
+    pub(super) sandbox: SandboxMode,
     /// The model id this host was built for, plus the epoch that changed with
     /// it. Both are compared on every turn: a live switch must not keep sending
     /// a host built against the old id merely because its workbench is unchanged.
@@ -541,6 +561,25 @@ impl WebRunner {
         Ok(mode)
     }
 
+    /// The sandbox mode recorded for this session.
+    ///
+    /// An empty record is an old log: the process default applies. A mode this
+    /// build does not know is a refusal, not a clamp: the log is the decision,
+    /// and the permission route already gated widening with a confirmation.
+    pub(super) fn sandbox_for(
+        &self,
+        log: &std::path::Path,
+        session_id: &str,
+    ) -> Result<SandboxMode> {
+        let recorded = crate::workbenches::sandbox_in_force(log, self.sandbox.as_str())?;
+        mode_from_str(&recorded).ok_or_else(|| {
+            agent_evolution_core::Error::new(
+                agent_evolution_core::ErrorKind::Invalid,
+                format!("web: session {session_id} records unknown sandbox mode {recorded:?}"),
+            )
+        })
+    }
+
     /// The resident agent for `session_id`, built on first use.
     ///
     /// Everything in the construction is a property of the session — the log, the
@@ -554,6 +593,21 @@ impl WebRunner {
         // lock, because this opens the log and the lock is held across a build.
         let slug = crate::workbenches::slug_in_force(&log_path, &self.env.selected)?;
         let approve = self.approve_for(&log_path, session_id)?;
+        let sandbox = self.sandbox_for(&log_path, session_id)?;
+        let exec_sandbox = if self.exec_sandboxes.is_empty() {
+            // Tests build runners that never start a child.
+            None
+        } else {
+            Some(self.exec_sandboxes.get(&sandbox).cloned().ok_or_else(|| {
+                agent_evolution_core::Error::new(
+                    agent_evolution_core::ErrorKind::Invalid,
+                    format!(
+                        "web: session {session_id} runs sandbox {}, which this host cannot enforce",
+                        sandbox.as_str()
+                    ),
+                )
+            })?)
+        };
         let model = self.current_model();
         let model_epoch = self.model_epoch.load(Ordering::SeqCst);
         let pack = self.env.workbenches.get(&slug).ok_or_else(|| {
@@ -585,6 +639,7 @@ impl WebRunner {
         if let Some(host) = hosts.get(session_id, now) {
             if host.workbench == slug
                 && host.approve == approve
+                && host.sandbox == sandbox
                 && host.model == model
                 && host.model_epoch == model_epoch
             {
@@ -687,11 +742,11 @@ impl WebRunner {
             model: model.clone(),
             data_dir: self.env.data_dir.clone(),
             workspace: self.workspace.clone(),
-            sandbox: self.sandbox.as_str().to_string(),
+            sandbox: sandbox.as_str().to_string(),
             remote: self.remote.clone(),
             remote_sandbox: self.remote_sandbox.clone(),
             remote_fs: self.remote_fs.clone(),
-            exec_sandbox: self.exec_sandbox.clone(),
+            exec_sandbox,
             approver,
             child_approver,
             mcp_auth: Some(Arc::new(crate::runtime_host::HostMcpAuth)),
@@ -840,6 +895,7 @@ impl WebRunner {
             lock: Mutex::new(()),
             workbench: slug,
             approve,
+            sandbox,
             model: model.clone(),
             model_epoch,
             memory_extract: crate::memory_extract::MemoryExtractor::from_config(
@@ -910,6 +966,14 @@ impl TurnRunner for WebRunner {
             guard.cancel_with(agent_evolution_agent::Cause::User);
         }
         Ok(())
+    }
+
+    fn compact(&self, session_id: &str) -> Result<bool> {
+        // Compaction appends a summary, so it is a write: a process that does
+        // not own this session must not get that far.
+        let host = self.host_for(session_id)?;
+        host.lease.ensure_current()?;
+        WebRunner::compact(self, session_id)
     }
 }
 

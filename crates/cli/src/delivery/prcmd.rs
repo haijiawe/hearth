@@ -923,7 +923,7 @@ fn prepare_context(options: &Options, git: &GitInfo) -> Result<PublishContext, S
         None => repo_from_remote(remote_url.trim()).ok_or_else(|| {
             format!(
                 "cannot derive owner/name from remote {:?}; pass --repo <owner/name>",
-                one_line(remote_url.trim())
+                one_line(&redact_remote_url(remote_url.trim()))
             )
         })?,
     };
@@ -1252,6 +1252,21 @@ fn github_token(from_stdin: bool) -> Result<String, String> {
         }
     }
     stored_github_token().map_err(|error| format!("no GitHub token in {}; {error}", path.display()))
+}
+
+/// Drop `user:password@` from a URL before putting it in an error message.
+/// A remote can legitimately carry a token in its userinfo; the operator needs
+/// the host and path to fix `--repo`, not the credential that was rejected.
+fn redact_remote_url(remote: &str) -> String {
+    let remote = remote.trim();
+    let Some((scheme, after_scheme)) = remote.split_once("://") else {
+        return remote.to_string();
+    };
+    let authority_end = after_scheme.find('/').unwrap_or(after_scheme.len());
+    let Some(at) = after_scheme[..authority_end].rfind('@') else {
+        return remote.to_string();
+    };
+    format!("{scheme}://{}", &after_scheme[at + 1..])
 }
 
 fn repo_from_remote(remote: &str) -> Option<String> {
@@ -2067,5 +2082,21 @@ mod tests {
         );
         assert_eq!(http_auth_key("git@github.com:owner/repo.git"), None);
         assert_eq!(http_auth_key("file:///tmp/repo.git"), None);
+    }
+
+    #[test]
+    fn a_remote_error_never_prints_the_credential() {
+        assert_eq!(
+            redact_remote_url("https://x-access-token:ghp_secret@github.com/owner/repo.git"),
+            "https://github.com/owner/repo.git"
+        );
+        assert_eq!(
+            redact_remote_url("https://user@example.com/owner/repo"),
+            "https://example.com/owner/repo"
+        );
+        assert_eq!(
+            redact_remote_url("git@github.com:owner/repo.git"),
+            "git@github.com:owner/repo.git"
+        );
     }
 }

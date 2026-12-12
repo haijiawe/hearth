@@ -12,7 +12,7 @@ web:
 	cd web; npm ci; npm run build
 
 web-check:
-	cd web; npm run typecheck; npm test; npm run build; npm run budget
+	cd web; npm run audit:i18n; npm run audit:light; npm run typecheck; npm test; npm run build; npm run budget
 
 build:
 	cargo build --release --offline

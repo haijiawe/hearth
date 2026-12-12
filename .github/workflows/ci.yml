@@ -338,6 +338,10 @@ jobs:
         working-directory: web
         run: npm ci
 
+      - name: string and theme audits
+        working-directory: web
+        run: npm run audit:i18n && npm run audit:light
+
       - name: typecheck
         working-directory: web
         run: npx tsc --noEmit

@@ -68,6 +68,7 @@ impl SessionState {
             pending_approval: pending,
             workbench: self.workbench.clone(),
             approve: self.approve.clone(),
+            sandbox: self.sandbox.clone(),
         }
     }
 
@@ -103,6 +104,10 @@ impl SessionState {
                 if !approve.is_empty() {
                     self.approve = approve;
                 }
+                let sandbox = payload_str(payload, &["sandbox"]);
+                if !sandbox.is_empty() {
+                    self.sandbox = sandbox;
+                }
             }
             "workbench/switch" => {
                 // The last row wins, and an empty slug is ignored rather than
@@ -114,6 +119,32 @@ impl SessionState {
                 }
                 // Recorded like a message's key, so a replayed switch answers
                 // from the row it already wrote instead of appending a second.
+                let key = payload_str(payload, &["idempotencyKey"]);
+                if !key.is_empty() {
+                    self.idem.entry(key).or_insert(event.seq);
+                }
+            }
+            "session/approve" => {
+                // The last row wins, and an empty value is ignored rather than
+                // erasing the mode in force: a row that names nothing cannot
+                // say how the next turn should be approved (events-v1 §4.0.22).
+                let approve = payload_str(payload, &["approve"]);
+                if !approve.is_empty() {
+                    self.approve = approve;
+                }
+                let key = payload_str(payload, &["idempotencyKey"]);
+                if !key.is_empty() {
+                    self.idem.entry(key).or_insert(event.seq);
+                }
+            }
+            "sandbox/mode" => {
+                // Same rule as the approval row: the last row wins, and a row
+                // naming nothing cannot change which containment is in force
+                // (events-v1 §4.0.23).
+                let sandbox = payload_str(payload, &["sandbox"]);
+                if !sandbox.is_empty() {
+                    self.sandbox = sandbox;
+                }
                 let key = payload_str(payload, &["idempotencyKey"]);
                 if !key.is_empty() {
                     self.idem.entry(key).or_insert(event.seq);
@@ -148,6 +179,14 @@ impl SessionState {
                 // A surface command is idempotent like a message or a switch:
                 // a replayed key answers from the row it already wrote instead
                 // of recording the same command twice.
+                let key = payload_str(payload, &["idempotencyKey"]);
+                if !key.is_empty() {
+                    self.idem.entry(key).or_insert(event.seq);
+                }
+            }
+            "feedback/record" => {
+                // A verdict is idempotent too: the same key answers from the
+                // row it already wrote, and never appends a second verdict.
                 let key = payload_str(payload, &["idempotencyKey"]);
                 if !key.is_empty() {
                     self.idem.entry(key).or_insert(event.seq);

@@ -149,7 +149,7 @@ Go 的消息是信息性的，不是规范性的：实现 MUST 把这个条件�
 
 ## 4. 事件类型
 
-v1 的类型目录是**开放的**。今天 `agent-evolution` 里这四十种类型各有生产者：
+v1 的类型目录是**开放的**。今天 `agent-evolution` 里这四十三种类型各有生产者：
 
 | `type` | 发出时机 | 当前生产者里的载荷成员 |
 |     |     |     |
@@ -191,7 +191,10 @@ v1 的类型目录是**开放的**。今天 `agent-evolution` 里这四十种类
 | `terminal/run` | 一个人在 IDE 终端里跑了一条 shell 命令（§4.0.12） | `command`、`cwd`（工作区相对路径） |
 | `terminal/end` | `terminal/run` 的那条命令结束、被取消，或者根本没拿到退出码（§4.0.12） | `command`、`cwd`、`exitCode`、`durationMs`、`cancelled`、`stdoutTail`、`stderrTail`、可选 `message` |
 | `workbench/switch` | 会话换了它正在跑的能力包（§4.0.14） | `workbench`（现在生效的 slug）、可选 `from`（它之前的那个 slug） |
+| `session/approve` | 会话的审批模式变了（§4.0.22） | `approve`（现在生效的模式）、可选 `from`（它之前的那个模式） |
+| `sandbox/mode` | 会话的沙箱模式变了（§4.0.23） | `sandbox`（现在生效的模式）、可选 `from`（它之前的那个模式）、可选 `preset`、可选 `confirm` |
 | `command/run` | 界面接受并记录了一条斜杠命令（§4.0.16） | `command`（规范文本）、`name`（不带斜杠的命令名）、`outcome`（`handled`） |
+| `feedback/record` | 操作者给一条 assistant 消息点了赞或踩（§4.0.24） | `targetSeq`（assistant 行的 seq）、`rating`（`like`/`dislike`）、可选 `note`、`idempotencyKey` |
 | `progress/update` | 模型报告了一件长任务干到哪了（§4.0.19） | `text`（一行，至多 512 字节）、可选 `percent`（0–100） |
 
 本构建写入的 `error` 带 `category` 与 `nextAction`；读旧日志的读者从 `code` 与
@@ -925,13 +928,89 @@ MUST 让 TTFT 与解码速度留空；拿整段 `durationMs` 代替，会把排�
 `approve` 是可选文本，记录会话开始时使用的审批模式。本树写入的值是 `never`、`web`
 和 `always`；不认识的读者 MUST 留空，而不是猜一个更宽的值。
 
-它记录的是一次决定，不是一次实时切换：只从 `session/start` 折叠一次，没有
-`approve/switch` 行，之后进程参数变化也不会改写历史。**缺席表示日志没有记录**，
-由启动下一轮的进程决定。读者 MUST NOT 把缺席读成 `always` 或 `never`：两者都在
-声称一个没人写下的决定。
+它记录的是一次决定，不是一次实时切换：从 `session/start` 折叠一次；之后的变化是
+自己的 `session/approve` 行（§4.0.22），按顺序接在它后面折叠，之后进程参数变化
+也不会改写历史。**缺席表示日志没有记录**，由启动下一轮的进程决定。读者 MUST NOT
+把缺席读成 `always` 或 `never`：两者都在声称一个没人写下的决定。
 
-HTTP 服务端只接受进程启动时开放的模式，所以创建会话只能收窄 `--approve`，不能放宽。
-如果进程用更严的参数启动，而旧日志记录得更宽，这个会话按更严的上限运行。
+HTTP 服务端只接受进程启动时开放的模式，所以创建会话只能收窄 `--approve`，不能放宽
+——同一条启动时开放的清单也约束单独写下的每一条 `session/approve`。权限预设
+（§4.0.23）把审批旋钮与沙箱旋钮打包在一起；放宽沙箱时必须经过显式确认，那份确认
+才是放宽值的授权。如果进程用更严的参数启动，而旧日志记录得更宽，这个会话先按更严
+的上限运行，直到写下新的权限决定。
+
+### 4.0.22 `session/approve`
+
+`session/start.approve` 说的是会话如何开始；`session/approve` 说的是它变了。这一行
+存在，是为了让重启不能把旧模式复活：runner 在每一轮之前折叠最新值，发现不同就重建
+它的常驻宿主，和 `workbench/switch` 完全同一条路。
+
+| 成员 | 类型 | 何时出现 |
+|     |     |     |
+| `approve` | string | 现在生效的模式；非空，取值来自进程启动时开放的清单（这里是 `never`、`web`、`always`） |
+| `from` | string | 可选；这一行之前生效的模式，日志没有记录时缺席 |
+| `idempotencyKey` | string | 可选；让这次追加可重放的键 |
+
+三条规则：
+
+1. **最后一行获胜。** 折叠先读 `session/start.approve`，再按 `seq` 顺序读每一条
+   `session/approve`。空值不是模式，被忽略而不是擦掉已经生效的决定；读者不认识的
+   值显示为“未记录”，绝不猜成更宽的模式。
+2. **这一行记录真正做过的决定。** 写者只能写进程启动时开放的模式——与
+   `POST /create` 接受的同一份清单——除非它写的是权限预设的审批半边（§4.0.23），
+   而那个更宽的值已经通过了显式确认闸门。在这份清单之内方向自由：进程仍然允许时，
+   会话可以收紧到 `never`，之后又回到 `web`。
+3. **它只存在于日志，并从下一轮生效。** 像 `file/write` 一样，这一行永不进入模型
+   历史：模型不能把“审批模式变了”当成一条指令收到。正在进行的轮次保留它开始时
+   装配的审批器——中途换档会让一次工具调用被两套策略审判——下一轮才按新模式构建。
+
+### 4.0.23 `sandbox/mode`
+
+`session/start.sandbox` 说的是会话在哪种约束下开始；`sandbox/mode` 说的是它变了。
+这一行存在的理由与 `session/approve` 相同：runner 在每一轮之前折叠最新值，发现不同
+就重建常驻宿主，并在下一轮的工具集上装好那个模式的执行约束。重启不能把旧约束复活。
+
+| 成员 | 类型 | 何时出现 |
+|     |     |     |
+| `sandbox` | string | 现在生效的模式；非空（这里是 `read-only`、`workspace-write`、`full-access`） |
+| `from` | string | 可选；这一行之前生效的模式，日志没有记录时缺席 |
+| `preset` | string | 可选；产生这次变化的权限预设（`read-only`、`workspace-write`、`danger-full-access`……） |
+| `confirm` | bool | 可选；这次变化通过了放宽所需的确认闸门时为 true |
+| `idempotencyKey` | string | 可选；让这次追加可重放的键 |
+
+四条规则：
+
+1. **最后一行获胜。** 折叠先读 `session/start.sandbox`，再按 `seq` 顺序读每一条
+   `sandbox/mode`。空值不指名任何约束，被忽略而不是擦掉已经生效的模式；读者不认识
+   的值显示为“未记录”，绝不猜成最宽的模式。
+2. **完全权限必须显式确认。** 会进入无沙箱状态的预设——本树里是 `danger-full-access`——
+   只有在调用方用 `confirm: true` 回答风险确认之后才写入。缺少它时路由拒绝（`400`），
+   所以一条误发的请求不能悄悄拿到完全访问。`read-only` 与 `workspace-write` 之间移动
+   不需要确认，收紧也不需要。
+3. **预设按顺序写两个旋钮。** 切换先追加 `sandbox/mode`，再追加 `session/approve`，
+   而且只写真的变了的旋钮。两个都没变就不追加任何行，回答 `200`。两条行共用一个
+   `idempotencyKey`。
+4. **它只存在于日志，并从下一轮生效。** 像 `file/write` 一样，这一行永不进入模型
+   历史：模型不能把“沙箱变了”当成一条指令收到。正在进行的轮次保留它开始时装配的
+   约束；下一轮才按新模式构建。
+
+### 4.0.24 `feedback/record`
+
+操作者对一条 assistant 消息的赞或踩，由 HTTP feedback 路由写入（`api.md` §4.91）。
+它是操作者的一条批注，不是模型历史：不开启轮次，agent loop 也从不读它。
+
+| 成员 | 类型 | 何时出现 |
+|     |     |     |
+| `targetSeq` | number | 被评价的 `assistant/message` 行 seq；必须存在且确实是 assistant 行 |
+| `rating` | string | `like` 或 `dislike`；不写别的词 |
+| `note` | string | 可选自由文本，不超过命令上限 |
+| `idempotencyKey` | string | 可选；让这次追加可重放的键 |
+
+1. **目标是消息，不是轮次。** 赞指向确切的那条 assistant 行，后一条回答不会继承
+   前一条的评价。
+2. **这一行不是模型输入。** 它给操作者和后续分析读；重建下一次提示时不得把它装进去。
+3. **重放只追加一次。** 同一个 `idempotencyKey` 返回第一行的 seq 且不再写入；把该键
+   挪作他用会被拒绝。
 
 ## 5. 只追加，永不重写
 

@@ -799,20 +799,28 @@ fn start_web(home: &Path, workspace: &Path, provider: &FakeProvider) -> WebInfo 
             .recv_timeout(Duration::from_millis(500))
             .unwrap_or_default();
         if line.contains("agent-evolution web: open ") {
-            break line;
+            break line
+                .trim_start_matches("agent-evolution web: open ")
+                .to_string();
+        }
+        if let Some(path) = line
+            .trim_end()
+            .strip_prefix("agent-evolution web: open-url-file ")
+        {
+            let url = fs::read_to_string(path.trim()).expect("read open-URL file");
+            break url.trim().to_string();
         }
         assert!(
             Instant::now() < deadline,
             "web did not print its open URL; last stderr line: {line}"
         );
     };
-    let open = open_line.trim_start_matches("agent-evolution web: open ");
-    let (base, tail) = open
+    let (base, tail) = open_line
         .split_once("/?token=")
-        .unwrap_or_else(|| panic!("bad open URL: {open}"));
+        .unwrap_or_else(|| panic!("bad open URL: {open_line}"));
     let (token, session_id) = tail
         .split_once("#/s/")
-        .unwrap_or_else(|| panic!("bad open URL: {open}"));
+        .unwrap_or_else(|| panic!("bad open URL: {open_line}"));
     let port = base.rsplit(':').next().unwrap().parse().unwrap();
     WebInfo {
         _server: WebServer { child },

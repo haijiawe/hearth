@@ -68,6 +68,25 @@ pub(super) fn token_paths(cfg: &Config, oauth: &OAuthConfig) -> (PathBuf, Option
         };
         return (own, legacy);
     }
+    // A custom platform is operator data, not a compiled catalog entry, but its
+    // id is just as stable. It gets its own file for the same reason a built-in
+    // line does: two platforms must never overwrite each other's key.
+    let preset = oauth.preset_name();
+    if cfg.custom_provider(&preset).is_some() {
+        let account = oauth.account.trim();
+        let file = if account.is_empty() {
+            format!("{preset}.json")
+        } else {
+            format!("{preset}.{account}.json")
+        };
+        let own = data_dir.join("oauth").join(file);
+        let legacy = if account.is_empty() {
+            Some(data_dir.join("oauth.json"))
+        } else {
+            None
+        };
+        return (own, legacy);
+    }
     (data_dir.join("oauth.json"), None)
 }
 

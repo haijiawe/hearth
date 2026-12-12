@@ -39,7 +39,7 @@ fn aliases_for(name: &str) -> &'static [&'static str] {
         "computer" => &["桌面", "截图", "鼠标", "键盘"],
         "job" => &["后台任务", "作业"],
         "pty" => &["终端", "伪终端"],
-        "ask_user" => &["问用户", "确认", "澄清"],
+        "ask_user_question" => &["问用户", "确认", "澄清"],
         "final_answer" => &["最终回答", "提交答案"],
         "progress" => &["进度", "进展"],
         "verify" => &["验证", "测试", "门禁"],

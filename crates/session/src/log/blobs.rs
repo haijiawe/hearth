@@ -47,10 +47,16 @@ impl Blobs {
         // the only step that makes the name visible.
         let temporary = self.root.join(format!(".{name}.tmp"));
         {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temporary)?;
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                // Attachment bodies can be private screenshots or documents.
+                // The default umask may leave them group- or world-readable.
+                options.mode(0o600);
+            }
+            let mut file = options.open(&temporary)?;
             file.write_all(bytes)?;
             file.sync_all()?;
         }

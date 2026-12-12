@@ -357,7 +357,7 @@ mod tests {
     /// A question tool with nobody to answer it is a tool that can only lie, so
     /// it is absent from the set rather than present and failing.
     #[test]
-    fn ask_user_exists_only_where_a_person_can_answer() {
+    fn ask_user_question_exists_only_where_a_person_can_answer() {
         struct Fixed(&'static str);
         impl crate::Asker for Fixed {
             fn ask(&self, request: crate::AskRequest) -> std::result::Result<String, String> {
@@ -366,21 +366,21 @@ mod tests {
         }
 
         let options = Options::new(DefaultLimits);
-        assert!(!names(&options).contains(&"ask_user".to_string()));
+        assert!(!names(&options).contains(&"ask_user_question".to_string()));
         assert!(!Registry::new(all(&options))
             .names()
-            .contains(&"ask_user".to_string()));
+            .contains(&"ask_user_question".to_string()));
 
         let mut options = Options::new(DefaultLimits);
         options.asker = Some(Arc::new(Fixed("db:")));
         let registry = Registry::new(all(&options));
-        assert!(registry.names().contains(&"ask_user".to_string()));
+        assert!(registry.names().contains(&"ask_user_question".to_string()));
 
         let executor = Executor::from_registry(registry, ExecutorOptions::default());
         let runner: &dyn ToolRunner = &executor;
         let result = runner.run(Call::new(
             "c9",
-            "ask_user",
+            "ask_user_question",
             json!({"question": "which db?"}),
             ".",
         ));

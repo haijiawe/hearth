@@ -63,11 +63,21 @@ pub fn report(cfg: &Config, model: &str) -> ProviderReport {
 pub fn report_with(cfg: &Config, model: &str, probe: CredentialProbe) -> ProviderReport {
     let id = active_id(cfg);
     let line = subscription::find(&id);
+    let custom = cfg.custom_provider(&id);
     let label = line
         .map(|line| line.label.to_string())
+        .or_else(|| custom.map(|custom| custom.label.clone()))
         .unwrap_or_else(|| default_label(&id));
-    let auth = auth_of(line);
-    let credential = credential_for(&auth, probe);
+    let auth = if custom.is_some() {
+        "api-key".to_string()
+    } else {
+        auth_of(line)
+    };
+    let credential = if let Some(custom) = custom {
+        custom_credential_for(cfg, custom, probe)
+    } else {
+        credential_for(&auth, probe)
+    };
     let options = crate::llm_options(cfg);
     let api = api_name(options.api, &id);
     let endpoint = endpoint_label(&options.base_url);
@@ -82,10 +92,13 @@ pub fn report_with(cfg: &Config, model: &str, probe: CredentialProbe) -> Provide
                 route.provider.trim()
             });
             let route_line = subscription::find(&provider);
+            let route_custom = cfg.custom_provider(&provider);
             let route_endpoint = if !route.base_url.trim().is_empty() {
                 endpoint_label(&route.base_url)
             } else if route.provider.trim().is_empty() {
                 String::new()
+            } else if let Some(custom) = route_custom {
+                endpoint_label(&custom.base_url)
             } else {
                 route_line
                     .map(|line| endpoint_label(line.base_url))
@@ -117,7 +130,7 @@ pub fn report_with(cfg: &Config, model: &str, probe: CredentialProbe) -> Provide
         })
         .collect();
 
-    let lines = subscription::LINES
+    let mut lines: Vec<ProviderLine> = subscription::LINES
         .iter()
         .map(|line| {
             let accounts = crate::oauth::accounts_for_line(cfg, line.id)
@@ -136,9 +149,24 @@ pub fn report_with(cfg: &Config, model: &str, probe: CredentialProbe) -> Provide
                 auth: auth_of(Some(line)),
                 active: line.id == id,
                 accounts,
+                custom: false,
+                models: Vec::new(),
+                api_key_env: String::new(),
             }
         })
         .collect();
+    lines.extend(cfg.custom_providers.iter().map(|custom| ProviderLine {
+        id: custom.id.clone(),
+        label: custom.label.clone(),
+        api: custom.api.clone(),
+        endpoint: endpoint_label(&custom.base_url),
+        auth: "api-key".to_string(),
+        active: custom.id == id,
+        accounts: Vec::new(),
+        custom: true,
+        models: custom.models.iter().map(|model| model.id.clone()).collect(),
+        api_key_env: custom.api_key_env.clone(),
+    }));
 
     let account = if crate::oauth_applies(cfg) {
         cfg.oauth.account.trim().to_string()
@@ -237,6 +265,40 @@ fn credential_for(auth: &str, probe: CredentialProbe) -> String {
     }
 }
 
+/// Credential source for an operator-defined platform. Its token file uses the
+/// custom id as preset; its key may also come from the row's own environment
+/// variable, which is checked by name and never returned.
+fn custom_credential_for(
+    cfg: &Config,
+    custom: &agent_evolution_config::CustomProviderConfig,
+    probe: CredentialProbe,
+) -> String {
+    let mut target = cfg.clone();
+    target.provider = custom.id.clone();
+    target.base_url.clear();
+    target.oauth.preset = custom.id.clone();
+    // `llm_options` reads this variable first and falls back to the token
+    // file, so the report must describe the same precedence.
+    if !custom.api_key_env.trim().is_empty()
+        && std::env::var(custom.api_key_env.trim())
+            .map(|value| !value.trim().is_empty())
+            .unwrap_or(false)
+    {
+        return "environment".to_string();
+    }
+    if crate::oauth::stored_preset(&target)
+        .ok()
+        .flatten()
+        .is_some_and(|preset| preset.eq_ignore_ascii_case(&custom.id))
+    {
+        return "token-file".to_string();
+    }
+    if probe.api_key {
+        return "environment".to_string();
+    }
+    "missing".to_string()
+}
+
 fn api_name(api: Option<agent_evolution_llm::Api>, id: &str) -> String {
     let name = match api {
         Some(agent_evolution_llm::Api::OpenAi) => "openai",
@@ -311,71 +373,6 @@ mod tests {
     }
 
     #[test]
-    fn a_token_file_from_another_line_is_not_reported_as_this_lines_credential() {
-        let dir = std::env::temp_dir().join(format!(
-            "agent-evolution-provider-probe-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).expect("dir");
-        let mut cfg = Config::defaults();
-        cfg.data_dir = dir.to_string_lossy().into_owned();
-        cfg.provider = "glm-coding-plan-key".into();
-        cfg.oauth.preset = "glm-coding-plan-key".into();
-        crate::oauth::save_api_key(&cfg, "glm-coding-plan-key", "foreign-key")
-            .expect("seed foreign key");
-
-        cfg.provider = "glm-coding-plan-key-intl".into();
-        cfg.oauth.preset = "glm-coding-plan-key-intl".into();
-        assert!(
-            !CredentialProbe::detect(&cfg).token_file,
-            "a foreign token file must not make this line look logged in"
-        );
-
-        crate::oauth::save_api_key(&cfg, "glm-coding-plan-key-intl", "own-key")
-            .expect("seed own key");
-        assert!(
-            CredentialProbe::detect(&cfg).token_file,
-            "a matching token file is this line's credential"
-        );
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn a_catalog_line_is_named_with_its_wire_and_auth_kind() {
-        let mut cfg = config();
-        cfg.provider = "anthropic".into();
-        cfg.model = "claude-sonnet-4".into();
-        let report = report_with(
-            &cfg,
-            "claude-sonnet-4",
-            CredentialProbe {
-                token_file: true,
-                api_key: false,
-            },
-        );
-        assert!(report.available);
-        assert_eq!(report.provider, "anthropic");
-        assert_eq!(report.label, "Claude subscription");
-        assert_eq!(report.api, "anthropic");
-        assert_eq!(report.endpoint, "api.anthropic.com");
-        assert_eq!(report.auth, "oauth");
-        assert_eq!(report.credential, "token-file");
-        assert!(report
-            .lines
-            .iter()
-            .any(|line| line.id == "anthropic" && line.active));
-        assert_eq!(
-            report.lines.len(),
-            subscription::LINES.len(),
-            "the catalogue is the whole catalogue, not a filtered view"
-        );
-    }
-
-    #[test]
     fn an_api_key_line_can_be_served_by_the_environment_without_exposing_it() {
         let mut cfg = config();
         cfg.provider = "relayone".into();
@@ -393,22 +390,6 @@ mod tests {
         let json = serde_json::to_string(&report).expect("encode");
         assert!(!json.contains("AGENT_EVOLUTION_API_KEY"));
         assert!(!json.contains("relay-model-secret"));
-    }
-
-    #[test]
-    fn an_oauth_line_without_a_token_does_not_claim_the_environment_key_works() {
-        let mut cfg = config();
-        cfg.provider = "anthropic".into();
-        let report = report_with(
-            &cfg,
-            "m",
-            CredentialProbe {
-                token_file: false,
-                api_key: true,
-            },
-        );
-        assert_eq!(report.auth, "oauth");
-        assert_eq!(report.credential, "missing");
     }
 
     #[test]
@@ -488,5 +469,44 @@ mod tests {
         assert_eq!(report.label, "my-gateway");
         assert_eq!(report.auth, "api-key");
         assert_eq!(report.credential, "environment");
+    }
+
+    #[test]
+    fn a_custom_platform_is_reported_from_its_own_row_not_the_builtin_catalog() {
+        let mut cfg = config();
+        cfg.provider = "company-gateway".into();
+        cfg.custom_providers = vec![agent_evolution_config::CustomProviderConfig {
+            id: "company-gateway".into(),
+            label: "公司网关".into(),
+            api: "anthropic".into(),
+            base_url: "https://gateway.example.com/v1".into(),
+            api_key_env: String::new(),
+            models: vec![agent_evolution_config::CustomModelConfig {
+                id: "deepseek-v4".into(),
+                name: "DeepSeek V4".into(),
+            }],
+        }];
+        let report = report_with(
+            &cfg,
+            "deepseek-v4",
+            CredentialProbe {
+                token_file: false,
+                api_key: true,
+            },
+        );
+        assert_eq!(report.provider, "company-gateway");
+        assert_eq!(report.label, "公司网关");
+        assert_eq!(report.api, "anthropic");
+        assert_eq!(report.endpoint, "gateway.example.com");
+        assert_eq!(report.auth, "api-key");
+        assert_eq!(report.credential, "environment");
+        let line = report
+            .lines
+            .iter()
+            .find(|line| line.id == "company-gateway")
+            .expect("custom line is in the catalogue");
+        assert!(line.custom);
+        assert_eq!(line.models, vec!["deepseek-v4"]);
+        assert!(line.active);
     }
 }

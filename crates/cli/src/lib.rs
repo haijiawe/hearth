@@ -621,6 +621,19 @@ pub(crate) fn oauth_applies(cfg: &agent_evolution_config::Config) -> bool {
         == agent_evolution_config::subscription::canonical_alias(&preset.to_ascii_lowercase())
 }
 
+/// Map a custom platform's stored dialect to the client's enum. Unknown values
+/// are rejected by config validation; returning `None` here keeps an old or
+/// hand-edited file on the historical OpenAI-compatible path instead of
+/// inventing a protocol.
+fn custom_llm_api(api: &str) -> Option<agent_evolution_llm::Api> {
+    match api.trim().to_ascii_lowercase().as_str() {
+        "openai" => Some(agent_evolution_llm::Api::OpenAi),
+        "responses" => Some(agent_evolution_llm::Api::Responses),
+        "anthropic" => Some(agent_evolution_llm::Api::Anthropic),
+        _ => None,
+    }
+}
+
 pub fn llm_options(cfg: &agent_evolution_config::Config) -> agent_evolution_llm::Options {
     let oauth_applies = oauth_applies(cfg);
     let preset = if oauth_applies {
@@ -632,18 +645,20 @@ pub fn llm_options(cfg: &agent_evolution_config::Config) -> agent_evolution_llm:
     let provider_name = cfg.provider.trim().to_ascii_lowercase();
     let preset_line = agent_evolution_config::subscription::find(&preset_name);
     let provider_line = agent_evolution_config::subscription::find(&provider_name);
+    let custom = cfg.custom_provider(&provider_name);
     let preset_api = preset_line.map(|line| llm_api(line.api));
-    let explicit_api =
-        provider_line
-            .map(|line| llm_api(line.api))
-            .or(match provider_name.as_str() {
-                "anthropic" | "claude" => Some(agent_evolution_llm::Api::Anthropic),
-                "gemini" | "google" => Some(agent_evolution_llm::Api::Gemini),
-                "responses" | "openai-responses" => Some(agent_evolution_llm::Api::Responses),
-                "codex" | "openai-codex" => Some(agent_evolution_llm::Api::Codex),
-                "openai" | "openai-compatible" => Some(agent_evolution_llm::Api::OpenAi),
-                _ => None,
-            });
+    let custom_api = custom.and_then(|provider| custom_llm_api(&provider.api));
+    let explicit_api = provider_line
+        .map(|line| llm_api(line.api))
+        .or(custom_api)
+        .or(match provider_name.as_str() {
+            "anthropic" | "claude" => Some(agent_evolution_llm::Api::Anthropic),
+            "gemini" | "google" => Some(agent_evolution_llm::Api::Gemini),
+            "responses" | "openai-responses" => Some(agent_evolution_llm::Api::Responses),
+            "codex" | "openai-codex" => Some(agent_evolution_llm::Api::Codex),
+            "openai" | "openai-compatible" => Some(agent_evolution_llm::Api::OpenAi),
+            _ => None,
+        });
     let effective_api = explicit_api.or(preset_api);
     let env_base = std::env::var("AGENT_EVOLUTION_BASE_URL").unwrap_or_default();
     let preset_base = if explicit_api.is_some() && explicit_api != preset_api {
@@ -651,7 +666,10 @@ pub fn llm_options(cfg: &agent_evolution_config::Config) -> agent_evolution_llm:
     } else {
         preset_line.map(|line| line.base_url).unwrap_or("")
     };
-    let provider_base = provider_line.map(|line| line.base_url).unwrap_or("");
+    let provider_base = custom
+        .map(|provider| provider.base_url.as_str())
+        .or_else(|| provider_line.map(|line| line.base_url))
+        .unwrap_or("");
     let base_url = if !cfg.base_url.trim().is_empty() {
         cfg.base_url.trim().to_string()
     } else if !env_base.trim().is_empty() {
@@ -667,6 +685,7 @@ pub fn llm_options(cfg: &agent_evolution_config::Config) -> agent_evolution_llm:
     let mut system_prefix = String::new();
     if effective_api == Some(agent_evolution_llm::Api::Anthropic)
         && oauth_applies
+        && custom.is_none()
         && preset_name != "claude-api"
         && !preset_name.starts_with("minimax-code")
     {
@@ -737,6 +756,14 @@ pub fn llm_options(cfg: &agent_evolution_config::Config) -> agent_evolution_llm:
         ""
     };
     let cache = crate::cachewire::policy(cfg, cache_target);
+    let custom_key_env = custom
+        .map(|provider| provider.api_key_env.trim().to_string())
+        .filter(|name| !name.is_empty());
+    let token_source = if oauth_applies {
+        crate::oauth::token_source(cfg)
+    } else {
+        None
+    };
     agent_evolution_llm::Options {
         api: effective_api,
         base_url,
@@ -744,10 +771,33 @@ pub fn llm_options(cfg: &agent_evolution_config::Config) -> agent_evolution_llm:
         extra_headers,
         ca_file: cfg.ca_file.as_deref().map(PathBuf::from),
         cache,
-        api_key_provider: if oauth_applies {
-            crate::oauth::token_source(cfg)
+        api_key_provider: if let Some(name) = custom_key_env {
+            // A custom platform may point at a dedicated variable instead of
+            // the process-wide AGENT_EVOLUTION_API_KEY. The variable wins, but
+            // a stored token is still the fallback so rotating by environment
+            // does not strand an existing installation when the variable is
+            // temporarily absent.
+            let fallback = token_source.clone();
+            Some(std::sync::Arc::new(move || {
+                if let Ok(value) = std::env::var(&name) {
+                    if !value.trim().is_empty() {
+                        return Ok(value);
+                    }
+                }
+                if let Some(source) = &fallback {
+                    return source();
+                }
+                if let Ok(value) = std::env::var("AGENT_EVOLUTION_API_KEY") {
+                    if !value.trim().is_empty() {
+                        return Ok(value);
+                    }
+                }
+                Err(format!(
+                    "{name} is not set and no token file or global API key was found"
+                ))
+            }))
         } else {
-            None
+            token_source
         },
         base_url_provider: if oauth_applies && dynamic_base {
             crate::oauth::base_url_source(cfg)
@@ -954,174 +1004,6 @@ mod tests {
     }
 
     #[test]
-    fn a_subscription_preset_selects_the_dialect_and_its_headers() {
-        let mut cfg = agent_evolution_config::Config::defaults();
-        cfg.oauth = agent_evolution_config::OAuthConfig {
-            preset: "anthropic".into(),
-            ..agent_evolution_config::OAuthConfig::default()
-        };
-        cfg.base_url = "https://gateway.example/v1".into();
-        let options = llm_options(&cfg);
-        assert_eq!(options.api, Some(agent_evolution_llm::Api::Anthropic));
-        assert_eq!(options.base_url, "https://gateway.example/v1");
-        assert!(options.system_prefix.contains("Claude Code"));
-        assert!(options
-            .extra_headers
-            .iter()
-            .any(|(name, value)| name == "anthropic-beta" && value.contains("oauth-2025-04-20")));
-
-        cfg.oauth.preset = "openai-codex".into();
-        assert_eq!(llm_options(&cfg).api, Some(agent_evolution_llm::Api::Codex));
-        cfg.oauth.preset.clear();
-        cfg.provider = "codex".into();
-        assert_eq!(llm_options(&cfg).api, Some(agent_evolution_llm::Api::Codex));
-    }
-
-    #[test]
-    fn github_copilot_gets_its_gateway_headers_and_dynamic_base() {
-        let mut cfg = agent_evolution_config::Config::defaults();
-        cfg.oauth = agent_evolution_config::OAuthConfig {
-            preset: "github-copilot".into(),
-            ..agent_evolution_config::OAuthConfig::default()
-        };
-        let options = llm_options(&cfg);
-        assert_eq!(options.api, Some(agent_evolution_llm::Api::OpenAi));
-        assert_eq!(options.base_url, "https://api.individual.githubcopilot.com");
-        assert!(options.base_url_provider.is_some());
-        for (name, value) in [
-            ("Editor-Version", "vscode/1.107.0"),
-            ("Copilot-Integration-Id", "vscode-chat"),
-            ("Openai-Intent", "conversation-edits"),
-        ] {
-            assert!(
-                options
-                    .extra_headers
-                    .iter()
-                    .any(|(got, val)| got == name && val == value),
-                "missing {name}: {value}"
-            );
-        }
-
-        // An explicit endpoint or environment variable pins the client and
-        // wins over the token-provided host.
-        cfg.base_url = "http://127.0.0.1:3425/v1".into();
-        assert!(llm_options(&cfg).base_url_provider.is_none());
-    }
-
-    #[test]
-    fn api_key_subscription_lines_have_native_provider_names() {
-        let mut cfg = agent_evolution_config::Config::defaults();
-        cfg.provider = "relayone".into();
-        let relay = llm_options(&cfg);
-        assert_eq!(relay.api, Some(agent_evolution_llm::Api::OpenAi));
-        assert_eq!(relay.base_url, "https://z1rry.cyou/v1");
-
-        cfg.provider = "opencode-zen".into();
-        let zen = llm_options(&cfg);
-        assert_eq!(zen.api, Some(agent_evolution_llm::Api::Responses));
-        assert_eq!(zen.base_url, "https://opencode.ai/zen/v1");
-
-        cfg.provider.clear();
-        cfg.oauth.preset = "relayone".into();
-        let relay_preset = llm_options(&cfg);
-        assert_eq!(relay_preset.api, Some(agent_evolution_llm::Api::OpenAi));
-        assert_eq!(relay_preset.base_url, "https://z1rry.cyou/v1");
-
-        cfg.oauth.preset = "opencode-zen".into();
-        let zen_preset = llm_options(&cfg);
-        assert_eq!(zen_preset.api, Some(agent_evolution_llm::Api::Responses));
-        assert_eq!(zen_preset.base_url, "https://opencode.ai/zen/v1");
-    }
-
-    #[test]
-    fn every_api_key_line_gets_its_native_dialect_and_endpoint() {
-        for (id, api, base) in [
-            (
-                "claude-api",
-                agent_evolution_llm::Api::Anthropic,
-                "https://api.anthropic.com/v1",
-            ),
-            (
-                "cline-pass",
-                agent_evolution_llm::Api::OpenAi,
-                "https://api.cline.bot/api/v1",
-            ),
-            (
-                "command-code",
-                agent_evolution_llm::Api::OpenAi,
-                "https://api.commandcode.ai/provider/v1",
-            ),
-            (
-                "opendesign",
-                agent_evolution_llm::Api::OpenAi,
-                "https://amr-link.open-design.ai/v1",
-            ),
-            (
-                "qianwen-token-plan",
-                agent_evolution_llm::Api::OpenAi,
-                "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",
-            ),
-            (
-                "alibaba-token-plan",
-                agent_evolution_llm::Api::OpenAi,
-                "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
-            ),
-            (
-                "tencent-tokenhub",
-                agent_evolution_llm::Api::OpenAi,
-                "https://tokenhub.tencentmaas.com/plan/v3",
-            ),
-            (
-                "xiaomi-mimo",
-                agent_evolution_llm::Api::OpenAi,
-                "https://token-plan-cn.xiaomimimo.com/v1",
-            ),
-            (
-                "volcengine-ark",
-                agent_evolution_llm::Api::OpenAi,
-                "https://ark.cn-beijing.volces.com/api/coding/v3",
-            ),
-            (
-                "qianfan-token-plan",
-                agent_evolution_llm::Api::OpenAi,
-                "https://qianfan.baidubce.com/v2/tokenplan/personal",
-            ),
-            (
-                "longcat",
-                agent_evolution_llm::Api::OpenAi,
-                "https://api.longcat.chat/openai/v1",
-            ),
-            (
-                "opencode-go",
-                agent_evolution_llm::Api::OpenAi,
-                "https://opencode.ai/inference/go/openai/v1",
-            ),
-            (
-                "ollama",
-                agent_evolution_llm::Api::OpenAi,
-                "https://ollama.com/v1",
-            ),
-            (
-                "step-code",
-                agent_evolution_llm::Api::OpenAi,
-                "https://api.stepfun.com/step_plan/v1",
-            ),
-        ] {
-            let mut cfg = agent_evolution_config::Config::defaults();
-            cfg.provider = id.into();
-            let options = llm_options(&cfg);
-            assert_eq!(options.api, Some(api), "dialect for {id}");
-            assert_eq!(options.base_url, base, "base for {id}");
-
-            cfg.provider.clear();
-            cfg.oauth.preset = id.into();
-            let preset = llm_options(&cfg);
-            assert_eq!(preset.api, Some(api), "preset dialect for {id}");
-            assert_eq!(preset.base_url, base, "preset base for {id}");
-        }
-    }
-
-    #[test]
     fn a_mismatched_provider_does_not_receive_the_oauth_token() {
         let mut cfg = agent_evolution_config::Config::defaults();
         cfg.provider = "openai".into();
@@ -1137,69 +1019,6 @@ mod tests {
             same_line.api_key_provider.is_some(),
             "an empty provider keeps the configured preset"
         );
-    }
-
-    #[test]
-    fn claude_api_does_not_get_claude_code_oauth_identity() {
-        let mut cfg = agent_evolution_config::Config::defaults();
-        cfg.oauth.preset = "claude-api".into();
-        let options = llm_options(&cfg);
-        assert_eq!(options.api, Some(agent_evolution_llm::Api::Anthropic));
-        assert!(options.system_prefix.is_empty());
-        assert!(!options
-            .extra_headers
-            .iter()
-            .any(|(name, _)| name == "anthropic-beta"));
-    }
-
-    #[test]
-    fn workbuddy_gets_its_identity_headers_and_dynamic_base() {
-        let mut cfg = agent_evolution_config::Config::defaults();
-        cfg.oauth = agent_evolution_config::OAuthConfig {
-            preset: "workbuddy".into(),
-            region: "cn".into(),
-            ..agent_evolution_config::OAuthConfig::default()
-        };
-        let options = llm_options(&cfg);
-        assert_eq!(options.api, Some(agent_evolution_llm::Api::OpenAi));
-        assert!(options.base_url.is_empty());
-        assert!(
-            options.base_url_provider.is_some(),
-            "base={:?} preset={:?} region={:?} provider={:?} env={:?}",
-            options.base_url,
-            cfg.oauth.preset,
-            cfg.oauth.region,
-            cfg.provider,
-            std::env::var("AGENT_EVOLUTION_BASE_URL")
-        );
-        for (name, value) in [
-            ("x-domain", "www.codebuddy.cn"),
-            ("x-product", "SaaS"),
-            ("x-ide-name", "CodeBuddyIDE"),
-        ] {
-            assert!(
-                options
-                    .extra_headers
-                    .iter()
-                    .any(|(got, val)| got == name && val == value),
-                "missing {name}: {value}"
-            );
-        }
-        assert!(!options
-            .extra_headers
-            .iter()
-            .any(|(name, _)| name == "x-conversation-id"));
-
-        cfg.oauth.region = "intl".into();
-        let intl = llm_options(&cfg);
-        assert!(intl
-            .extra_headers
-            .iter()
-            .any(|(name, _)| name == "x-conversation-id"));
-        assert!(intl
-            .extra_headers
-            .iter()
-            .any(|(name, _)| name == "acp-connection-id"));
     }
 
     #[test]

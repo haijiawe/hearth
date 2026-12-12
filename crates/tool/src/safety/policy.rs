@@ -347,7 +347,7 @@ pub fn default_rules(mode: &str) -> Rules {
                 // permission either — the approval prompt owns that — so no
                 // mode has a reason to gate it. The tool only exists where a
                 // person is reachable, which is the real constraint.
-                Rule::new("ask_user", "", ACTION_ALLOW),
+                Rule::new("ask_user_question", "", ACTION_ALLOW),
                 // A goal's state is bookkeeping the operator already asked
                 // for by starting the goal; ending it cannot touch the
                 // filesystem, so no mode has a reason to ask.
@@ -408,7 +408,7 @@ pub fn default_rules(mode: &str) -> Rules {
                 Rule::new("verify", "", ACTION_ALLOW),
                 Rule::new("session_trace", "", ACTION_ALLOW),
                 Rule::new("present", "", ACTION_ALLOW),
-                Rule::new("ask_user", "", ACTION_ALLOW),
+                Rule::new("ask_user_question", "", ACTION_ALLOW),
                 // Ending a goal cannot touch anything outside the log.
                 Rule::new("goal_end", "", ACTION_ALLOW),
                 Rule::new("progress", "", ACTION_ALLOW),
@@ -1235,7 +1235,10 @@ mod tests {
         assert_eq!(read_only.decide(&call("read_image")).0, Decision::Allow);
         // A question is not a permission and touches nothing on disk; whether
         // anyone can answer decides whether the tool exists at all.
-        assert_eq!(read_only.decide(&call("ask_user")).0, Decision::Allow);
+        assert_eq!(
+            read_only.decide(&call("ask_user_question")).0,
+            Decision::Allow
+        );
         // A progress line writes one log row and touches nothing on disk.
         assert_eq!(read_only.decide(&call("progress")).0, Decision::Allow);
         // A final answer only ends the turn and writes no file.
@@ -1262,7 +1265,10 @@ mod tests {
         );
         assert_eq!(workspace.decide(&call("fs_read")).0, Decision::Allow);
         assert_eq!(workspace.decide(&call("read_image")).0, Decision::Allow);
-        assert_eq!(workspace.decide(&call("ask_user")).0, Decision::Allow);
+        assert_eq!(
+            workspace.decide(&call("ask_user_question")).0,
+            Decision::Allow
+        );
         assert_eq!(workspace.decide(&call("progress")).0, Decision::Allow);
         assert_eq!(workspace.decide(&call("final_answer")).0, Decision::Allow);
         assert_eq!(

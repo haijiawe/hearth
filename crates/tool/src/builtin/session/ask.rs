@@ -26,9 +26,21 @@ pub struct AskUserTool {
 }
 
 #[derive(Deserialize)]
+struct AskOption {
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    description: String,
+}
+
+#[derive(Deserialize)]
 struct AskArgs {
     #[serde(default)]
     question: String,
+    #[serde(default)]
+    options: Vec<AskOption>,
+    #[serde(default, rename = "multiSelect")]
+    multi_select: bool,
 }
 
 impl AskUserTool {
@@ -40,7 +52,7 @@ impl AskUserTool {
 impl Tool for AskUserTool {
     fn spec(&self) -> agent_evolution_llm::ToolSpec {
         agent_evolution_llm::ToolSpec {
-            name: "ask_user".into(),
+            name: "ask_user_question".into(),
             description: [
                 "Ask the person you are working for one question and wait for their answer.",
                 "",
@@ -57,6 +69,24 @@ impl Tool for AskUserTool {
                     "question": {
                         "type": "string",
                         "description": "One question, in the user's language, with the context needed to answer it without re-reading your work."
+                    },
+                    "options": {
+                        "type": "array",
+                        "description": "Optional fixed answers, when the question is a choice. The person may still type their own answer.",
+                        "maxItems": 6,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "label": { "type": "string", "description": "The short answer itself, shown on a button." },
+                                "description": { "type": "string", "description": "One line saying what choosing this means." }
+                            },
+                            "required": ["label"],
+                            "additionalProperties": false
+                        }
+                    },
+                    "multiSelect": {
+                        "type": "boolean",
+                        "description": "True when more than one option may apply. The answer is then the chosen labels separated by commas."
                     }
                 },
                 "required": ["question"],
@@ -74,16 +104,42 @@ impl Tool for AskUserTool {
         if question.is_empty() {
             return Result::error(
                 ERR_BAD_ARGS,
-                "ask_user: question is empty; ask one concrete question with the context needed to answer it",
+                "ask_user_question: question is empty; ask one concrete question with the context needed to answer it",
             );
         }
         if question.chars().count() > MAX_QUESTION_CHARS {
             return Result::error(
                 ERR_BAD_ARGS,
                 format!(
-                    "ask_user: question is {} characters; keep it under {MAX_QUESTION_CHARS}",
+                    "ask_user_question: question is {} characters; keep it under {MAX_QUESTION_CHARS}",
                     question.chars().count()
                 ),
+            );
+        }
+        if args.options.len() > 6 {
+            return Result::error(ERR_BAD_ARGS, "ask_user_question: give at most 6 options");
+        }
+        if args.multi_select && args.options.is_empty() {
+            return Result::error(ERR_BAD_ARGS, "ask_user_question: multiSelect needs options");
+        }
+        if args
+            .options
+            .iter()
+            .any(|option| option.label.trim().is_empty())
+        {
+            return Result::error(
+                ERR_BAD_ARGS,
+                "ask_user_question: every option needs a label",
+            );
+        }
+        if args
+            .options
+            .iter()
+            .any(|option| option.description.chars().count() > 300)
+        {
+            return Result::error(
+                ERR_BAD_ARGS,
+                "ask_user_question: option descriptions stop at 300 characters",
             );
         }
 
@@ -101,7 +157,9 @@ impl Tool for AskUserTool {
                 }
                 Result::ok(answer)
             }
-            Err(message) => Result::error(ASK_CODE_UNANSWERED, format!("ask_user: {message}")),
+            Err(message) => {
+                Result::error(ASK_CODE_UNANSWERED, format!("ask_user_question: {message}"))
+            }
         }
     }
 }
@@ -122,7 +180,7 @@ mod tests {
     }
 
     fn call_with(args: serde_json::Value) -> Call {
-        Call::new("c1", "ask_user", args, ".")
+        Call::new("c1", "ask_user_question", args, ".")
     }
 
     #[test]
@@ -148,6 +206,17 @@ mod tests {
         assert!(result.is_error);
         assert_eq!(result.code, ASK_CODE_UNANSWERED);
         assert!(result.output.contains("no answer in 600s"));
+    }
+
+    #[test]
+    fn a_blank_option_never_reaches_a_person() {
+        let tool = AskUserTool::new(Arc::new(Fixed(Ok("never"))));
+        let result = tool.call(call_with(json!({
+            "question": "which?",
+            "options": [{ "label": "  " }]
+        })));
+        assert!(result.is_error);
+        assert_eq!(result.code, ERR_BAD_ARGS);
     }
 
     #[test]

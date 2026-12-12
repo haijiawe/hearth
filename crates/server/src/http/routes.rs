@@ -61,6 +61,21 @@ pub const ROUTES: &[Route] = &[
         purpose: "切换 config.json 里的线路与模型；只对已有凭据的线路成功，重启后生效",
     },
     Route {
+        method: "GET",
+        path: "/api/providers/custom",
+        purpose: "自定义平台列表；只含 id、端点、协议、模型和凭据来源，不含 key",
+    },
+    Route {
+        method: "POST",
+        path: "/api/providers/custom",
+        purpose: "新建或更新一个自定义平台；Provider ID 创建后不可改",
+    },
+    Route {
+        method: "DELETE",
+        path: "/api/providers/custom/{id}",
+        purpose: "删除一个自定义平台及其凭据；当前线路不能直接删除",
+    },
+    Route {
         method: "POST",
         path: "/api/providers/key",
         purpose: "为一条 API-key 线路写入凭据并切换过去；key 不进入响应或日志",
@@ -84,6 +99,11 @@ pub const ROUTES: &[Route] = &[
         method: "GET",
         path: "/api/providers/catalog",
         purpose: "实时向上游 /models 查询模型目录；只返回上游实际给出的型号、上下文与能力",
+    },
+    Route {
+        method: "POST",
+        path: "/api/providers/catalog/draft",
+        purpose: "用未保存表单里的地址、协议与密钥查询模型目录；不写配置、不回显密钥",
     },
     Route {
         method: "POST",
@@ -154,6 +174,11 @@ pub const ROUTES: &[Route] = &[
         method: "POST",
         path: "/api/mcp/{name}/remove",
         purpose: "从 config.json 删除一条 MCP 服务器；不卸载软件包",
+    },
+    Route {
+        method: "GET",
+        path: "/api/permissions",
+        purpose: "这台进程能提供的权限预设（沙箱+审批的具名组合）；当前值在会话详情里",
     },
     Route {
         method: "GET",
@@ -277,8 +302,35 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "POST",
+        path: "/api/sessions/{id}/approve",
+        purpose:
+            "换这个会话的审批方式（需要 Idempotency-Key；只能选启动参数允许的模式，下一轮生效）",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sessions/{id}/permission",
+        purpose:
+            "按 DSH 的权限预设同时改沙箱与审批（需要 Idempotency-Key；放宽到完全权限必须 confirm）",
+    },
+    Route {
+        method: "POST",
         path: "/api/sessions/{id}/command",
         purpose: "记录一条界面斜杠命令（`/plan`、`/help`；需要 Idempotency-Key）",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sessions/{id}/feedback",
+        purpose: "记录对一条 assistant 消息的赞/踩（`targetSeq`、`rating`；需要 Idempotency-Key）",
+    },
+    Route {
+        method: "GET",
+        path: "/api/sessions/{id}/log",
+        purpose: "下载会话自己的 JSONL 日志原文，作为附件保存",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sessions/{id}/compact",
+        purpose: "把较早的历史折成一条摘要；只读会话与进行中的回合拒绝",
     },
     Route {
         method: "POST",

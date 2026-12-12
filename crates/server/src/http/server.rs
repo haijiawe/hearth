@@ -56,6 +56,8 @@ mod terminal;
 use self::static_assets::*;
 #[path = "server/http.rs"]
 mod http;
+#[path = "server/permissions.rs"]
+mod permissions;
 #[path = "server/runtime.rs"]
 mod runtime;
 #[path = "server/sessions.rs"]
@@ -664,9 +666,14 @@ struct SessionState {
     /// The capability pack in force, folded from `session/start` and every
     /// `workbench/switch`. Empty means the log recorded none — not "general".
     workbench: String,
-    /// The approval mode in force, folded from `session/start`. Empty means the
-    /// log recorded none; readers then use the process default.
+    /// The approval mode in force, folded from `session/start` and then
+    /// `session/approve` rows. Empty means the log recorded none; readers then
+    /// use the process default.
     approve: String,
+    /// The sandbox mode in force, folded from `session/start` and then
+    /// `sandbox/mode` rows. Empty means the log recorded none; readers then use
+    /// the process default.
+    sandbox: String,
     workspace: String,
     turns: u32,
     max_turn: u32,

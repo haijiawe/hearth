@@ -237,6 +237,11 @@ All paths are under `{base}`. `{id}` is a session id; an unknown id is
 | 88 | `POST` | `/api/providers/effort` | Change the next turn's reasoning effort and persist it; applies without a restart | `200` |
 | 89 | `POST` | `/api/workspaces/pick` | Open the native folder chooser on this machine; answers a pollable handle | `202` |
 | 90 | `GET` | `/api/workspaces/pick/{id}` | The chooser's answer: `waiting` / `done` / `cancelled` / `failed`, with the absolute path on `done` | `200` |
+| 91 | `GET` | `/api/permissions` | Permission presets, each bundling a sandbox and an approval mode | `200` |
+| 92 | `POST` | `/api/sessions/{id}/permission` | Move both knobs to one preset; Full access needs the risk gate | `201` |
+| 93 | `POST` | `/api/sessions/{id}/feedback` | Record a like/dislike of one assistant message | `201` |
+| 94 | `GET` | `/api/sessions/{id}/log` | Download the session's raw JSONL log | `200` |
+| 95 | `POST` | `/api/sessions/{id}/compact` | Fold older history into one summary record | `200` |
 
 ### 4.1 `GET /healthz`
 
@@ -1468,8 +1473,8 @@ Header: `Idempotency-Key` required, same rule as §4.6.
   `agent-evolution web` the resident host is cached per session **and per slug**, so a
   switch drops the old host (closing its MCP and plugin children) rather than
   serving the old tool set.
-- A pack subtracts tools; it never grants permission. `--sandbox` and
-  `--approve` stay process-wide, and a switch changes neither.
+- A pack subtracts tools; it never grants permission. Sandbox and approval move
+  only through the permission route (§4.90), which writes both knobs together.
 
 ### 4.26 `POST /api/sessions/{id}/fork`
 
@@ -2853,6 +2858,155 @@ request.
 One dialog at a time: a second `POST` is `409 conflict`. A process embedded
 without a CLI answers `501 not_implemented` on both routes, and an unknown id is
 `404 not_found`. A `POST` without a body is `422 unprocessable`.
+
+### 4.89 `GET /api/permissions`
+
+The permission presets this process offers. A preset is one decision, not two:
+choosing it moves the sandbox **and** the approval mode together, the way
+DSH's `PermissionSelect` does. There is no route that moves one knob alone.
+
+```json
+{
+  "presets": [
+    {
+      "value": "read-only",
+      "name": "read-only",
+      "description": "Read the workspace without writing; switch to a wider preset to change files.",
+      "sandbox": "read-only",
+      "approve": "web"
+    },
+    {
+      "value": "workspace-write",
+      "name": "workspace-write",
+      "description": "Write inside the workspace and permitted temporary directories; wider retries require approval.",
+      "sandbox": "workspace-write",
+      "approve": "web"
+    },
+    {
+      "value": "danger-full-access",
+      "name": "danger-full-access",
+      "description": "Full file access without approval prompts.",
+      "sandbox": "full-access",
+      "approve": "never"
+    }
+  ],
+  "defaultPreset": "workspace-write",
+  "defaultSandbox": "workspace-write",
+  "defaultApprove": "web"
+}
+```
+
+- `defaultPreset` is matched from the pair the process started with. When that
+  pair matches no preset the field is absent, and the client shows the session's
+  current pair as a custom choice instead of inventing a preset name.
+- `defaultSandbox` / `defaultApprove` are what an empty `session/start` recorded.
+- `presets: []` means this process offers no switchable preset; the client must
+  not draw rows it cannot honour.
+- The labels are localized by the client from `value`; `name` is a stable
+  fallback, not a translated string.
+
+### 4.90 `POST /api/sessions/{id}/permission`
+
+Switch the whole preset. Header: `Idempotency-Key` required, same rule as §4.6.
+
+```json
+{"preset":"danger-full-access","confirm":true}
+```
+
+`201` answers with the values now in force and the seq of each row written:
+
+```json
+{
+  "sessionId": "s_01jya7c9q3r5t7v9w1x3y5z7ab",
+  "preset": "danger-full-access",
+  "sandbox": "full-access",
+  "approve": "never",
+  "seqs": {"sandbox": 18, "approve": 19}
+}
+```
+
+- **Full access needs an explicit confirmation.** Selecting a preset whose sandbox
+  is `full-access` while the session is narrower, with `confirm` absent or false,
+  is `400 bad_request`, and no row is appended. The risk card is the client's half
+  of that gate; `confirm` is the request's half. Moving between `read-only` and
+  `workspace-write` is not a no-sandbox escalation and needs no confirmation.
+- Both changed knobs are appended **before** the answer: `sandbox/mode` first,
+  then `session/approve`, both carrying the same `idempotencyKey` (events-v1
+  §4.0.23). A crash after the answer therefore leaves a replayable decision.
+- Only knobs that actually change are written. Choosing the preset already in
+  force is `200` with `seqs: {"sandbox":null,"approve":null}` and appends
+  nothing.
+- A replay of the same key is `200` with the original values and seqs, read
+  back from the rows that carry that key; it appends nothing.
+- A `read-only` session refuses editor saves, reverts, checkpoint restores and
+  worktree actions with `403`, and its terminal socket refuses the upgrade: the
+  folded sandbox, not the process flag, decides what may write.
+- `400` — unknown preset (`details: {"preset":…,"known":[…]}`), or a Full access
+  widening without `confirm`.
+- `409` — the session has ended. Unlike a workbench switch this is accepted
+  while a turn runs: it changes the host the **next** turn builds, not the one
+  in flight.
+- `422` — `preset` is empty or whitespace only. `428` — missing
+  `Idempotency-Key`. `404` — unknown session.
+- History is not rewritten: earlier rows keep saying what was in force then.
+  `agent-evolution web` rebuilds the resident host when the folded sandbox
+  differs, and the execution sandbox for that session comes from the same
+  folded value.
+
+### 4.91 `POST /api/sessions/{id}/feedback`
+
+Record one operator verdict on an assistant message. Header: `Idempotency-Key`
+required, same rule as §4.6.
+
+```json
+{"targetSeq":12,"rating":"dislike","note":"漏了回滚步骤"}
+```
+
+`201` answers with the seq of the appended `feedback/record` row:
+
+```json
+{"sessionId":"…","targetSeq":12,"rating":"dislike","seq":13}
+```
+
+- `targetSeq` must name an existing `assistant/message` row; a missing seq is
+  `404`, any other event type is `422`. Like and dislike are the only ratings.
+- The row is an operator note, not model history: no turn starts, no runner is
+  called, and the agent loop never reads it. A read-only session may still use
+  this route.
+- A replay of the same key is `200` with the original values and seq; a key
+  already used by another act is `409`.
+- `422` — empty target, unknown rating, or a note over the command cap.
+  `428` — missing `Idempotency-Key`. `404` — unknown session.
+
+### 4.92 `GET /api/sessions/{id}/log`
+
+Returns the session's JSONL log byte for byte, with
+`Content-Type: application/x-ndjson; charset=utf-8` and
+`Content-Disposition: attachment; filename="<id>.jsonl"`. This is the file on
+disk, not a projection: a reader can replay it or attach it to a defect report.
+
+`404` — unknown session, or its log file no longer exists. The route writes
+nothing and needs no idempotency key.
+
+### 4.93 `POST /api/sessions/{id}/compact`
+
+Asks the runner to fold this session's older complete history into one
+compaction record, leaving the recent tail alone. The answer says whether
+anything was written:
+
+```json
+{"sessionId":"…","compacted":true}
+```
+
+- `compacted:false` is not an error: the log is shorter than the compaction
+  floor, or the planner found no complete range to replace. Both are facts, and
+  a client must not draw them as a failure.
+- `403` — the session is read-only; a summary is a write.
+- `409` — a turn is running (or an approval is pending): compaction would cut
+  into the prompt the user is waiting on. Retry after the turn ends.
+- `503` — this process has no runner, so it cannot call a model.
+- `501` — this runner does not support on-demand compaction. `500` — the model
+  or the log failed mid-compaction; the log is left as it was.
 
 ## 5. Error envelope
 

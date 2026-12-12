@@ -670,14 +670,20 @@ fn write_plan(planned: &Planned) -> io::Result<()> {
             if let Some(parent) = planned.path.parent() {
                 fs::create_dir_all(parent)?;
             }
-            fs::write(&planned.path, planned.after.as_deref().unwrap_or_default())
+            fs_tool::write_atomic(
+                &planned.path,
+                planned.after.as_deref().unwrap_or_default().as_bytes(),
+            )
         }
         PlanOp::Update => {
             #[cfg(unix)]
             let permissions = fs::metadata(&planned.path)?.permissions();
             #[cfg(not(unix))]
             let _ = fs::metadata(&planned.path)?;
-            fs::write(&planned.path, planned.after.as_deref().unwrap_or_default())?;
+            fs_tool::write_atomic(
+                &planned.path,
+                planned.after.as_deref().unwrap_or_default().as_bytes(),
+            )?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;

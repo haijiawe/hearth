@@ -44,7 +44,7 @@
 | P2 | 外部 agent 后端 | ACP / Codex / Claude Code 这类专门 agent | 大 |
 
 **先做三件**：`apply_patch`、后台 jobs、session trace 工具化。P0 三件已落地；P1 的 checkpoint、repo_map、只读 LSP、持久浏览器与 Windows PTY 也已落地。  
-**不要抄**：DSH 的 419 包运行时、34k session 迁移链、13k LLM 适配层、JS workflow、Office、插件 HMR、权限预设。理由见 [agent-gaps.md](agent-gaps.md) 的汇总表。
+**不要抄**：DSH 的 419 包运行时、34k session 迁移链、13k LLM 适配层、JS workflow、Office、插件 HMR。权限预设已按本产品改造成会话内三档（全局默认仍由启动参数决定，设置页不放全局开关）；理由见 [agent-gaps.md](agent-gaps.md) 的汇总表。
 
 ## 八个对标对象
 

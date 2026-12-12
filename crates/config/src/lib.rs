@@ -584,6 +584,44 @@ impl ModelDefaultConfig {
     }
 }
 
+/// One model published by a custom platform.
+///
+/// The id is what is sent on the wire; `name` is display only and may be empty.
+/// Keeping the pair lets a gateway expose an opaque model id with a readable
+/// label without inventing an id the upstream will reject.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CustomModelConfig {
+    pub id: String,
+    pub name: String,
+}
+
+/// A user-defined OpenAI/Anthropic-compatible platform.
+///
+/// This is deliberately separate from [`subscription::SubscriptionLine`]: the
+/// built-in catalogue is compiled in and may carry OAuth endpoints, while a
+/// custom platform is operator data with a stable id, an endpoint, a wire
+/// dialect and at most one credential reference. The id enters config,
+/// sessions and token-file names, so it is validated but never rewritten.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CustomProviderConfig {
+    /// Stable lowercase id; `config.provider` uses this spelling.
+    pub id: String,
+    /// Human label for the settings panel.
+    pub label: String,
+    /// Wire dialect: `openai`, `responses` or `anthropic`.
+    pub api: String,
+    /// Endpoint base, with the path the upstream expects (`/v1`, ...).
+    pub base_url: String,
+    /// Optional environment variable holding the key. Empty means the key is
+    /// stored in the token file, or the process-wide environment variable is
+    /// used when neither is present.
+    pub api_key_env: String,
+    /// At least one model the endpoint accepts.
+    pub models: Vec<CustomModelConfig>,
+}
+
 /// User-level configuration stored in `$AGENT_EVOLUTION_HOME/config.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -600,6 +638,10 @@ pub struct Config {
     /// Provider base URL. Empty falls back to `AGENT_EVOLUTION_BASE_URL`, then a
     /// preset's endpoint, then the OpenAI default.
     pub base_url: String,
+    /// Operator-defined platforms. Built-in subscription lines stay compiled in;
+    /// these add gateways and company endpoints that are not in the catalogue.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub custom_providers: Vec<CustomProviderConfig>,
     /// Optional PEM file holding extra CA roots (for example a private CA) for
     /// the LLM HTTPS client. Absent means the pinned public bundle only.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1108,6 +1150,7 @@ impl Config {
             model: String::new(),
             provider: String::new(),
             base_url: String::new(),
+            custom_providers: Vec::new(),
             ca_file: None,
             data_dir: home,
             sandbox: SANDBOX_WORKSPACE_WRITE.to_string(),
@@ -1136,6 +1179,24 @@ impl Config {
             oauth: OAuthConfig::default(),
             fallback: Vec::new(),
         }
+    }
+
+    /// The custom platform with this exact id, if the operator defined one.
+    pub fn custom_provider(&self, id: &str) -> Option<&CustomProviderConfig> {
+        let id = id.trim();
+        if id.is_empty() {
+            return None;
+        }
+        self.custom_providers
+            .iter()
+            .find(|provider| provider.id == id)
+    }
+
+    /// The wire dialect a custom platform speaks, in `config.provider` spelling.
+    pub fn custom_provider_api(&self, id: &str) -> Option<&str> {
+        self.custom_provider(id)
+            .map(|provider| provider.api.trim())
+            .filter(|api| !api.is_empty())
     }
 
     /// The defaults row for one exact model id, if the operator saved one.
@@ -1229,6 +1290,9 @@ impl Config {
         }
         if let Some(v) = raw.base_url {
             self.base_url = v;
+        }
+        if let Some(v) = raw.custom_providers {
+            self.custom_providers = v;
         }
         if let Some(v) = raw.ca_file {
             self.ca_file = Some(v);
@@ -1410,6 +1474,147 @@ impl Config {
                 "config: memory.embedding needs both endpoint and model, or neither",
             ));
         }
+        let mut custom_ids = std::collections::BTreeSet::new();
+        for (index, custom) in self.custom_providers.iter().enumerate() {
+            let id = custom.id.trim();
+            let id_ok = !id.is_empty()
+                && id.len() <= 64
+                && id
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+                && id
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+            if !id_ok {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!(
+                        "config: customProviders[{index}].id must be 1..=64 lowercase ASCII letters, digits, '-' or '_'"
+                    ),
+                ));
+            }
+            if custom.id != id {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!("config: customProviders[{index}].id cannot have surrounding spaces"),
+                ));
+            }
+            if subscription::find(id).is_some()
+                || matches!(
+                    id,
+                    "openai"
+                        | "openai-compatible"
+                        | "anthropic"
+                        | "claude"
+                        | "gemini"
+                        | "google"
+                        | "responses"
+                        | "openai-responses"
+                        | "codex"
+                        | "openai-codex"
+                        | "github-copilot"
+                        | "copilot"
+                )
+            {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!(
+                        "config: customProviders[{index}].id {id:?} collides with a built-in line"
+                    ),
+                ));
+            }
+            if !custom_ids.insert(id.to_string()) {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!("config: customProviders names {id:?} twice"),
+                ));
+            }
+            if custom.label.trim().is_empty() {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!("config: customProviders[{index}].label is empty"),
+                ));
+            }
+            let api = custom.api.trim().to_ascii_lowercase();
+            if !matches!(api.as_str(), "openai" | "responses" | "anthropic") {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!(
+                        "config: customProviders[{index}].api {api:?} must be openai, responses or anthropic"
+                    ),
+                ));
+            }
+            let url = custom.base_url.trim();
+            if url.is_empty()
+                || (!url.starts_with("https://")
+                    && !url.starts_with("http://127.0.0.1")
+                    && !url.starts_with("http://localhost"))
+                || url.chars().any(char::is_control)
+                || url.chars().any(char::is_whitespace)
+            {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!(
+                        "config: customProviders[{index}].baseUrl must be https (or loopback for a local test server)"
+                    ),
+                ));
+            }
+            if !custom.api_key_env.trim().is_empty()
+                && !custom
+                    .api_key_env
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!(
+                        "config: customProviders[{index}].apiKeyEnv {:?} is not an environment variable name",
+                        custom.api_key_env
+                    ),
+                ));
+            }
+            if custom.models.is_empty() {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!("config: customProviders[{index}] needs at least one model"),
+                ));
+            }
+            let mut model_ids = std::collections::BTreeSet::new();
+            for (model_index, model) in custom.models.iter().enumerate() {
+                let model_id = model.id.trim();
+                if model_id.is_empty() {
+                    return Err(Error::new(
+                        ErrorKind::Invalid,
+                        format!(
+                            "config: customProviders[{index}].models[{model_index}].id is empty"
+                        ),
+                    ));
+                }
+                if model.id != model_id {
+                    return Err(Error::new(
+                        ErrorKind::Invalid,
+                        format!(
+                            "config: customProviders[{index}].models[{model_index}].id cannot have surrounding spaces"
+                        ),
+                    ));
+                }
+                if !model_ids.insert(model_id.to_string()) {
+                    return Err(Error::new(
+                        ErrorKind::Invalid,
+                        format!("config: customProviders[{index}] names model {model_id:?} twice"),
+                    ));
+                }
+                if model.name.chars().any(char::is_control) {
+                    return Err(Error::new(
+                        ErrorKind::Invalid,
+                        format!(
+                            "config: customProviders[{index}].models[{model_index}].name contains a control character"
+                        ),
+                    ));
+                }
+            }
+        }
         let provider = self.provider.trim().to_ascii_lowercase();
         let legacy_provider = matches!(
             provider.as_str(),
@@ -1426,11 +1631,14 @@ impl Config {
                 | "github-copilot"
                 | "copilot"
         );
-        if !legacy_provider && subscription::find(&provider).is_none() {
+        if !legacy_provider
+            && subscription::find(&provider).is_none()
+            && !custom_ids.contains(&provider)
+        {
             return Err(Error::new(
                 ErrorKind::Invalid,
                 format!(
-                    "config: invalid provider {provider:?} (want openai|anthropic|gemini|responses|codex or a built-in subscription id)"
+                    "config: invalid provider {provider:?} (want openai|anthropic|gemini|responses|codex or a customProviders id)"
                 ),
             ));
         }
@@ -1521,7 +1729,7 @@ impl Config {
             ));
         }
         if self.oauth.is_configured() {
-            validate_oauth(&self.oauth.resolved())?;
+            validate_oauth(&self.oauth.resolved(), &custom_ids)?;
         }
         if self.subagent.max_depth < 0 {
             return Err(Error::new(
@@ -2084,9 +2292,13 @@ impl Config {
 /// The endpoint check is deliberately about transport, not reachability: a
 /// token over plain HTTP would leak the refresh token, so only loopback may use
 /// it (a local test server). A hosted provider must be HTTPS.
-fn validate_oauth(oauth: &OAuthConfig) -> Result<()> {
+fn validate_oauth(
+    oauth: &OAuthConfig,
+    custom_ids: &std::collections::BTreeSet<String>,
+) -> Result<()> {
     let preset = oauth.preset_name();
     let line = subscription::find(&preset);
+    let custom_api_key = custom_ids.contains(&preset);
     if !oauth.account.trim().is_empty() {
         if oauth.account != oauth.account.trim() {
             return Err(Error::new(
@@ -2109,23 +2321,24 @@ fn validate_oauth(oauth: &OAuthConfig) -> Result<()> {
                 "config: oauth.account cannot be combined with oauth.tokenFile",
             ));
         }
-        if line.is_none() {
+        if line.is_none() && !custom_api_key {
             return Err(Error::new(
                 ErrorKind::Invalid,
-                "config: oauth.account requires a built-in oauth.preset",
+                "config: oauth.account requires a custom provider",
             ));
         }
     }
-    if line.is_none() && !preset.is_empty() {
+    if line.is_none() && !preset.is_empty() && !custom_api_key {
         return Err(Error::new(
             ErrorKind::Invalid,
             format!(
-                "config: oauth.preset {preset:?} is unknown (want a built-in subscription id such as anthropic|openai-codex|kimi|workbuddy|relayone|qianwen-token-plan)"
+                "config: oauth.preset {preset:?} is unknown (the built-in subscription catalogue is retired; use a customProviders id)"
             ),
         ));
     }
     let workbuddy = line.is_some_and(|line| line.auth == subscription::AuthKind::WorkBuddy);
-    let api_key_preset = line.is_some_and(subscription::SubscriptionLine::is_api_key);
+    let api_key_preset =
+        custom_api_key || line.is_some_and(subscription::SubscriptionLine::is_api_key);
     let glm_flow = preset.starts_with("glm-coding-plan") && !api_key_preset;
     if oauth.client_id.trim().is_empty()
         && preset != "openrouter"
@@ -2340,6 +2553,7 @@ struct RawConfig {
     model: Option<String>,
     provider: Option<String>,
     base_url: Option<String>,
+    custom_providers: Option<Vec<CustomProviderConfig>>,
     ca_file: Option<String>,
     data_dir: Option<String>,
     sandbox: Option<String>,

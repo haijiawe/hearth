@@ -752,6 +752,7 @@ fn every_control_post_checks_origin_before_it_starts_anything() {
 
     let prompt = format!("/api/sessions/{parent}/subagents/agent-child/prompt");
     let interrupt = format!("/api/sessions/{parent}/subagents/agent-child/interrupt");
+    let compact = format!("/api/sessions/{parent}/compact");
     for (path, body) in [
         (prompt.as_str(), Some(json!({"text": "hello"}))),
         (interrupt.as_str(), None),
@@ -761,6 +762,12 @@ fn every_control_post_checks_origin_before_it_starts_anything() {
             Some(json!({"team": "reviewers"})),
         ),
         ("/api/teams/reviewers-20261203-120000/stop", None),
+        ("/api/skills/gate-skill/enable", None),
+        ("/api/skills/gate-skill/disable", None),
+        ("/api/mcp/gate-mcp/enable", None),
+        ("/api/mcp/gate-mcp/disable", None),
+        ("/api/mcp/gate-mcp/remove", None),
+        (compact.as_str(), None),
     ] {
         let (status, bytes) = fixture.api_without_origin("POST", path, body.as_ref());
         assert_eq!(status, 403, "{path}: {}", String::from_utf8_lossy(&bytes));
@@ -774,6 +781,24 @@ fn every_control_post_checks_origin_before_it_starts_anything() {
         .expect("dispatches")
         .is_empty());
     assert!(fixture.admin.stops.lock().expect("stops").is_empty());
+    assert!(fixture
+        .admin
+        .skill_toggles
+        .lock()
+        .expect("skill toggles")
+        .is_empty());
+    assert!(fixture
+        .admin
+        .mcp_toggles
+        .lock()
+        .expect("mcp toggles")
+        .is_empty());
+    assert!(fixture
+        .admin
+        .mcp_removes
+        .lock()
+        .expect("mcp removes")
+        .is_empty());
     assert!(!fixture
         .data_dir
         .join("sessions")

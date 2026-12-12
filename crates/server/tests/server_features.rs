@@ -2204,6 +2204,126 @@ fn command_route_records_one_row_and_refuses_unknown_or_replayed_keys() {
 }
 
 #[test]
+fn feedback_route_records_one_verdict_on_an_assistant_message() {
+    let fixture = Fixture::default();
+    let workspace = fixture.data_dir().join("feedback-ws");
+    let session = fixture.create_session(&workspace);
+    fixture.append(
+        &session,
+        EventType::ASSISTANT_MESSAGE,
+        1,
+        json!({ "text": "the answer" }),
+    );
+    let rows: Vec<Value> = fs::read_to_string(fixture.server.path(&session))
+        .expect("session log")
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).expect("log row"))
+        .collect();
+    let target = rows
+        .iter()
+        .find(|row| row["type"] == "assistant/message")
+        .and_then(|row| row["seq"].as_u64())
+        .expect("assistant seq");
+    let path = format!("/api/sessions/{session}/feedback");
+
+    let (status, _, bytes) = fixture.api(
+        "POST",
+        &path,
+        Some(&json!({ "targetSeq": target, "rating": "dislike", "note": "missing a step" })),
+        &[("Idempotency-Key", "feedback-1")],
+    );
+    assert_eq!(status, 201, "{}", String::from_utf8_lossy(&bytes));
+    let answer: Value = serde_json::from_slice(&bytes).expect("feedback response");
+    assert_eq!(answer["targetSeq"], target);
+    assert_eq!(answer["rating"], "dislike");
+    let seq = answer["seq"].as_u64().expect("feedback seq");
+    let recorded: Vec<Value> = fs::read_to_string(fixture.server.path(&session))
+        .expect("session log")
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).expect("log row"))
+        .filter(|row: &Value| row["type"] == "feedback/record")
+        .collect();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0]["seq"], seq);
+    assert_eq!(recorded[0]["payload"]["targetSeq"], target);
+    assert_eq!(recorded[0]["payload"]["rating"], "dislike");
+    assert_eq!(recorded[0]["payload"]["note"], "missing a step");
+
+    let (status, _, bytes) = fixture.api(
+        "POST",
+        &path,
+        Some(&json!({ "targetSeq": target, "rating": "dislike" })),
+        &[("Idempotency-Key", "feedback-1")],
+    );
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+    assert_eq!(
+        fs::read_to_string(fixture.server.path(&session))
+            .expect("session log")
+            .lines()
+            .filter(|line| line.contains("\"feedback/record\""))
+            .count(),
+        1,
+        "a replay may not append a second feedback row"
+    );
+
+    // A target that is not an assistant message is refused before any append.
+    let (status, _, _) = fixture.api(
+        "POST",
+        &path,
+        Some(&json!({ "targetSeq": 1, "rating": "like" })),
+        &[("Idempotency-Key", "feedback-2")],
+    );
+    assert_eq!(status, 422);
+    let (status, _, _) = fixture.api(
+        "POST",
+        &path,
+        Some(&json!({ "targetSeq": 999, "rating": "like" })),
+        &[("Idempotency-Key", "feedback-3")],
+    );
+    assert_eq!(status, 404);
+    let (status, _, _) = fixture.api(
+        "POST",
+        &path,
+        Some(&json!({ "targetSeq": target, "rating": "meh" })),
+        &[("Idempotency-Key", "feedback-4")],
+    );
+    assert_eq!(status, 422);
+}
+
+#[test]
+fn log_route_returns_the_raw_session_file_and_compact_needs_a_runner() {
+    let fixture = Fixture::default();
+    let workspace = fixture.data_dir().join("log-ws");
+    let session = fixture.create_session(&workspace);
+    let path = format!("/api/sessions/{session}/log");
+    let (status, headers, bytes) = fixture.api("GET", &path, None, &[]);
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+    let body = String::from_utf8(bytes).expect("utf8 log");
+    assert!(body.contains("session/start"));
+    assert!(
+        headers.iter().any(
+            |(name, value)| name.eq_ignore_ascii_case("Content-Disposition")
+                && value.contains(&format!("{session}.jsonl"))
+        ),
+        "the download must name the session file"
+    );
+
+    // A fixture session starts read-only, and compaction writes a summary: the
+    // gate must answer before the missing runner is even consulted.
+    let (status, _, _) = fixture.api(
+        "POST",
+        &format!("/api/sessions/{session}/compact"),
+        Some(&json!({})),
+        &[],
+    );
+    assert_eq!(status, 403);
+    let (status, _, _) = fixture.api("GET", "/api/sessions/not-a-session/log", None, &[]);
+    assert_eq!(status, 404);
+}
+
+#[test]
 fn a_future_version_fails_the_whole_list_instead_of_being_omitted() {
     let fixture = Fixture::default();
     let workspace = unique_dir("future-version-workspace");

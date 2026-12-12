@@ -199,12 +199,18 @@ pub struct Snapshot {
     /// existed keeps its bytes.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub workbench: String,
-    /// The approval mode the session started under, folded from
-    /// `session/start.approve`. Empty means the log recorded none; the process
-    /// that starts the next turn decides. Skipped when empty so every golden
-    /// snapshot taken before this member existed keeps its bytes.
+    /// The approval mode in force, folded from `session/start.approve` and then
+    /// every `session/approve` in order. Empty means the log recorded none; the
+    /// process that starts the next turn decides. Skipped when empty so every
+    /// golden snapshot taken before this member existed keeps its bytes.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub approve: String,
+    /// The sandbox mode in force, folded from `session/start.sandbox` and then
+    /// every `sandbox/mode` in order. Empty means the log recorded none; the
+    /// process that starts the next turn decides. Skipped when empty so every
+    /// golden snapshot taken before this member existed keeps its bytes.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sandbox: String,
     /// The title the operator gave this session, from the **last**
     /// `session/renamed` row (events-v1 §4.0.18).
     ///
@@ -241,6 +247,7 @@ struct SessionStartPayload {
     profile: String,
     workbench: String,
     approve: String,
+    sandbox: String,
 }
 
 /// `workbench/switch` (events-v1 §4.0.14). Only `workbench` is folded: `from`
@@ -250,6 +257,21 @@ struct SessionStartPayload {
 #[serde(default)]
 struct WorkbenchSwitchPayload {
     workbench: String,
+}
+
+/// `session/approve` (events-v1 §4.0.20). Same split as the pack switch: only
+/// the mode now in force is folded; `from` belongs to the transition.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct SessionApprovePayload {
+    approve: String,
+}
+
+/// `sandbox/mode` (events-v1 §4.0.23). Same split: only the mode now in force.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct SandboxModePayload {
+    sandbox: String,
 }
 
 /// `session/renamed` (events-v1 §4.0.18).
@@ -404,6 +426,7 @@ pub struct Projection {
     profile: String,
     workbench: String,
     approve: String,
+    sandbox: String,
     renamed_to: String,
     cwd: String,
     ended: bool,
@@ -490,6 +513,9 @@ impl Projection {
                 if !payload.approve.is_empty() {
                     self.approve = payload.approve;
                 }
+                if !payload.sandbox.is_empty() {
+                    self.sandbox = payload.sandbox;
+                }
             }
             "session/renamed" => {
                 let payload: SessionRenamedPayload = decode(event)?;
@@ -508,6 +534,22 @@ impl Projection {
                 // pack the session really is running.
                 if !payload.workbench.is_empty() {
                     self.workbench = payload.workbench;
+                }
+            }
+            "session/approve" => {
+                let payload: SessionApprovePayload = decode(event)?;
+                // The last row wins. An empty value is not a mode, so it is
+                // ignored instead of erasing the decision already in force.
+                if !payload.approve.is_empty() {
+                    self.approve = payload.approve;
+                }
+            }
+            "sandbox/mode" => {
+                let payload: SandboxModePayload = decode(event)?;
+                // Same rule as the approval row: an empty value names no
+                // containment, so it must not erase the one in force.
+                if !payload.sandbox.is_empty() {
+                    self.sandbox = payload.sandbox;
                 }
             }
             "session/end" => {
@@ -818,6 +860,7 @@ impl Projection {
             profile: self.profile.clone(),
             workbench: self.workbench.clone(),
             approve: self.approve.clone(),
+            sandbox: self.sandbox.clone(),
             renamed_to: self.renamed_to.clone(),
             cwd: self.cwd.clone(),
             ended: self.ended,
@@ -845,6 +888,7 @@ impl Projection {
             profile: self.profile,
             workbench: self.workbench,
             approve: self.approve,
+            sandbox: self.sandbox,
             renamed_to: self.renamed_to,
             cwd: self.cwd,
             ended: self.ended,

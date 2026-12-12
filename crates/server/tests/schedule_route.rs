@@ -207,6 +207,10 @@ fn posting_a_task_writes_it_and_returns_the_same_report_as_get() {
     assert_eq!(task["prompt"], "read the inbox");
     assert_eq!(task["rule"], "FREQ=DAILY;BYHOUR=9;BYMINUTE=0");
     assert_eq!(task["target"], "s_01jya7c9q3r5t7v9w1x3y5zz");
+    assert_eq!(
+        task["sandbox"], "workspace-write",
+        "an add without a sandbox gets the confined mode"
+    );
     assert!(task["nextMs"].is_i64(), "{report}");
     assert_eq!(report["diagnostics"], json!([]));
 

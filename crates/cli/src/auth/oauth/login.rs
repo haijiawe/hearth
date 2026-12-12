@@ -116,7 +116,7 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
     let Some(runtime) = Runtime::from_config(&cfg) else {
         let _ = writeln!(
             stderr,
-            "agent-evolution auth: oauth is not configured; set oauth.preset to a built-in subscription id or fill oauth.clientId/oauth.tokenUrl/oauth.authorizeUrl in config.json"
+            "agent-evolution auth: oauth is not configured; set oauth.preset to a customProviders id or fill oauth.clientId/oauth.tokenUrl/oauth.authorizeUrl in config.json"
         );
         return EXIT_FAILURE;
     };
@@ -276,7 +276,7 @@ pub fn save_token_for(cfg: &Config, token: &StoredToken) -> std::result::Result<
 /// `config.json`, returned by a route, or included in an error.
 pub fn save_api_key(cfg: &Config, provider: &str, key: &str) -> std::result::Result<(), String> {
     let line = agent_evolution_config::subscription::find(provider)
-        .ok_or_else(|| format!("{provider} is not a built-in subscription line"))?;
+        .ok_or_else(|| format!("{provider} is not a configured custom provider"))?;
     if !line.is_api_key() {
         return Err(format!("{} is not an API-key line", line.id));
     }
@@ -289,6 +289,49 @@ pub fn save_api_key(cfg: &Config, provider: &str, key: &str) -> std::result::Res
         base_url: line.base_url.to_string(),
         ..StoredToken::default()
     })
+}
+
+/// Store a key for an operator-defined platform. Unlike a compiled-in line,
+/// the platform has no static `SubscriptionLine`; its id and endpoint come from
+/// config. The token file still records the endpoint so a later edit of the
+/// platform cannot silently reuse this key against a different host.
+pub fn save_custom_api_key(
+    cfg: &Config,
+    provider: &str,
+    key: &str,
+    base_url: &str,
+) -> std::result::Result<(), String> {
+    let provider = provider.trim();
+    if provider.is_empty() {
+        return Err("custom provider id is empty".to_string());
+    }
+    if key.trim().is_empty() {
+        return Err("API key is empty".to_string());
+    }
+    if key.len() > 16_384 {
+        return Err("API key is too long".to_string());
+    }
+    if key.chars().any(char::is_control) {
+        return Err("API key contains a control character".to_string());
+    }
+    let runtime = Runtime::from_config(cfg)
+        .ok_or_else(|| "oauth is not configured for this line".to_string())?;
+    runtime.save_token(&StoredToken {
+        access_token: key.to_string(),
+        token_type: "Bearer".to_string(),
+        preset: provider.to_string(),
+        base_url: base_url.trim().to_string(),
+        ..StoredToken::default()
+    })
+}
+
+/// Remove the token file for a custom provider. This is deliberately separate
+/// from deleting the config row: a failed config write must not erase a working
+/// credential first.
+pub fn remove_custom_api_key(cfg: &Config, _provider: &str) -> std::result::Result<usize, String> {
+    let runtime = Runtime::from_config(cfg)
+        .ok_or_else(|| "oauth is not configured for this line".to_string())?;
+    runtime.remove_tokens()
 }
 
 /// The preset recorded in the current token file, if it holds a token. This
@@ -454,7 +497,7 @@ pub(super) fn login_api_key_value(
     }
     let preset = runtime.preset();
     let Some(line) = agent_evolution_config::subscription::find(&preset) else {
-        return Err(format!("{preset} is not a built-in subscription line"));
+        return Err(format!("{preset} is not a configured custom provider"));
     };
     if !line.is_api_key() {
         return Err(format!(

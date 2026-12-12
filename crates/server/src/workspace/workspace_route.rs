@@ -27,6 +27,7 @@
 //! canonicalised prefix check, because a symlink inside the workspace can point
 //! outside it.
 
+use std::collections::VecDeque;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -119,6 +120,32 @@ pub struct Listing {
     pub path: String,
     pub entries: Vec<Entry>,
 }
+
+/// One path an `@` menu can offer: a file or a directory, never a guess.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathHit {
+    pub path: String,
+    pub name: String,
+    pub kind: &'static str,
+}
+
+/// What `GET /files?q=` answers. `truncated` is a fact: the walk hit a cap,
+/// so "no more matches" and "we stopped looking" do not wear the same sentence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathSearch {
+    pub query: String,
+    pub hits: Vec<PathHit>,
+    pub visited: usize,
+    pub truncated: bool,
+}
+
+/// Bounds for the `@` path index. The menu is a picker, not an export: a
+/// workspace with fifty thousand files must still answer before a keystroke
+/// feels late.
+pub const SEARCH_PATH_MAX_DEPTH: usize = 8;
+pub const SEARCH_PATH_MAX_VISITED: usize = 4_000;
+pub const SEARCH_PATH_LIMIT_DEFAULT: usize = 20;
+pub const SEARCH_PATH_LIMIT_MAX: usize = 50;
 
 /// What `GET /file` answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -424,6 +451,175 @@ pub fn list_dir(workspace: &str, relative: &str) -> Result<Listing, Problem> {
         path: clean,
         entries: out,
     })
+}
+
+/// Search the workspace tree by path, for the composer's `@` menu.
+///
+/// This is deliberately a path search, not a content search: typing `@comp`
+/// should offer `src/components/Composer.tsx` before it offers every file that
+/// happens to mention the word. The walk is breadth-first so a shallow match
+/// beats a deep one, and it never follows a symlink: a reference must name a
+/// path inside the workspace the session was started in.
+pub fn search_paths(workspace: &str, query: &str, limit: usize) -> Result<PathSearch, Problem> {
+    let needle = query.trim();
+    if needle.is_empty() {
+        return Err(Problem::EmptyQuery);
+    }
+    let root = fs::canonicalize(workspace).map_err(|_| Problem::NotFound)?;
+    let limit = limit.clamp(1, SEARCH_PATH_LIMIT_MAX);
+    let lower = needle.to_lowercase();
+
+    let mut queue: VecDeque<(PathBuf, usize)> = VecDeque::from([(root.clone(), 0)]);
+    let mut candidates: Vec<(u8, usize, PathHit)> = Vec::new();
+    let mut visited = 0usize;
+    let mut truncated = false;
+
+    while let Some((dir, depth)) = queue.pop_front() {
+        if depth > SEARCH_PATH_MAX_DEPTH {
+            truncated = true;
+            continue;
+        }
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            // A directory we cannot read is not a failed search; it is one
+            // branch the index could not see. The caller gets the rest.
+            Err(_) => continue,
+        };
+        for entry in entries.flatten() {
+            if visited >= SEARCH_PATH_MAX_VISITED {
+                truncated = true;
+                break;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if search_skips(&name) {
+                continue;
+            }
+            let file_type = match entry.file_type() {
+                Ok(file_type) => file_type,
+                Err(_) => continue,
+            };
+            // Do not follow links. A link may point outside the canonical
+            // root, and a picker that offers it would widen the session.
+            if file_type.is_symlink() {
+                continue;
+            }
+            let kind = if file_type.is_dir() {
+                "dir"
+            } else if file_type.is_file() {
+                "file"
+            } else {
+                continue;
+            };
+            visited += 1;
+            let path = entry.path();
+            let relative = path
+                .strip_prefix(&root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if relative.is_empty() {
+                continue;
+            }
+            let name_lower = name.to_lowercase();
+            let path_lower = relative.to_lowercase();
+            if let Some(rank) = path_match_rank(&lower, &name_lower, &path_lower) {
+                candidates.push((
+                    rank,
+                    relative.len(),
+                    PathHit {
+                        path: relative,
+                        name,
+                        kind,
+                    },
+                ));
+            }
+            if kind == "dir" && depth < SEARCH_PATH_MAX_DEPTH {
+                queue.push_back((path, depth + 1));
+            }
+        }
+        if truncated && visited >= SEARCH_PATH_MAX_VISITED {
+            break;
+        }
+    }
+
+    // Exact name, prefix, then shallow path; the same path sorts the same way
+    // on every keystroke so the highlighted row does not jump around.
+    candidates.sort_by(|left, right| {
+        left.0
+            .cmp(&right.0)
+            .then_with(|| left.1.cmp(&right.1))
+            .then_with(|| left.2.path.cmp(&right.2.path))
+    });
+    let total = candidates.len();
+    let hits: Vec<PathHit> = candidates
+        .into_iter()
+        .take(limit)
+        .map(|(_, _, hit)| hit)
+        .collect();
+    Ok(PathSearch {
+        query: needle.to_string(),
+        hits,
+        visited,
+        truncated: truncated || total > limit,
+    })
+}
+
+/// Rank one candidate against a lowercased query. `None` means no match.
+fn path_match_rank(query: &str, name: &str, path: &str) -> Option<u8> {
+    if name == query {
+        Some(0)
+    } else if name.starts_with(query) {
+        Some(1)
+    } else if path.starts_with(query) {
+        Some(2)
+    } else if name.contains(query) {
+        Some(3)
+    } else if path.contains(query) {
+        Some(4)
+    } else {
+        None
+    }
+}
+
+/// Names the path index never walks. This is broader than `is_noise` because a
+/// picker wants source, not build output; the editor still lists these folders
+/// if a person explicitly opens them.
+fn search_skips(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    matches!(
+        name,
+        ".git"
+            | ".hg"
+            | ".svn"
+            | "target"
+            | "node_modules"
+            | "dist"
+            | "build"
+            | "coverage"
+            | ".next"
+            | ".turbo"
+            | ".cache"
+            | "vendor"
+    ) || lower.starts_with("dist-")
+        || lower.starts_with("dist.")
+        || lower.starts_with("build-")
+        || lower.starts_with("target-")
+        || lower.starts_with("target.")
+}
+
+impl PathSearch {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "query": self.query,
+            "visited": self.visited,
+            "truncated": self.truncated,
+            "entries": self.hits.iter().map(|hit| json!({
+                "path": hit.path,
+                "name": hit.name,
+                "kind": hit.kind,
+            })).collect::<Vec<_>>(),
+        })
+    }
 }
 
 /// Read one file of the workspace as text.
@@ -1914,5 +2110,47 @@ mod tests {
         }
         let found = search(root.to_str().expect("utf8"), "NEEDLE", MAX_MATCHES).expect("search");
         assert!(found.hits.is_empty(), "{:?}", found.hits);
+    }
+
+    #[test]
+    fn a_path_search_ranks_an_exact_name_before_a_longer_path() {
+        let root = scratch("path-search-rank");
+        fs::create_dir_all(root.join("web/src/morrow")).expect("dirs");
+        fs::write(root.join("web/src/morrow/MorrowComposer.tsx"), "x").expect("file");
+        fs::write(root.join("MorrowComposer.tsx"), "x").expect("file");
+        let found = search_paths(root.to_str().expect("utf8"), "MorrowComposer.tsx", 20)
+            .expect("path search");
+        assert_eq!(found.hits[0].path, "MorrowComposer.tsx");
+        assert!(found
+            .hits
+            .iter()
+            .all(|hit| hit.path.contains("MorrowComposer")));
+    }
+
+    #[test]
+    fn a_path_search_skips_build_output_and_says_when_it_stopped() {
+        let root = scratch("path-search-noise");
+        fs::create_dir_all(root.join("target/debug")).expect("dirs");
+        fs::create_dir_all(root.join("dist-old-1")).expect("dirs");
+        fs::write(root.join("target/debug/Needle.rs"), "x").expect("file");
+        fs::write(root.join("dist-old-1/Needle.rs"), "x").expect("file");
+        fs::write(root.join("Needle.rs"), "x").expect("file");
+        fs::write(root.join("Needle.bak.rs"), "x").expect("file");
+        let found = search_paths(root.to_str().expect("utf8"), "Needle", 1).expect("path search");
+        assert_eq!(found.hits.len(), 1);
+        assert_eq!(found.hits[0].path, "Needle.rs");
+        assert!(
+            found.truncated,
+            "more matches than the limit must be stated"
+        );
+    }
+
+    #[test]
+    fn an_empty_path_search_is_refused() {
+        let root = scratch("path-search-empty");
+        assert_eq!(
+            search_paths(root.to_str().expect("utf8"), "  ", 20),
+            Err(Problem::EmptyQuery)
+        );
     }
 }

@@ -19,7 +19,7 @@
 use serde::{Deserialize, Serialize};
 
 use agent_evolution_core::ErrorKind;
-use agent_evolution_schedule::{parse_rule, Registry, Task};
+use agent_evolution_schedule::{parse_rule, Registry, Task, DEFAULT_SANDBOX};
 
 /// One row of the answer: the task as stored, plus the next instant the rule
 /// produces. `nextMs` is `null` when the rule has no further occurrence --
@@ -40,6 +40,9 @@ pub struct Row {
     pub paused: bool,
     /// A queued manual run, in epoch milliseconds, or `null` when none is owed.
     pub run_requested_ms: Option<i64>,
+    /// The sandbox fixed when the task was created; a later global default does
+    /// not change it.
+    pub sandbox: String,
 }
 
 /// The whole `GET /api/schedules` answer.
@@ -69,6 +72,10 @@ pub struct AddRequest {
     /// same anchor the CLI chooses when `--start` is absent.
     #[serde(default)]
     pub start_ms: Option<i64>,
+    /// Sandbox the task will use. Missing means `workspace-write`: an unattended
+    /// turn gets the confined mode unless the caller explicitly widens it.
+    #[serde(default)]
+    pub sandbox: Option<String>,
 }
 
 /// `PATCH /api/schedules/{id}`: change the parts of one task the operator
@@ -86,6 +93,8 @@ pub struct UpdateRequest {
     pub start_ms: Option<i64>,
     #[serde(default)]
     pub paused: Option<bool>,
+    #[serde(default)]
+    pub sandbox: Option<String>,
 }
 
 /// Why an add/remove could not answer. Kept apart so the HTTP layer can use
@@ -144,6 +153,7 @@ pub fn report(data_dir: &std::path::Path, now_ms: i64) -> Report {
             next_ms,
             paused: task.paused,
             run_requested_ms: task.run_requested_ms,
+            sandbox: task.sandbox,
         });
     }
     // now_ms 只在调用方决定「哪些算到期」时有用；这条路由只报「下一次是什么时候」，
@@ -154,6 +164,12 @@ pub fn report(data_dir: &std::path::Path, now_ms: i64) -> Report {
         path,
         diagnostics,
     }
+}
+
+/// The three mode names the sandbox understands. Kept as text because this
+/// route only stores the choice; the tick is the component that enforces it.
+fn valid_sandbox(mode: &str) -> bool {
+    matches!(mode, "read-only" | "workspace-write" | "full-access")
 }
 
 /// Same shape as `chat::valid_session_id`, and for the same reason: the value
@@ -200,6 +216,21 @@ pub fn add(
         ));
     }
     let mut task = Task::new(rule, prompt, start_ms, now_ms);
+    if let Some(sandbox) = request
+        .sandbox
+        .as_deref()
+        .map(str::trim)
+        .filter(|mode| !mode.is_empty())
+    {
+        if !valid_sandbox(sandbox) {
+            return Err(Problem::Invalid(
+                "sandbox must be read-only, workspace-write or full-access".to_string(),
+            ));
+        }
+        task.sandbox = sandbox.to_string();
+    } else {
+        task.sandbox = DEFAULT_SANDBOX.to_string();
+    }
     if let Some(target) = request
         .target
         .as_deref()
@@ -247,9 +278,11 @@ pub fn update(
         && request.prompt.is_none()
         && request.start_ms.is_none()
         && request.paused.is_none()
+        && request.sandbox.is_none()
     {
         return Err(Problem::Invalid(
-            "a schedule update needs at least one of rule, prompt, startMs or paused".to_string(),
+            "a schedule update needs at least one of rule, prompt, startMs, paused or sandbox"
+                .to_string(),
         ));
     }
     let registry = Registry::open(data_dir.join("schedule"));
@@ -284,6 +317,15 @@ pub fn update(
     }
     if let Some(paused) = request.paused {
         task.paused = paused;
+    }
+    if let Some(sandbox) = request.sandbox.as_deref() {
+        let sandbox = sandbox.trim();
+        if !valid_sandbox(sandbox) {
+            return Err(Problem::Invalid(
+                "sandbox must be read-only, workspace-write or full-access".to_string(),
+            ));
+        }
+        task.sandbox = sandbox.to_string();
     }
     registry
         .save(&tasks)

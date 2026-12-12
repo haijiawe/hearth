@@ -52,6 +52,17 @@ pub struct Line {
     /// readable token or when `oauth.tokenFile` disables account separation.
     #[serde(default)]
     pub accounts: Vec<Account>,
+    /// True for a user-defined platform, not a compiled-in subscription line.
+    #[serde(default)]
+    pub custom: bool,
+    /// Models the custom platform declares. Empty for built-in lines; the live
+    /// catalogue remains a separate request.
+    #[serde(default)]
+    pub models: Vec<String>,
+    /// Environment variable a custom platform references for its key. Empty
+    /// when the key is stored in the token file or the global variable is used.
+    #[serde(default)]
+    pub api_key_env: String,
 }
 
 /// One ordered fallback route from `config.fallback`.
@@ -276,6 +287,27 @@ pub struct CatalogRequest {
     pub account: String,
 }
 
+/// `POST /api/providers/catalog/draft`. Ask a form's *current* address,
+/// protocol and credential for its model catalogue before the platform is
+/// saved. This is what makes "fetch models" work in the add form; it never
+/// writes `config.json`, never persists the key, and never returns it.
+///
+/// `provider` may name an existing line or custom platform so a blank key can
+/// fall back to its stored credential. For a brand-new platform it may be
+/// empty; in that case a temporary row is used only for this request.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DraftCatalogRequest {
+    pub provider: String,
+    /// `openai`, `responses` or `anthropic`.
+    pub api: String,
+    pub base_url: String,
+    /// Dedicated environment variable reference, if the form declares one.
+    pub api_key_env: String,
+    /// Request-only plaintext key. Never serialized back or logged.
+    pub key: String,
+}
+
 /// One model row as the upstream published it. `contextWindowTokens` and
 /// `maxOutputTokens` are zero when the catalogue did not say; `reasoningEfforts`
 /// is empty when no named levels were published; `capabilities` contains only
@@ -371,6 +403,62 @@ pub struct DefaultsReply {
     pub message: String,
 }
 
+/// One model declared by a custom platform.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomModel {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+/// One operator-defined platform, as the settings panel sees it. The key is
+/// never part of this shape; `credential` only says where it was found.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomProvider {
+    pub id: String,
+    pub label: String,
+    /// `openai`, `responses` or `anthropic`.
+    pub api: String,
+    pub base_url: String,
+    #[serde(default)]
+    pub api_key_env: String,
+    #[serde(default)]
+    pub models: Vec<CustomModel>,
+    /// True when this row is the configured provider.
+    pub active: bool,
+    /// Model the running config asks for this platform. Empty when the
+    /// platform is not active.
+    #[serde(default)]
+    pub active_model: String,
+    /// `token-file`, `environment`, `missing` or `global-environment`.
+    pub credential: String,
+}
+
+/// `POST /api/providers/custom`: create or update one custom platform. `id` is
+/// immutable after creation; changing it would orphan sessions and credentials.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CustomProviderRequest {
+    pub id: String,
+    pub label: String,
+    pub api: String,
+    pub base_url: String,
+    pub api_key_env: String,
+    pub models: Vec<CustomModel>,
+}
+
+/// `GET/POST/DELETE /api/providers/custom` response.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomProvidersReply {
+    #[serde(default)]
+    pub providers: Vec<CustomProvider>,
+    pub restart_required: bool,
+    pub message: String,
+}
+
 /// Why a provider write could not be performed. The server maps these onto
 /// HTTP statuses; the CLI never decides a status code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -437,9 +525,44 @@ pub trait Admin: Send + Sync {
     /// Make one small real request to a line and report what the upstream said.
     /// The implementation must not echo a key, token or provider body.
     fn probe(&self, request: ProbeRequest) -> Result<ProbeReply, AdminError>;
+    /// The current custom-platform list, read from config rather than the
+    /// startup snapshot. The default is unavailable for embedded servers.
+    fn custom_providers(&self) -> Result<CustomProvidersReply, AdminError> {
+        Err(AdminError::unavailable(
+            "this server cannot list custom providers",
+        ))
+    }
+    /// Create or update one custom platform. The id is immutable; a caller that
+    /// wants a different id must create a new platform and delete the old one.
+    fn save_custom_provider(
+        &self,
+        request: CustomProviderRequest,
+    ) -> Result<CustomProvidersReply, AdminError> {
+        let _ = request;
+        Err(AdminError::unavailable(
+            "this server cannot edit custom providers",
+        ))
+    }
+    /// Delete one custom platform and its stored credential when it is not the
+    /// running line.
+    fn delete_custom_provider(&self, id: &str) -> Result<CustomProvidersReply, AdminError> {
+        let _ = id;
+        Err(AdminError::unavailable(
+            "this server cannot delete custom providers",
+        ))
+    }
     /// Ask the selected line for its live model catalogue. The implementation
     /// must not cache a stale table or fill missing metadata with guesses.
     fn catalog(&self, request: CatalogRequest) -> Result<CatalogReply, AdminError>;
+    /// Ask a form's current address/protocol/key for its catalogue without
+    /// saving the platform or the credential. Used by the add/edit panel before
+    /// "save". The default is unavailable for embedded servers.
+    fn catalog_draft(&self, request: DraftCatalogRequest) -> Result<CatalogReply, AdminError> {
+        let _ = request;
+        Err(AdminError::unavailable(
+            "this server cannot discover models from an unsaved platform",
+        ))
+    }
     /// Save generation defaults for one model. This is a file write, never a
     /// live mutation of the running client.
     fn write_defaults(&self, request: DefaultsRequest) -> Result<DefaultsReply, AdminError>;
@@ -520,6 +643,7 @@ mod tests {
             auth: "oauth".into(),
             active: true,
             accounts: Vec::new(),
+            ..Line::default()
         };
         let json = serde_json::to_string(&line).expect("encode");
         assert!(json.contains("\"active\":true"));

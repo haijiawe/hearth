@@ -8,10 +8,10 @@
 mod common;
 
 use agent_evolution_server::providers_route::{
-    Admin, AdminError, CatalogModel, CatalogReply, CatalogRequest, CurrentModelReply,
-    DefaultsReply, DefaultsRequest, EffortReply, EffortRequest, KeyRequest, ModelDefaults,
-    ModelSwitchReply, Mutation, OAuthRequest, OAuthStart, OAuthStatus, ProbeReply, ProbeRequest,
-    SelectRequest,
+    Admin, AdminError, CatalogModel, CatalogReply, CatalogRequest, CurrentModelReply, CustomModel,
+    CustomProvider, CustomProviderRequest, CustomProvidersReply, DefaultsReply, DefaultsRequest,
+    DraftCatalogRequest, EffortReply, EffortRequest, KeyRequest, ModelDefaults, ModelSwitchReply,
+    Mutation, OAuthRequest, OAuthStart, OAuthStatus, ProbeReply, ProbeRequest, SelectRequest,
 };
 use agent_evolution_server::{ProviderLine, ProviderReport, ProviderRoute};
 use common::Fixture;
@@ -109,6 +109,32 @@ impl Admin for FakeAdmin {
         })
     }
 
+    fn catalog_draft(&self, request: DraftCatalogRequest) -> Result<CatalogReply, AdminError> {
+        Ok(CatalogReply {
+            ok: true,
+            provider: if request.provider.is_empty() {
+                "draft".into()
+            } else {
+                request.provider
+            },
+            account: String::new(),
+            status: 200,
+            latency_ms: 4,
+            models: vec![CatalogModel {
+                id: "draft-model".into(),
+                name: "Draft Model".into(),
+                context_window_tokens: 32_000,
+                max_output_tokens: 4_096,
+                reasoning: false,
+                reasoning_efforts: Vec::new(),
+                capabilities: vec!["tools".into()],
+                configured: false,
+            }],
+            truncated: false,
+            message: "draft".into(),
+        })
+    }
+
     fn select_model(&self, model: &str) -> Result<ModelSwitchReply, AdminError> {
         Ok(ModelSwitchReply {
             model: model.trim().into(),
@@ -153,6 +179,59 @@ impl Admin for FakeAdmin {
             effort: request.effort,
             applied: true,
             message: "effort set".into(),
+        })
+    }
+
+    fn custom_providers(&self) -> Result<CustomProvidersReply, AdminError> {
+        Ok(CustomProvidersReply {
+            providers: vec![CustomProvider {
+                id: "company-gateway".into(),
+                label: "公司网关".into(),
+                api: "openai".into(),
+                base_url: "https://gateway.example.com/v1".into(),
+                api_key_env: String::new(),
+                models: vec![CustomModel {
+                    id: "deepseek-chat".into(),
+                    name: "DeepSeek Chat".into(),
+                }],
+                active: false,
+                active_model: String::new(),
+                credential: "missing".into(),
+            }],
+            restart_required: true,
+            message: "from config".into(),
+        })
+    }
+
+    fn save_custom_provider(
+        &self,
+        request: CustomProviderRequest,
+    ) -> Result<CustomProvidersReply, AdminError> {
+        Ok(CustomProvidersReply {
+            providers: vec![CustomProvider {
+                id: request.id,
+                label: request.label,
+                api: request.api,
+                base_url: request.base_url,
+                api_key_env: request.api_key_env,
+                models: request.models,
+                active: false,
+                active_model: String::new(),
+                credential: "missing".into(),
+            }],
+            restart_required: true,
+            message: "saved".into(),
+        })
+    }
+
+    fn delete_custom_provider(&self, id: &str) -> Result<CustomProvidersReply, AdminError> {
+        if id != "company-gateway" {
+            return Err(AdminError::not_found("no such custom platform"));
+        }
+        Ok(CustomProvidersReply {
+            providers: Vec::new(),
+            restart_required: true,
+            message: "deleted".into(),
         })
     }
 }
@@ -204,6 +283,7 @@ fn snapshot() -> ProviderReport {
                     active: true,
                 },
             ],
+            ..ProviderLine::default()
         }],
         note: "snapshot".into(),
     }
@@ -283,6 +363,51 @@ fn the_write_routes_refuse_a_get_and_a_missing_body() {
     assert_eq!(status, 405, "{body}");
     let (status, body) = fixture.call("POST", "/api/providers/select", None);
     assert_eq!(status, 422, "{body}");
+}
+
+#[test]
+fn custom_platforms_are_read_created_and_deleted_without_a_secret() {
+    let fixture = Fixture::with(
+        "agent-evolution-providers",
+        "custom",
+        "providers-test",
+        |options| {
+            options.provider_admin = Some(Arc::new(FakeAdmin));
+        },
+    );
+    let (status, body) = fixture.call("GET", "/api/providers/custom", None);
+    assert_eq!(status, 200, "{body}");
+    let value: Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(value["providers"][0]["id"], "company-gateway");
+    assert_eq!(value["providers"][0]["credential"], "missing");
+    assert!(!body.to_ascii_lowercase().contains("sk-"));
+
+    let (status, body) = fixture.call(
+        "POST",
+        "/api/providers/custom",
+        Some(&serde_json::json!({
+            "id": "company-gateway",
+            "label": "公司网关",
+            "api": "openai",
+            "baseUrl": "https://gateway.example.com/v1",
+            "apiKeyEnv": "",
+            "models": [{"id":"deepseek-chat","name":"DeepSeek Chat"}]
+        })),
+    );
+    assert_eq!(status, 200, "{body}");
+    let value: Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(
+        value["providers"][0]["baseUrl"],
+        "https://gateway.example.com/v1"
+    );
+
+    let (status, body) = fixture.call("DELETE", "/api/providers/custom/company-gateway", None);
+    assert_eq!(status, 200, "{body}");
+    let value: Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(value["providers"].as_array().unwrap().len(), 0);
+
+    let (status, body) = fixture.call("DELETE", "/api/providers/custom/missing", None);
+    assert_eq!(status, 404, "{body}");
 }
 
 #[test]
@@ -383,6 +508,39 @@ fn a_catalog_is_a_get_that_returns_declared_model_metadata_without_a_secret() {
         "/api/providers/catalog",
         Some(&serde_json::json!({})),
     );
+    assert_eq!(status, 405, "{body}");
+}
+
+#[test]
+fn a_draft_catalog_post_uses_the_form_without_saving_or_echoing_the_key() {
+    let fixture = Fixture::with(
+        "agent-evolution-providers",
+        "catalog-draft",
+        "providers-test",
+        |options| {
+            options.provider_admin = Some(Arc::new(FakeAdmin));
+        },
+    );
+    let (status, body) = fixture.call(
+        "POST",
+        "/api/providers/catalog/draft",
+        Some(&serde_json::json!({
+            "provider": "company-gateway",
+            "api": "anthropic",
+            "baseUrl": "https://gateway.example.com/v1",
+            "apiKeyEnv": "",
+            "key": "sk-draft-secret"
+        })),
+    );
+    assert_eq!(status, 200, "{body}");
+    let value: Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["provider"], "company-gateway");
+    assert_eq!(value["models"][0]["id"], "draft-model");
+    assert!(!body.contains("sk-draft-secret"), "{body}");
+    assert!(!body.contains("apiKeyEnv"), "{body}");
+
+    let (status, body) = fixture.call("GET", "/api/providers/catalog/draft", None);
     assert_eq!(status, 405, "{body}");
 }
 

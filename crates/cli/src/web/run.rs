@@ -1,6 +1,7 @@
 //! `run`: bind loopback, start the server and keep it alive until interrupted.
 
 use super::*;
+use std::io::IsTerminal;
 
 /// Run `agent-evolution web`.
 pub fn run(args: &[String], _stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
@@ -244,6 +245,35 @@ pub(super) fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
     // constrained exactly like the model's `worktree` call.
     let exec_sandbox: Option<Arc<dyn agent_evolution_exec::Sandbox>> =
         Some(crate::exec_sandbox::tool_sandbox(Arc::clone(&enforcer)));
+    // One enforcer per mode, so a session whose log switched presets runs under
+    // the mode it recorded. The process-level one above still serves the
+    // terminal and the maintenance panel; each host takes its session's mode.
+    // A mode this host cannot build is simply absent, and the runner refuses a
+    // session that names it instead of falling back to unrestricted commands.
+    let mut exec_sandboxes: HashMap<SandboxMode, Arc<dyn agent_evolution_exec::Sandbox>> =
+        HashMap::new();
+    exec_sandboxes.insert(
+        sandbox,
+        crate::exec_sandbox::tool_sandbox(Arc::clone(&enforcer)),
+    );
+    for mode in [
+        SandboxMode::ReadOnly,
+        SandboxMode::WorkspaceWrite,
+        SandboxMode::FullAccess,
+    ] {
+        if exec_sandboxes.contains_key(&mode) {
+            continue;
+        }
+        let mut spec = SandboxSpec::new(mode);
+        spec.workspace = workspace_str.clone();
+        let grants = crate::grants::effective(&cfg);
+        spec.extra_read = grants.read;
+        spec.extra_write = grants.write;
+        spec.allow_net = grants.allow_net;
+        if let Ok(enforcer) = agent_evolution_sandbox::new(spec, None) {
+            exec_sandboxes.insert(mode, crate::exec_sandbox::tool_sandbox(Arc::from(enforcer)));
+        }
+    }
     let mut server_options = ServerOptions {
         addr: opts.addr.trim().to_string(),
         data_dir: PathBuf::from(cfg.data_dir.trim()),
@@ -360,6 +390,7 @@ pub(super) fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
         let cfg = Arc::clone(&cfg);
         let data_dir = data_dir.clone();
         let exec_sandbox = exec_sandbox.clone();
+        let exec_sandboxes = exec_sandboxes.clone();
         let remote = remote.clone();
         let remote_fs = remote_fs.clone();
         let workbenches = Arc::clone(&packs.set);
@@ -407,6 +438,7 @@ pub(super) fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
                 .with_model_state(Arc::clone(&runtime_model), Arc::clone(&model_epoch))
                 .with_effort_state(Arc::clone(&runtime_effort))
                 .with_exec_sandbox(exec_sandbox.clone())
+                .with_exec_sandboxes(exec_sandboxes.clone())
                 .with_remote(remote.clone())
                 .with_remote_sandbox(remote_sandbox.clone())
                 .with_remote_fs(remote_fs.clone()),
@@ -560,6 +592,7 @@ pub(super) fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
     }
     let base_url = format!("http://{bound_addr}");
     let open_url = format!("{base_url}/?token={}#/s/{session_id}", server.token());
+    let redacted_url = format!("{base_url}/?token=<redacted>#/s/{session_id}");
 
     let _ = writeln!(stderr, "agent-evolution web: serving {base_url}");
     let _ = writeln!(
@@ -568,7 +601,30 @@ pub(super) fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
         sandbox.as_str(),
         approve.as_str()
     );
-    let _ = writeln!(stderr, "agent-evolution web: open {open_url}");
+    // A redirected stderr becomes a log that people paste into issues. Never
+    // put the live bearer token in it: write the working URL to a 0600 file
+    // beside the session data and print only the file path. An interactive
+    // terminal still gets the clickable URL, which is not captured by a pipe.
+    if std::io::stderr().is_terminal() {
+        let _ = writeln!(stderr, "agent-evolution web: open {open_url}");
+    } else {
+        let open_path = data_dir.join(format!("web-open-{session_id}.url"));
+        match write_open_url_file(&open_path, &open_url) {
+            Ok(()) => {
+                let _ = writeln!(
+                    stderr,
+                    "agent-evolution web: open-url-file {}",
+                    open_path.display()
+                );
+            }
+            Err(error) => {
+                let _ = writeln!(
+                    stderr,
+                    "agent-evolution web: open {redacted_url} (could not write the URL file: {error})"
+                );
+            }
+        }
+    }
 
     let (shutdown_tx, shutdown_rx) = std::sync::mpsc::channel::<()>();
     let signals = Arc::new(AtomicUsize::new(0));
@@ -624,4 +680,17 @@ pub(super) fn plain_workspace(path: std::path::PathBuf) -> std::path::PathBuf {
         }
     }
     path
+}
+
+/// Write the one-time browser URL to a file only the owner can read.
+fn write_open_url_file(path: &std::path::Path, url: &str) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    writeln!(file, "{url}")
 }

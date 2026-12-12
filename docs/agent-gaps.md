@@ -203,21 +203,10 @@ safe，所以「多发了几次读」是可接受的代价，而写工具永远�
 
 | DSH 做过的事 | 出处 | 本树 | 状态 |
 |---|---|---|---|
-| 斜杠命令（`/plan` 之类） | `packages/commands` | `web/src/state/composer/slash.ts`：`/plan` 翻转这条消息的计划模式、`/help` 列出命令；未知命令拒发并提示「前面加一个空格」发字面量。命令只活在浏览器里，一个字节都不发送 | 已交付两条，不做假命令 |
-| 权限预设（会话中途切换审批的宽松度） | `interaction/permission-presets` | 无。`--approve` 只有 `web`/`never`/`always`，是启动时操作者的一次决定（`crates/cli/src/web/options.rs` 的 `web_approve_mode`） | **故意不做**，理由见下 |
+| 斜杠命令（`/plan` 之类） | `packages/commands` | `web/src/state/composer/slash.ts`：`/plan` 翻转这条消息的计划模式、`/help` 列出命令；未知命令拒发并提示「前面加一个空格」发字面量。宿主 `MorrowComposer` 另有 `/model`、`/permission`，只打开既有的模型与权限菜单，不写日志、不发消息。命令只活在浏览器里，一个字节都不发送 | 已交付四条（后两条仅宿主输入区） |
+| 权限预设（沙箱 + 审批捆绑，会话中途切换） | `interaction/permission-presets` | `crates/server/src/http/server/permissions.rs` 三档 `read-only` / `workspace-write` / `danger-full-access`；`GET /api/permissions` 给目录，`POST /api/sessions/{id}/permission` 一次写两个旋钮，`sandbox/mode` 与 `session/approve` 共用一个幂等键（2026-12-12）。前端 `PermissionSelect` 只把完全权限过风险确认；`read-only` 会话拒绝编辑器写入、checkpoint restore、worktree 动作与终端升级 | 已实现（2026-12-12） |
 
-**为什么不给界面一个「放宽审批」的开关**：`--approve=never` 是操作者在启动时签的字，界面上再出现一个
-能把 `never` 改成 `always` 的按钮，等于把那个签字撤销掉——而撤销签字的人恰好是它本要防的人。
-这与本树拒绝做交互式终端是同一条理由：一条能跑任意命令、又先越过策略的 UI 通路，就是一个不写日志的后门。
-
-能做的只有反方向：让**这一条消息**比会话设置更严（每次都问，哪怕策略本来允许）。它需要
-`PostMessageRequest` 加一个成员、`TurnContext` 转发、执行器的策略外面再包一层 Ask，以及前端一个只说「更严」的开关；
-没做是因为它和计划模式在效果上重叠（计划模式已经把写工具拿掉了），而多一条「只是更啰嗦」的通路不值它跨的四层。
-
-2026-12-09 先补了同一方向的创建时窄口：`GET /api/workbenches` 返回本进程启动参数允许的
-`approvals` 与 `defaultApprove`，新建会话页只能在其中选更严的模式，并写进
-`session/start.approve`。它不改变运行中的会话，也不提供中途放宽；本节标题里的
-“会话中途切换”仍然**故意不做**。
+DSH 的模型是一个预设同时决定沙箱与审批，而不是两个独立开关。本树照这个模型做：`read-only`、`workspace-write`、`danger-full-access` 三档，切到完全权限必须先勾风险确认；从 `read-only` 到 `workspace-write` 是普通放宽，不重复弹卡。旧的创建时窄口（`GET /api/workbenches` 的 `approvals`）保留，只约束新建会话的初始审批，不再冒充会话中途的权限选择器。
 
 ---
 
@@ -247,8 +236,8 @@ environment + sandbox + verify + PR/artifact。DSH 没有这些对应物，所�
 | P0 | 编码 Agent 后端：environment、shell/文件工具权限升级、工具 hooks、trace/eval、verify、PR/浏览器验证、远程 sandbox | **已交付** environment、shell 与文件工具 escalation、工具 hooks、`agent-evolution trace`、`agent-evolution eval`、`agent-evolution verify`、`agent-evolution pr` 草稿与 `--publish`（2026-11-28）；浏览器验收门禁为 `tests/browser/check.mjs`，本地/远端 `browser_check` 均已落地（2026-11-29）；**远端 shell（SSH）**：`--ssh`/`--ssh-workspace`/`--ssh-port`/`--ssh-identity` 把 `shell`、`verify` 与 `pr --verify` 的命令送到远端；**远端文件工具**（ADR-0007）：`chat --ssh-fs` 把五个 `fs_*`、`read_image`、`environment`、`present`、`worktree`、`browser_check` 换成远端实现，不要求共享树；`web --ssh-fs` 把文件树、编辑器、diff、搜索、终端与交付面板接到同一棵远端树；**`--ssh-sandbox`** 用远端 bubblewrap 把 `shell` 限制为 workspace-write 并加远端超时，探测失败即拒绝。Firefox/Safari 仍未实现；持久浏览器会话已落地（`browser_session`，进程本地）（§K） |
 | — | B 输入队列 | **已交付**双持久队列 `agent/inbox` + `Agent::kick`/`enqueue`/`pending`（G3/G4）；`/steer` 与运行中 POST 早已持久落日志（`03ab35d`） |
 | P1 | agent 动作面：checkpoint、repo map、只读 LSP、持久浏览器、PTY | **已交付**（2026-11-29）：`checkpoint` 写盘前自动快照；`repo_map` 启发式结构图；`lsp` 只读五动作、服务器仅来自 `lsp.servers`；`browser_session` 进程本地持久页面；`pty` Windows ConPTY、仅 `full-access`。见 [ADR-0008](22-adr-agent-pty.md) 与 [manual/using.md](manual/using.md) §5.1 |
-| — | J 界面动作：斜杠命令 | **已交付** `/plan` 与 `/help`（`web/src/state/composer/slash.ts`，命令不出浏览器）；未知命令拒发并提示用前导空格发字面量 |
-| — | J 界面动作：权限预设 | **故意不做**。`--approve` 是启动时操作者的签字，界面里放宽它就是后门；只有「这一条消息更严」的方向可做，与计划模式效果重叠而未做（`docs/agent-gaps.md` §J） |
+| — | J 界面动作：斜杠命令 | **已交付** `/plan`、`/help`、`/model`、`/permission`：前两条在 `web/src/state/composer/slash.ts`，后两条由 `MorrowComposer.tsx` 打开既有菜单，命令都出不了浏览器；未知命令拒发并提示用前导空格发字面量 |
+| — | J 界面动作：权限预设 | **已交付（会话内）**。输入区三档 `read-only` / `workspace-write` / `full-access` 同时切换沙箱与审批，只改当前会话；`full-access` 需二次确认。设置页仍不提供全局开关：全局默认只由启动参数决定，避免把操作者的启动签字变成后门 |
 | ~~P1~~ | F 目标续跑 revision/CAS + 打断 | **已交付** revision/CAS（W3 `d6c98b2`）+ per-step race fence（`agent_evolution_goal::fence` + `goalfence::hook`，B 波 `30e760c`）；steer 也已补（G5：`next-step` 队列在每步前被 claim 并记录） |
 | ~~P1~~ | H 压缩 surfaceOp + pruner + 事务 | **已交付** surfaceOp 与 tool-result-pruner（W4 `6150b27`）+ 三事件事务/孤儿检测/summary-error 失败不隐藏（C 波）；image-offload 在此设计下无对象可卸 |
 | ~~P2~~ | C waterfall 扩展点 | **已交付** 三相位 hooks（W5 `69aa3c9` + D 波）+ 通用 `Dispatch` 的 `emit`/`serial` 观察面（G2） |
@@ -281,9 +270,10 @@ environment + sandbox + verify + PR/artifact。DSH 没有这些对应物，所�
 方法：对本文声明的每一项，在 `crates/**/src` 里找出**承载它的符号**（不靠提交信息或文档自述），
 再用 `cargo test --workspace` + `check.ps1` 证明它还能跑；找不到符号的一律记为未实现。
 
-**事件类型**：`EventType::ALL` 现有 40 项，其中 `request/header`、`assistant/attempt`（G1）、
+**事件类型**：`EventType::ALL` 现有 43 项，其中 `request/header`、`assistant/attempt`（G1）、
 `agent/inbox`、`agent/status`（G3/G4）、`subagent/catalog`、`subagent/descriptor`（S1）、
-`compaction/start|end|summary-error`（C 波）、`hook/rewrite`（W5）、`context/compressed`（W4）均在册。
+`compaction/start|end|summary-error`（C 波）、`hook/rewrite`（W5）、`context/compressed`（W4）
+与 `session/approve`（会话内审批切换的每一行）均在册。
 
 | 本文声明 | 承载符号 | 结论 |
 |---|---|---|

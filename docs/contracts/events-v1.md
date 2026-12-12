@@ -164,7 +164,7 @@ the condition, and the substring above is what the conformance suite asserts.
 
 ## 4. Event types
 
-The v1 type catalogue is **open**. These forty types have producers in `agent-evolution` today:
+The v1 type catalogue is **open**. These forty-three types have producers in `agent-evolution` today:
 
 | `type` | Emitted when | Payload members in current producers |
 |     |     |     |
@@ -206,7 +206,10 @@ The v1 type catalogue is **open**. These forty types have producers in `agent-ev
 | `terminal/run` | a person ran a shell command from the IDE terminal (§4.0.12) | `command`, `cwd` (workspace relative) |
 | `terminal/end` | a command from `terminal/run` ended, was cancelled, or never reaped a status (§4.0.12) | `command`, `cwd`, `exitCode`, `durationMs`, `cancelled`, `stdoutTail`, `stderrTail`, optional `message` |
 | `workbench/switch` | the session changed which capability pack it runs (§4.0.14) | `workbench` (slug now in force), optional `from` (the slug before it) |
+| `session/approve` | the approval mode in force changed (§4.0.22) | `approve` (mode now in force), optional `from` (the mode before it) |
+| `sandbox/mode` | the sandbox mode in force changed (§4.0.23) | `sandbox` (mode now in force), optional `from` (the mode before it), optional `preset`, optional `confirm` |
 | `command/run` | a slash command of the surface was accepted and recorded (§4.0.16) | `command` (canonical text), `name` (bare command name), `outcome` (`handled`) |
+| `feedback/record` | an operator rated one assistant message (§4.0.24) | `targetSeq` (seq of the assistant row), `rating` (`like`/`dislike`), optional `note`, `idempotencyKey` |
 | `progress/update` | the model reported how far a long task has got (§4.0.19) | `text` (one line, at most 512 bytes), optional `percent` (0–100) |
 
 An `error` written by this build carries `category` and `nextAction`; a reader of
@@ -1056,15 +1059,107 @@ values this tree writes are `never`, `web` and `always`; a reader that does not
 know a value MUST leave the mode blank rather than guessing a looser one.
 
 The member records a decision, not a live switch. It is folded once from
-`session/start`; there is no `approve/switch` row, and a later change of the
-process flag does not rewrite history. **Absent means the log did not record
-one**, and the process that starts the next turn decides. A reader MUST NOT
-read absence as `always` or as `never`: both would claim a decision nobody
-wrote down.
+`session/start`; a change afterwards is its own `session/approve` row (§4.0.22),
+folded in order after it, and a later change of the process flag does not rewrite
+history. **Absent means the log did not record one**, and the process that starts
+the next turn decides. A reader MUST NOT read absence as `always` or as `never`:
+both would claim a decision nobody wrote down.
 
 The HTTP server only accepts a mode the process exposed at startup, so a create
-can narrow the `--approve` flag but never widen it. A process that starts with a
-stricter flag than an old log records runs that session at the stricter cap.
+can narrow the `--approve` flag but never widen it — and the same list bounds
+every `session/approve` row written on its own. A permission preset (§4.0.23)
+bundles the approval knob with a sandbox knob; when it widens the sandbox it
+requires an explicit confirmation, and that confirmation is what authorises the
+wider value. A process that starts with a stricter flag than an old log records
+runs that session at the stricter cap until a new permission decision is written.
+
+### 4.0.22 `session/approve`
+
+`session/start.approve` says how a session began; `session/approve` says it
+changed. The row exists so a restart cannot resurrect the old mode: the runner
+folds the latest value before every turn and rebuilds its resident host when it
+differs, exactly as it does for `workbench/switch`.
+
+| member | type | when |
+|     |     |     |
+| `approve` | string | the mode now in force; non-empty, one of the values this process exposes at startup (`never`, `web`, `always` here) |
+| `from` | string | optional; the mode in force before this row, absent when the log recorded none |
+| `idempotencyKey` | string | optional; the key that makes this append replayable |
+
+Three rules:
+
+1. **The last row wins.** A fold reads `session/start.approve` and then every
+   `session/approve` in `seq` order. An empty value is not a mode and is ignored
+   rather than erasing the decision already in force; a value a reader does not
+   know is surfaced as "not recorded", never guessed as a looser mode.
+2. **A row records the decision that was made.** A writer may only name a mode
+   the process exposed at startup — the same list `POST /create` accepts — unless
+   it is writing the approval half of a permission preset (§4.0.23), whose wider
+   value has already passed the explicit confirmation gate. Within that list the
+   direction is free: a session may tighten to `never` and later return to `web`
+   while the process still allows it.
+3. **It is log-only and applies from the next turn.** Like `file/write`, the row
+   never enters model history: the model must not receive "the approval mode
+   changed" as an instruction. A turn in flight keeps the approver it started
+   with — a mid-step change would let one tool call be judged by two policies —
+   and the next turn is built under the new mode.
+
+### 4.0.23 `sandbox/mode`
+
+`session/start.sandbox` says which containment a session began under;
+`sandbox/mode` says it changed. The row exists for the same reason as
+`session/approve`: the runner folds the latest value before every turn, rebuilds
+its resident host when it differs, and installs the enforcer for that mode on
+the next turn's tool set. A restart cannot resurrect the old containment.
+
+| member | type | when |
+|     |     |     |
+| `sandbox` | string | the mode now in force; non-empty (`read-only`, `workspace-write`, `full-access` here) |
+| `from` | string | optional; the mode in force before this row, absent when the log recorded none |
+| `preset` | string | optional; the permission preset that produced this change (`read-only`, `workspace-write`, `danger-full-access`, …) |
+| `confirm` | bool | optional; true when the change passed the risk gate that Full access requires |
+| `idempotencyKey` | string | optional; the key that makes this append replayable |
+
+Four rules:
+
+1. **The last row wins.** A fold reads `session/start.sandbox` and then every
+   `sandbox/mode` in `seq` order. An empty value names no containment and is
+   ignored rather than erasing the mode in force; a value a reader does not know
+   is surfaced as "not recorded", never guessed as the loosest mode.
+2. **Full access requires an explicit confirmation.** A preset that enters the
+   no-sandbox state — in this tree `danger-full-access` — is written only after the
+   caller answered the risk gate with `confirm: true`. The route refuses it
+   without that answer (`400`), so no stray request can quietly grant full access.
+   Moving between `read-only` and `workspace-write` needs no confirmation, and
+   neither does tightening.
+3. **The preset writes both knobs, in order.** A switch appends `sandbox/mode`
+   first and `session/approve` second, and only for knobs whose value actually
+   changed. A selection that changes neither appends nothing and answers `200`.
+   One `idempotencyKey` covers both rows.
+4. **It is log-only and applies from the next turn.** Like `file/write`, the row
+   never enters model history: the model must not receive "the sandbox changed"
+   as an instruction. A turn in flight keeps the containment it started with;
+   the next turn is built under the new mode.
+
+### 4.0.24 `feedback/record`
+
+An operator's verdict on one assistant message, written by the HTTP feedback
+route (§4.91 of `api.md`). It is an operator note, not model history: no turn
+starts, and the agent loop never reads the row.
+
+| member | type | when |
+|     |     |     |
+| `targetSeq` | number | seq of the `assistant/message` row being rated; must exist and be an assistant row |
+| `rating` | string | `like` or `dislike`; no other word is written |
+| `note` | string | optional free text, at most the command cap |
+| `idempotencyKey` | string | optional; the key that makes this append replayable |
+
+1. **The target is a message, not a turn.** A like names the exact assistant row,
+   so a later answer does not inherit an earlier verdict.
+2. **The row is not model input.** It is for the operator and for later analysis;
+   a rebuild of the next prompt must not include it.
+3. **A replay appends once.** The same `idempotencyKey` returns the first row's
+   seq and writes nothing; reusing the key for another act is refused.
 
 ## 5. Append only, never rewrite
 

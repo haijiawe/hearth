@@ -46,6 +46,9 @@ use agent_evolution_tool::{AskRequest, Asker, Tool};
 ///   estimated). Metadata parsing is local; frame/transcript actions only run
 ///   an operator-supplied ffmpeg/ASR command. The ceiling moves to 7700 for
 ///   that capability.
+/// - 2026-12-12: `ask_user_question` gains fixed `options`/`multiSelect` so the
+///   browser can offer real answer buttons (7834 estimated over 28 tools). The
+///   schema is a capability, not prose; the ceiling moves to 7900.
 ///
 /// The estimator ran within 0.5% of the provider's own count on the same
 /// surface, which is why it can stand in for a live endpoint.
@@ -53,7 +56,7 @@ use agent_evolution_tool::{AskRequest, Asker, Tool};
 /// Next target, not yet enforced: deferred exposure (a core set by default, the
 /// rest behind a search tool) would remove roughly half of what remains. That is
 /// a product change, so it gets its own commit and its own ceiling.
-const SURFACE_TOKEN_CEILING: usize = 7_700;
+const SURFACE_TOKEN_CEILING: usize = 7_900;
 
 /// Ceiling for one tool's name + description + schema.
 ///

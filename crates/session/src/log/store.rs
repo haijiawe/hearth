@@ -135,6 +135,11 @@ struct Inner {
     /// buffer never needs to grow past the largest event and stops the encoder
     /// from allocating per append.
     line: Vec<u8>,
+    /// A `write_all` returned an error after possibly writing some bytes. The
+    /// handle refuses further appends: appending a whole new line behind the
+    /// partial one would corrupt the middle of the log instead of its tail.
+    /// Reopening the store rescans and truncates the partial tail.
+    broken: bool,
 }
 
 /// The cross-process lock handle for one log, shared by every `Store` in this
@@ -274,6 +279,14 @@ impl Store {
             .append(true)
             .create(true)
             .open(&path)?;
+        // Session logs contain prompts, tool output and paths. On a shared Unix
+        // host the default umask can make that group- or world-readable; pin the
+        // file to the owner. Windows has no equivalent mode bits.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        }
         Ok(Store {
             inner: Mutex::new(Inner {
                 file: Some(file),
@@ -285,6 +298,7 @@ impl Store {
                 options,
                 last_sync: Instant::now(),
                 line: Vec::new(),
+                broken: false,
             }),
             external_lock: AtomicBool::new(false),
             writer,
@@ -351,6 +365,16 @@ impl Store {
     }
 
     fn append_to(&self, inner: &mut Inner, event: &Event) -> Result<u64> {
+        if inner.broken {
+            return Err(Error::new(
+                ErrorKind::Conflict,
+                format!(
+                    "store: {} has an incomplete append; reopen it before writing more",
+                    inner.path.display()
+                ),
+            ));
+        }
+        let path = inner.path.clone();
         let Inner {
             file,
             seq,
@@ -359,6 +383,7 @@ impl Store {
             options,
             last_sync,
             line,
+            broken,
             ..
         } = &mut *inner;
         let file = file
@@ -395,7 +420,16 @@ impl Store {
         // `write_all` for this byte, and that syscall is a measurable share of
         // the no-fsync append path on a 4 KiB record.
         line.push(b'\n');
-        file.write_all(line)?;
+        if let Err(error) = file.write_all(line) {
+            // `write_all` may have written a prefix before failing. Truncate
+            // back to the last complete record when the platform allows it
+            // (an append-mode handle cannot `set_len` on Windows), and in every
+            // case stop this handle from appending behind the partial bytes.
+            *broken = true;
+            let _ = file.set_len(*known_len);
+            let _ = truncate_log(&path, *known_len);
+            return Err(error.into());
+        }
         // Advance the counter only after the bytes are in the file: a failed
         // write that still bumped `seq` would leave a hole in the log.
         *seq = assigned_seq;
@@ -1190,6 +1224,9 @@ fn refresh_locked(inner: &mut Inner) -> Result<()> {
     }
     inner.seq = seq;
     inner.known_len = good;
+    // A previous partial append has now been cut back to the last complete
+    // record, so this handle may append again.
+    inner.broken = false;
     Ok(())
 }
 

@@ -73,7 +73,7 @@ agent-evolution <command> [flags]
 | --- | --- | --- | --- |
 | `agent-evolution --version` | `-v`, `version` | stdout 上一行版本信息 | `0` |
 | `agent-evolution chat [flags] [prompt]` | `agent-evolution "<prompt>"` | 答案流式输出到 stdout，诊断输出到 stderr | `0`、`1`、`2` 或 `130` |
-| `agent-evolution web [flags]` | — | stderr 上三行——`serving <baseURL>`、`session=… model=… workspace=… sandbox=… approve=…`、`open <url with token>`——以及它打开的浏览器里的界面 | `0`、`1`、`2` 或 `130` |
+| `agent-evolution web [flags]` | — | stderr 上 `serving <baseURL>` 与 `session=… model=… workspace=… sandbox=… approve=…`，再加一次凭证交接：交互终端拿到 `open <url with token>`，stderr 被重定向时改成 `open-url-file <path>`（0600 文件）——以及它打开的浏览器里的界面 | `0`、`1`、`2` 或 `130` |
 | `agent-evolution session fork <parentId> [flags]` | — | stdout 上新会话 id（或一个 JSON 对象），诊断输出到 stderr | `0`、`1` 或 `2` |
 | `agent-evolution session archive <sessionId> [flags]` | — | stdout 上一句话（或一个 JSON 对象），诊断输出到 stderr | `0`、`1` 或 `2` |
 | `agent-evolution trace <sessionId> [flags]` | — | stdout 上的摘要与时间线（或一个 JSON 对象） | `0`、`1` 或 `2` |
@@ -927,8 +927,11 @@ agent-evolution web [--addr host:port] [--model <name>] [--workspace <dir>]
 - **stderr**，按这个顺序，在监听器起来并且存在一个会话之后：
   1. `agent-evolution web: serving <baseURL>`
   2. `agent-evolution web: session=<id> model=<model> workspace=<workspace> sandbox=<mode> approve=<mode>`
-  3. `agent-evolution web: open <url>`——URL 把 bearer token 作为查询参数带在 hash 路由之前
-     （`<baseURL>/?token=<token>#/s/<sessionId>`），所以它是一份凭证，只打印一次。
+  3. 一次凭证交接。交互终端上是 `agent-evolution web: open <url>`——URL 把 bearer
+     token 作为查询参数带在 hash 路由之前
+     （`<baseURL>/?token=<token>#/s/<sessionId>`）。stderr 被重定向时，token 不能进
+     日志：URL 写进 `<dataDir>/web-open-<sessionId>.url`（仅所有者可读），stderr
+     改印 `agent-evolution web: open-url-file <path>`。
 
   给了 `--ssh` 但没有 `--ssh-fs` 时，上面三条之前还有一条
   `agent-evolution web: remote shell on <target> at <workspace>; the fs.* tools and the browser terminal still use the local workspace`。

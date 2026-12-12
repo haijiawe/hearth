@@ -210,6 +210,42 @@ impl EventType {
     /// fingerprint `request/context` already carries.
     pub const WORKBENCH_SWITCH: EventType = EventType("workbench/switch");
 
+    /// One row per change of the approval mode in force.
+    ///
+    /// The mode is a decision about the session, not a message: the loop's
+    /// approver is rebuilt from it, and the next turn runs under the new
+    /// decision. Payload: `{approve, from?}` — `approve` is the mode now in
+    /// force (`never` | `web` | `always` in this build), `from` the one before
+    /// it. The last row wins; `session/start.approve` is the first one.
+    ///
+    /// A writer may only name a mode the process exposed at startup (the same
+    /// list `POST /create` accepts), so a log can never widen a session past the
+    /// launch cap — the restart signature stays the widest promise ever made.
+    ///
+    /// Log-only, like `file/write`: it never enters model history. The runner
+    /// folds it before every turn and rebuilds its resident host when the value
+    /// changed, which is why the change applies from the next turn rather than
+    /// mid-step.
+    pub const SESSION_APPROVE: EventType = EventType("session/approve");
+
+    /// One row per change of the sandbox mode in force.
+    ///
+    /// The mode is a decision about the session, not a message: the next turn's
+    /// tool set is rebuilt with a matching enforcer, and the log carries which
+    /// containment the session actually asked for. Payload: `{sandbox, from?}` —
+    /// `sandbox` is the mode now in force (`read-only` | `workspace-write` |
+    /// `full-access` in this build), `from` the one before it. The last row wins;
+    /// `session/start.sandbox` is the first one when a writer recorded it.
+    ///
+    /// Widening past the launch default is possible only through the permission
+    /// route, which requires an explicit confirmation for a full-access preset;
+    /// the row itself records the decision, not the gate that produced it.
+    ///
+    /// Log-only, like `file/write`: it never enters model history. The runner
+    /// folds it before every turn and rebuilds its resident host when the value
+    /// changed, so the change applies from the next turn rather than mid-step.
+    pub const SANDBOX_MODE: EventType = EventType("sandbox/mode");
+
     /// One row per slash command the surface accepted.
     ///
     /// A slash command is a command *of the surface*, not a message: no model
@@ -226,6 +262,11 @@ impl EventType {
     /// command node so the operator can see what was done without trusting a
     /// process-local notice.
     pub const COMMAND_RUN: EventType = EventType("command/run");
+
+    /// One operator verdict on an assistant message. It is not model history:
+    /// the turn projection leaves it alone and the agent loop never reads it.
+    /// `targetSeq` names the message; `rating` is `like` or `dislike`.
+    pub const FEEDBACK: EventType = EventType("feedback/record");
 
     /// One line of progress a long task reported about itself.
     ///
@@ -277,7 +318,10 @@ impl EventType {
         EventType::TERMINAL_RUN,
         EventType::TERMINAL_END,
         EventType::WORKBENCH_SWITCH,
+        EventType::SESSION_APPROVE,
+        EventType::SANDBOX_MODE,
         EventType::COMMAND_RUN,
+        EventType::FEEDBACK,
         EventType::PROGRESS_UPDATE,
     ];
 

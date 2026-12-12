@@ -1,8 +1,9 @@
 //! Five filesystem builtins, ported from `forge-go/internal/tool/builtin/fs.go`.
 
-use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Read};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use regex::Regex;
@@ -22,6 +23,62 @@ use crate::Tool;
 pub const CODE_BINARY: &str = "binary";
 pub const CODE_AMBIGUOUS: &str = "ambiguous";
 pub const CODE_ESCALATION: &str = "escalation_requires_approval";
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Write a sibling temporary file, flush it, then rename it over `path`.
+///
+/// `fs::write` truncates the destination first, so a crash or a full disk can
+/// leave the user's file as a prefix of the new text. The temporary file makes
+/// the visible path either wholly old or wholly new. Windows refuses a rename
+/// over an existing file; the fallback removes the destination first, which is
+/// the same small recovery window the CLI's report writer accepts.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("file");
+    let temporary = parent.join(format!(
+        ".{name}.agent-evolution-{}-{}.tmp",
+        std::process::id(),
+        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+
+    let result = (|| -> io::Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(metadata) = fs::metadata(path) {
+                let _ = fs::set_permissions(
+                    &temporary,
+                    fs::Permissions::from_mode(metadata.permissions().mode()),
+                );
+            }
+        }
+        match fs::rename(&temporary, path) {
+            Ok(()) => Ok(()),
+            Err(first) => match fs::remove_file(path) {
+                Ok(()) => fs::rename(&temporary, path),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    fs::rename(&temporary, path)
+                }
+                Err(_) => Err(first),
+            },
+        }
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
 
 const BINARY_SNIFF_BYTES: usize = 8 << 10;
 const GLOB_MAX_RESULTS: usize = 500;
@@ -336,7 +393,7 @@ impl Tool for FsWrite {
         let previous = before.as_deref().unwrap_or_default();
         let readable = !existed || before.is_some();
 
-        if let Err(err) = fs::write(&absolute, bytes) {
+        if let Err(err) = write_atomic(&absolute, bytes) {
             return path_error("fs_write", &rel, err);
         }
         let mut result = Result::ok(format!("wrote {} bytes to {rel}", bytes.len()))
@@ -553,7 +610,7 @@ impl FsEdit {
         } else {
             None
         };
-        if let Err(err) = fs::write(&absolute, updated.as_bytes()) {
+        if let Err(err) = write_atomic(&absolute, updated.as_bytes()) {
             return path_error("fs_edit", &rel, err);
         }
         #[cfg(unix)]

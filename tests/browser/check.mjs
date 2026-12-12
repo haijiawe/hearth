@@ -585,7 +585,19 @@ async function startServer(binary, temp, timeoutMs, provider) {
 
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
-    const match = stderr.match(/agent-evolution web: open (http:\/\/[^\s]+)/);
+    let match = stderr.match(/agent-evolution web: open (http:\/\/[^\s]+)/);
+    if (!match) {
+      const file = stderr.match(/agent-evolution web: open-url-file ([^\r\n]+)/);
+      if (file) {
+        try {
+          const url = fs.readFileSync(file[1].trim(), 'utf8').trim();
+          match = [null, url];
+        } catch (error) {
+          killTree(child);
+          fail(`browser-check: could not read the open-URL file: ${error.message}`);
+        }
+      }
+    }
     if (match) {
       const url = match[1];
       let parsed;
@@ -1170,121 +1182,82 @@ async function assertProviderPanel(cdp, timeoutMs) {
   const text = await cdp.evaluate(
     `(document.querySelector('[data-testid="settings-provider"]')?.innerText || '').trim()`,
   );
-  for (const expected of ['当前进程', 'fake', '由环境或令牌决定', '环境变量', '切换线路', '内置线路', '账号']) {
+  for (const expected of ['第三方模型提供商', '自定义模型 API', '添加平台']) {
     if (!text.includes(expected)) {
       fail(`browser-check: provider panel did not show ${JSON.stringify(expected)}: ${JSON.stringify(text)}`);
     }
   }
-  await waitSelector(cdp, '[data-testid="settings-provider-model"]', timeoutMs, 'provider model input');
-  await waitSelector(cdp, '[data-testid="settings-provider-key"]', timeoutMs, 'provider key input');
-  await waitSelector(
-    cdp,
-    '[data-testid="settings-provider-key-account"]',
-    timeoutMs,
-    'provider key account input',
+  const providerTabs = await cdp.evaluate(
+    `document.querySelectorAll('.settings-model-tab').length`,
   );
-  const keyValue = await cdp.evaluate(
-    `document.querySelector('[data-testid="settings-provider-key"]')?.value || ''`,
-  );
-  if (keyValue !== '') {
-    fail('browser-check: provider key input started with a value');
+  if (providerTabs !== 2) {
+    fail(`browser-check: provider panel has ${providerTabs} tabs, expected the DSH provider/custom pair`);
+  }
+  for (const removed of ['Claude subscription', 'ChatGPT / Codex', '内置线路']) {
+    if (text.includes(removed)) {
+      fail(`browser-check: provider panel still lists a subscription line ${JSON.stringify(removed)}`);
+    }
   }
 
-  // The probe is a real request through the server's CLI admin, not a UI-only
-  // animation. The scripted provider answers it; the assertion is that a
-  // result appears and carries a status, not that the line is healthy.
+  // The model page is now custom-platform only. Opening the add panel proves
+  // the form renders without any subscription cards; the gate does not save a
+  // platform, because saving a key would make it the current line and the turn
+  // later in this gate still expects the scripted provider.
   await clickSelector(
     cdp,
-    '[data-testid="settings-provider-probe"]',
+    '[data-testid="settings-custom-add"]',
     timeoutMs,
-    'provider probe button',
+    'the custom platform add button',
   );
-  await waitForExpression(
-    cdp,
-    `(() => { const panel = document.querySelector('[data-testid="settings-provider"]'); const text = panel?.innerText || ''; return document.querySelector('[data-testid="settings-provider-probe-result"]') !== null || text.includes('探测失败'); })()`,
-    timeoutMs,
-    'provider probe result or failure',
-  );
-  const probeText = await cdp.evaluate(
-    `(document.querySelector('[data-testid="settings-provider-probe-result"]')?.innerText || '').trim()`,
-  );
-  if (probeText === '') {
-    const failure = await cdp.evaluate(
-      `Array.from(document.querySelectorAll('.settings-provider-error')).map((node) => node.innerText.trim()).join(' | ')`,
-    );
-    fail(`browser-check: provider probe failed instead of answering: ${JSON.stringify(failure)}`);
+  await waitSelector(cdp, '[data-testid="settings-provider-setup"]', timeoutMs, 'provider setup panel');
+  for (const field of [
+    'settings-custom-id',
+    'settings-custom-label',
+    'settings-custom-base-url',
+    'settings-custom-api',
+    'settings-custom-key',
+    'settings-custom-key-toggle',
+    'settings-custom-discover',
+  ]) {
+    await waitSelector(cdp, `[data-testid="${field}"]`, timeoutMs, `provider field ${field}`);
   }
-  if (!probeText.includes('HTTP') && !probeText.includes('状态')) {
-    fail(`browser-check: provider probe result had no status: ${JSON.stringify(probeText)}`);
-  }
-
-  // Exercise the real write path, not just its controls: choose an API-key
-  // line, submit a throwaway key, and observe the server's restart notice.
-  // The turn later in this gate still goes to the scripted provider because
-  // the running process resolved its provider at startup.
-  const keyLine = await cdp.evaluate(
-    `(() => { const el = document.querySelector('[data-testid="settings-provider-key-line"]'); return el instanceof HTMLSelectElement ? el.options[0]?.value || '' : ''; })()`,
-  );
-  if (keyLine === '') {
-    fail('browser-check: provider key form had no API-key line');
-  }
-  const selected = await cdp.evaluate(`(() => {
-    const el = document.querySelector('[data-testid="settings-provider-key-line"]');
-    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
-    setter.call(el, ${JSON.stringify(keyLine)});
-    el.dispatchEvent(new Event('change', { bubbles: true }));
-    return el.value;
-  })()`);
-  if (selected !== keyLine) {
-    fail(`browser-check: provider key line did not accept ${JSON.stringify(keyLine)}`);
-  }
-  const typedAccount = await cdp.evaluate(`(() => {
-    const el = document.querySelector('[data-testid="settings-provider-key-account"]');
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-    setter.call(el, 'gate-account');
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    return el.value;
-  })()`);
-  if (typedAccount !== 'gate-account') {
-    fail('browser-check: provider key account input did not accept the test account');
-  }
-  const typedKey = await cdp.evaluate(`(() => {
-    const el = document.querySelector('[data-testid="settings-provider-key"]');
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-    setter.call(el, 'browser-gate-key');
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    return el.value;
-  })()`);
-  if (typedKey !== 'browser-gate-key') {
-    fail('browser-check: provider key input did not accept the test key');
-  }
-  await waitForExpression(
-    cdp,
-    `(() => { const el = document.querySelector('[data-testid="settings-provider-key-submit"]'); return el !== null && !el.disabled; })()`,
-    timeoutMs,
-    'an enabled provider key submit button',
+  const keyBefore = await cdp.evaluate(
+    `document.querySelector('[data-testid="settings-custom-key"]')?.type ?? null`,
   );
   await cdp.evaluate(
-    `document.querySelector('[data-testid="settings-provider-key-submit"]').click(); true`,
+    `document.querySelector('[data-testid="settings-custom-key-toggle"]')?.click(); true`,
   );
   await waitForExpression(
     cdp,
-    `document.querySelector('[data-testid="settings-provider-notice"]') !== null`,
+    `document.querySelector('[data-testid="settings-custom-key"]')?.type === 'text'`,
     timeoutMs,
-    'a provider write notice',
+    'the provider key to be revealed',
   );
-  const notice = await cdp.evaluate(
-    `(document.querySelector('[data-testid="settings-provider-notice"]')?.innerText || '').trim()`,
-  );
-  if (!notice.includes('已写入')) {
-    fail(`browser-check: provider write notice did not confirm the config write: ${JSON.stringify(notice)}`);
+  if (keyBefore !== 'password') {
+    fail(`browser-check: provider key started as ${JSON.stringify(keyBefore)}, expected password`);
   }
-  const cleared = await cdp.evaluate(
-    `document.querySelector('[data-testid="settings-provider-key"]')?.value || ''`,
-  );
-  if (cleared !== '') {
-    fail('browser-check: provider key input kept the submitted key');
+  const panelGeometry = await cdp.evaluate(`(() => {
+    const panel = document.querySelector('[data-testid="settings-provider-setup"]');
+    const rect = panel?.getBoundingClientRect();
+    return {
+      width: rect?.width ?? 0,
+      overflow: document.documentElement.scrollWidth > window.innerWidth,
+    };
+  })()`);
+  if (panelGeometry.width > 700) {
+    fail(`browser-check: provider form is ${panelGeometry.width}px wide, expected the DSH single column`);
   }
+  if (panelGeometry.overflow) {
+    fail('browser-check: provider form caused horizontal overflow');
+  }
+  await clickSelector(
+    cdp,
+    '[data-testid="settings-provider-setup-back"]',
+    timeoutMs,
+    'the provider setup back button',
+  );
+  await waitSelector(cdp, '[data-testid="settings-custom-add"]', timeoutMs, 'the custom platform list');
+
   // The capabilities section is the write half of skills/MCP. Both lists are
   // answered by the CLI process, so opening them proves the browser -> server ->
   // CLI seam without mutating the temporary home: we only read.
@@ -1306,7 +1279,7 @@ async function assertProviderPanel(cdp, timeoutMs) {
   const capabilityLabels = await cdp.evaluate(
     `(document.querySelector('.settings-capability-admin')?.innerText || '')`,
   );
-  for (const label of ['技能（安装与启停）', 'MCP（安装与启停）']) {
+  for (const label of ['本地技能', 'MCP 服务器']) {
     if (!capabilityLabels.includes(label)) {
       fail(`browser-check: capability panel is missing ${label}`);
     }
@@ -1346,7 +1319,7 @@ async function assertProviderPanel(cdp, timeoutMs) {
     timeoutMs,
     'the settings page to close',
   );
-  return 'provider panel open account key write close';
+  return 'provider panel custom form only';
 }
 
 async function assertGoalPanel(cdp, timeoutMs) {
@@ -1540,7 +1513,17 @@ async function openSessionDetails(cdp, timeoutMs) {
     button.click();
     return true;
   })()`);
-  if (!opened) fail('browser-check: the session details button is missing');
+  if (!opened) {
+    const state = await cdp.evaluate(`(() => ({
+      hash: window.location.hash,
+      header: document.querySelector('[data-testid="session-header"]') !== null,
+      frame: document.querySelector('[data-testid="frame-centre"]') !== null,
+      sessionTestIds: [...document.querySelectorAll('[data-testid^="session-"]')]
+        .map((node) => node.getAttribute('data-testid')).slice(0, 40),
+      text: (document.body.innerText || '').slice(0, 500),
+    }))()`);
+    fail(`browser-check: the session details button is missing: ${JSON.stringify(state)}`);
+  }
   await waitSelector(cdp, '[data-testid="session-details-tab-tools"]', timeoutMs, 'session details tabs');
   await waitForExpression(
     cdp,
@@ -2238,6 +2221,151 @@ async function assertPhone(cdp, timeoutMs) {
 }
 
 /**
+ * The capability admin at phone width. The desktop check above proves the
+ * read path; this one proves the same blocks are operable after the two-column
+ * settings layout collapses. It reads (never writes) and uses the search box
+ * when the temporary home actually has skills or MCP entries.
+ */
+async function assertSettingsAdminPhone(cdp, timeoutMs, screenshotDir) {
+  const previousHash = await cdp.evaluate(`window.location.hash`);
+  await cdp.evaluate(`window.location.hash = '#/settings'; true`);
+  await waitSelector(cdp, '[data-testid="settings-page"]', timeoutMs, 'the phone settings page');
+  await cdp.evaluate(
+    `document.querySelector('[data-testid="settings-nav-plugins"]').click(); true`,
+  );
+  await waitForExpression(
+    cdp,
+    `document.querySelector('#settings-plugins')?.hidden === false`,
+    timeoutMs,
+    'the phone plugins section',
+  );
+  await waitSelector(cdp, '.settings-capability-admin', timeoutMs, 'the phone capability admin');
+  await cdp.evaluate(
+    `document.querySelectorAll('.settings-capability-admin details').forEach((node) => { node.open = true; }); true`,
+  );
+
+  const clickAdminButton = async (text, next) => {
+    const clicked = await cdp.evaluate(`(() => {
+      const button = Array.from(document.querySelectorAll('.settings-capability-admin button'))
+        .find((node) => (node.textContent || '').trim() === ${JSON.stringify(text)});
+      if (!button) return false;
+      button.click();
+      return true;
+    })()`);
+    if (!clicked) fail(`browser-check: phone capability button ${text} is missing`);
+    await waitForExpression(
+      cdp,
+      `(() => Array.from(document.querySelectorAll('.settings-capability-admin button'))
+        .some((node) => (node.textContent || '').trim() === ${JSON.stringify(next)}))()`,
+      timeoutMs,
+      `the phone ${text} result`,
+    );
+  };
+  await clickAdminButton('读取技能列表', '刷新技能列表');
+  await clickAdminButton('读取 MCP 列表', '刷新 MCP 列表');
+
+  const measure = async () => cdp.evaluate(`(() => {
+    const admin = document.querySelector('.settings-capability-admin');
+    const blocks = [...document.querySelectorAll('.settings-capability-admin .settings-capability-block')];
+    const cards = [...document.querySelectorAll('.settings-capability-admin .settings-admin-card')];
+    const search = document.querySelector('.settings-capability-admin .settings-admin-search input');
+    const rect = (el) => el.getBoundingClientRect();
+    return {
+      viewport: window.innerWidth,
+      docScroll: document.documentElement.scrollWidth,
+      adminRight: admin === null ? null : Math.round(rect(admin).right),
+      blockOverflow: blocks.filter((el) => el.scrollWidth > el.clientWidth + 1).length,
+      blockRight: blocks.map((el) => Math.round(rect(el).right)),
+      cards: cards.length,
+      cardsOutside: cards.filter((el) => rect(el).right > window.innerWidth + 1 || rect(el).left < -1).length,
+      search: search === null ? null : {
+        width: Math.round(rect(search).width),
+        right: Math.round(rect(search).right),
+      },
+    };
+  })()`);
+
+  let layout = await measure();
+  if (layout.docScroll > layout.viewport + 1) {
+    fail(`browser-check: phone settings scroll horizontally at the admin panel: ${JSON.stringify(layout)}`);
+  }
+  if (layout.blockOverflow > 0 || layout.blockRight.some((right) => right > layout.viewport + 1)) {
+    fail(`browser-check: phone capability blocks overflow their column: ${JSON.stringify(layout)}`);
+  }
+  if (layout.cardsOutside > 0) {
+    fail(`browser-check: phone capability cards are clipped: ${JSON.stringify(layout)}`);
+  }
+  if (layout.cards < 1) {
+    fail(`browser-check: the phone capability admin has no cards to judge: ${JSON.stringify(layout)}`);
+  }
+
+  if (layout.search !== null) {
+    if (layout.search.width < 120 || layout.search.right > layout.viewport + 1) {
+      fail(`browser-check: phone capability search is unusable: ${JSON.stringify(layout)}`);
+    }
+    // Search is a real control, not a decorative input: typing narrows the list
+    // and the no-match state offers a way back.
+    const typed = await cdp.evaluate(`(() => {
+      const input = document.querySelector('.settings-capability-admin .settings-admin-search input');
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      setter.call(input, 'no-such-capability-xyz');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      return input.value;
+    })()`);
+    if (typed !== 'no-such-capability-xyz') {
+      fail('browser-check: phone capability search did not accept input');
+    }
+    await waitSelector(
+      cdp,
+      '.settings-capability-admin .settings-admin-empty[data-testid="settings-skills-nomatch"], .settings-capability-admin .settings-admin-empty[data-testid="settings-mcp-nomatch"]',
+      timeoutMs,
+      'a phone capability no-match state',
+    );
+    const cleared = await cdp.evaluate(`(() => {
+      const button = Array.from(document.querySelectorAll('.settings-capability-admin button'))
+        .find((node) => (node.textContent || '').trim() === '清除搜索');
+      if (!button) return false;
+      button.click();
+      return true;
+    })()`);
+    if (!cleared) fail('browser-check: phone capability search has no clear action');
+    await waitForExpression(
+      cdp,
+      `(() => !document.querySelector('.settings-capability-admin .settings-admin-empty[data-testid$="-nomatch"]'))()`,
+      timeoutMs,
+      'the phone capability search to clear',
+    );
+    layout = await measure();
+  }
+
+  if (screenshotDir) {
+    await cdp.evaluate(
+      `document.querySelector('.settings-capability-admin')?.scrollIntoView({ block: 'start' }); true`,
+    );
+    await sleep(250);
+    await capture(cdp, path.join(screenshotDir, 'settings-admin-320.png'));
+  }
+  await clickSelector(cdp, '[data-testid="settings-close"]', timeoutMs, 'the phone settings close button');
+  await waitForExpression(
+    cdp,
+    `document.querySelector('[data-testid="settings-page"]') === null`,
+    timeoutMs,
+    'the phone settings page to close',
+  );
+  // Closing Settings may land on the new-session page. The phone checks after
+  // this one need the session they were reading, so restore exactly the hash
+  // the reader came from instead of assuming a route.
+  if (previousHash !== '' && previousHash !== '#/settings') {
+    const currentHash = await cdp.evaluate(`window.location.hash`);
+    if (currentHash !== previousHash) {
+      await cdp.evaluate(`window.location.hash = ${JSON.stringify(previousHash)}; true`);
+      await waitSelector(cdp, '[data-testid="session-header"]', timeoutMs, 'the restored phone session');
+    }
+  }
+  return `phone settings admin blocks=${layout.blockRight.length} cards=${layout.cards} search=${layout.search === null ? 'empty' : layout.search.width + 'px'} no horizontal overflow`;
+}
+
+/**
  * The phone form of the same window: full width, with a scrim, and a header
  * that still has room for the title and both actions. A desktop-only window
  * that clips its close button on a phone is not a window, it is a trap.
@@ -2245,6 +2373,10 @@ async function assertPhone(cdp, timeoutMs) {
 async function assertSubagentWindowPhone(cdp, timeoutMs, screenshotDir) {
   await openSessionDetails(cdp, timeoutMs);
   await openDetailSection(cdp, 'subagents', timeoutMs);
+  // The details panel mounts before the subagent tree finishes its REST read
+  // (SubagentPanel returns null while tree is null), so querying the row now
+  // races the response. Wait for the row itself, not just the panel.
+  await waitSelector(cdp, '.subagent-open', timeoutMs, 'the phone subagent conversation button');
   const opened = await cdp.evaluate(`(() => {
     const button = document.querySelector('.subagent-open');
     if (!button) return false;
@@ -2408,15 +2540,43 @@ async function assertHostPanels(cdp, timeoutMs, screenshotDir) {
     await capture(cdp, path.join(screenshotDir, 'host-coding-1440.png'));
   }
 
-  const teamSwitched = await cdp.evaluate(`(() => {
-    const button = Array.from(document.querySelectorAll('.mo-host-preset'))
-      .find((node) => (node.textContent || '').trim() === '团队');
+  const presetLabels = await cdp.evaluate(
+    `Array.from(document.querySelectorAll('.mo-host-preset'))
+      .map((node) => (node.textContent || '').trim())`,
+  );
+  if (JSON.stringify(presetLabels) !== JSON.stringify(['通用', '编程'])) {
+    fail(`browser-check: host presets are ${JSON.stringify(presetLabels)}`);
+  }
+
+  const menuOpened = await cdp.evaluate(`(() => {
+    const button = Array.from(document.querySelectorAll('.mo-host-action.mo-host-desktop-only'))
+      .find((node) => (node.textContent || '').trim().startsWith('面板'));
     if (!button) return false;
     button.click();
     return true;
   })()`);
-  if (!teamSwitched) fail('browser-check: the host has no Team preset');
-  await waitSelector(cdp, '[data-testid="host-team-panel"]', timeoutMs, 'the host team panel');
+  if (!menuOpened) fail('browser-check: the host has no panel menu');
+  await waitSelector(cdp, '.mo-host-menu', timeoutMs, 'the host panel menu');
+  const panelLabels = await cdp.evaluate(
+    `Array.from(document.querySelectorAll('.mo-host-menu-label'))
+      .map((node) => (node.textContent || '').trim())`,
+  );
+  if (
+    JSON.stringify(panelLabels) !==
+    JSON.stringify(['文件工作台', '运行', '目标与定时', '轨迹', '后台任务', '改动', '浏览器预览', '终端'])
+  ) {
+    fail(`browser-check: host panel menu is ${JSON.stringify(panelLabels)}`);
+  }
+  const runClicked = await cdp.evaluate(`(() => {
+    const label = Array.from(document.querySelectorAll('.mo-host-menu-label'))
+      .find((node) => (node.textContent || '').trim() === '运行');
+    const row = label?.closest('.mo-host-menu-row');
+    if (!row) return false;
+    row.click();
+    return true;
+  })()`);
+  if (!runClicked) fail('browser-check: the host has no run panel');
+  await waitSelector(cdp, '[data-testid="host-team-panel"]', timeoutMs, 'the run detail panel');
   const teamTabs = await cdp.evaluate(
     `Array.from(document.querySelectorAll('[data-testid^="session-details-tab-"]'))
       .map((node) => (node.textContent || '').trim())`,
@@ -2427,21 +2587,75 @@ async function assertHostPanels(cdp, timeoutMs, screenshotDir) {
   );
   for (const label of ['工具', '子代理', '交付', '成本', '团队']) {
     if (!teamTabs.includes(label)) {
-      fail(`browser-check: Team panel tabs are ${JSON.stringify(teamTabs)}`);
+      fail(`browser-check: Run panel tabs are ${JSON.stringify(teamTabs)}`);
     }
   }
-  if (!teamRailTabs.includes('交付清单')) {
-    fail(`browser-check: Team rail tabs are ${JSON.stringify(teamRailTabs)}`);
+  if (!teamRailTabs.includes('运行')) {
+    fail(`browser-check: Run rail tabs are ${JSON.stringify(teamRailTabs)}`);
+  }
+  if (teamRailTabs.includes('交付清单')) {
+    fail(`browser-check: delivery is still a top-level panel: ${JSON.stringify(teamRailTabs)}`);
   }
   const teamSelected = await cdp.evaluate(
     `document.querySelector('[data-testid="session-details-tab-teams"]')?.getAttribute('aria-selected') === 'true'`,
   );
-  if (!teamSelected) fail('browser-check: the Team panel did not open on the team section');
+  if (!teamSelected) fail('browser-check: the Run panel did not open on the team section');
   if (screenshotDir) {
-    await capture(cdp, path.join(screenshotDir, 'host-team-1440.png'));
+    await capture(cdp, path.join(screenshotDir, 'host-run-1440.png'));
   }
 
-  return `host coding tabs=${tabs.join(',')} bottom=${bottomTabs.join(',')} keyboard=${before}->${after} reset=${reset} team=${teamTabs.join(',')}`;
+  // Folder-first entry: the rail is not a list of decorative chips. Its active
+  // row must be able to start the next conversation in that exact folder, and
+  // the composer that follows must carry the same path rather than the old
+  // global workspace.
+  await waitSelector(cdp, '.sb-workspaces', timeoutMs, 'the host workspace rail');
+  const rail = await cdp.evaluate(`(() => {
+    const rows = [...document.querySelectorAll('.sb-workspace')];
+    const target = document.querySelector('.sb-workspace.is-active') || rows[0] || null;
+    const main = target === null ? null : target.querySelector('.sb-workspace-main');
+    const plus = target === null ? null : target.querySelector('.sb-workspace-new');
+    const group = target === null ? null : target.closest('.sb-workspace-group');
+    return {
+      rows: rows.length,
+      groups: document.querySelectorAll('.sb-workspace-group').length,
+      nested: group === null ? 0 : group.querySelectorAll('.sb-session').length,
+      expanded: main?.getAttribute('aria-expanded') || '',
+      label: (target?.querySelector('.sb-workspace-name')?.textContent || '').trim(),
+      path: main?.getAttribute('title') || '',
+      plus: plus !== null,
+    };
+  })()`);
+  if (rail.rows < 1 || rail.path === '' || !rail.plus) {
+    fail(`browser-check: the host workspace rail has no usable folder: ${JSON.stringify(rail)}`);
+  }
+  if (rail.groups < 1 || rail.nested < 1 || rail.expanded !== 'true') {
+    fail(`browser-check: the host workspace tree did not nest its sessions: ${JSON.stringify(rail)}`);
+  }
+  if (screenshotDir) {
+    await capture(cdp, path.join(screenshotDir, 'host-workspace-rail-1440.png'));
+  }
+  await clickSelector(
+    cdp,
+    '.sb-workspace.is-active .sb-workspace-new, .sb-workspace .sb-workspace-new',
+    timeoutMs,
+    'the host new-conversation-in-folder button',
+  );
+  await waitSelector(cdp, '[data-testid="new-workspace-pick"]', timeoutMs, 'the folder-first composer');
+  const carried = await cdp.evaluate(`(() => {
+    const pick = document.querySelector('[data-testid="new-workspace-pick"]');
+    return { title: pick?.getAttribute('title') || '', text: (pick?.textContent || '').trim() };
+  })()`);
+  if (carried.title !== rail.path) {
+    fail(`browser-check: the new composer dropped the folder: ${JSON.stringify({ rail, carried })}`);
+  }
+  if (!carried.text.includes(rail.label)) {
+    fail(`browser-check: the new composer does not name ${rail.label}: ${JSON.stringify(carried)}`);
+  }
+  if (screenshotDir) {
+    await capture(cdp, path.join(screenshotDir, 'host-new-session-1440.png'));
+  }
+
+  return `host coding tabs=${tabs.join(',')} bottom=${bottomTabs.join(',')} keyboard=${before}->${after} reset=${reset} run=${teamTabs.join(',')} workspace=${rail.path}`;
 }
 
 async function capture(cdp, file) {
@@ -2503,6 +2717,15 @@ async function main() {
   fs.writeFileSync(
     path.join(workspace, PRESENT_FILE),
     `# ${PRESENT_MARKER}\n\nDelivered from the real browser gate.\n`,
+  );
+  // One local skill keeps the capability admin non-empty in the temporary
+  // home. The mobile check can then exercise its search and card layout, not
+  // just the empty read state, while still touching nothing outside `temp`.
+  const fixtureSkill = path.join(temp, 'home', 'skills', 'browser-gate-skill');
+  fs.mkdirSync(fixtureSkill, { recursive: true });
+  fs.writeFileSync(
+    path.join(fixtureSkill, 'SKILL.md'),
+    '---\nname: browser-gate-skill\ndescription: Temporary skill used by the browser gate to exercise the capability admin.\n---\n\n# Browser Gate Skill\n\nThis file exists only inside the gate temporary home.\n',
   );
   const evidenceDir = opts.screenshotDir;
   const checks = [];
@@ -2597,6 +2820,7 @@ async function main() {
     const narrowFile = path.join(evidenceDir, `browser-gate-${stamp}-700.png`);
     checks.push(`screenshot 700x900 ${narrowFile} (${await capture(cdp, narrowFile)} bytes)`);
     checks.push(await assertPhone(cdp, opts.timeoutMs));
+    checks.push(await assertSettingsAdminPhone(cdp, opts.timeoutMs, evidenceDir));
     checks.push(await assertSubagentWindowPhone(cdp, opts.timeoutMs, evidenceDir));
     const phoneFile = path.join(evidenceDir, `browser-gate-${stamp}-320.png`);
     checks.push(`screenshot 320x900 ${phoneFile} (${await capture(cdp, phoneFile)} bytes)`);

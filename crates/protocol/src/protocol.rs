@@ -164,6 +164,11 @@ pub struct SessionDetail {
     /// the process default, which the browser can read from the catalog.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub approve: String,
+    /// The sandbox mode this session runs tools under, folded from
+    /// `session/start.sandbox` and `sandbox/mode` rows. Omitted for logs written
+    /// before the field existed; such a session uses the process default.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sandbox: String,
 }
 
 /// An `approval/request` with no matching `approval/decision`.
@@ -280,6 +285,91 @@ pub struct SwitchWorkbenchResponse {
     pub seq: u64,
 }
 
+/// `POST /api/sessions/{id}/approve`. Requires `Idempotency-Key`.
+///
+/// The mode must be one this process exposed at startup; a wider one is refused
+/// here, not clamped after the fact, so the log never records a promise the
+/// process cannot keep.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetApproveRequest {
+    pub approve: String,
+}
+
+/// 201 from the approve route: the row is already in the log before this is sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetApproveResponse {
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    pub approve: String,
+    /// The mode in force before this row. Absent when the log recorded none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// The seq of the appended `session/approve` row.
+    pub seq: u64,
+}
+
+/// One selectable permission preset: a sandbox mode and an approval mode
+/// bundled under one name, the way the desktop product names them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionPreset {
+    /// Stable option value (`workspace-write`, `danger-full-access`, …).
+    pub value: String,
+    /// Host-supplied display name. Clients localize the built-ins by `value`.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The sandbox mode this preset selects.
+    pub sandbox: String,
+    /// The approval mode this preset selects.
+    pub approve: String,
+}
+
+/// `GET /api/permissions`: the process-level catalog. Separate from session
+/// history on purpose — options change with the process, the current value with
+/// the session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionCatalog {
+    pub presets: Vec<PermissionPreset>,
+    #[serde(rename = "defaultPreset")]
+    pub default_preset: String,
+    /// The sandbox mode a session with nothing recorded starts in.
+    #[serde(rename = "defaultSandbox")]
+    pub default_sandbox: String,
+    /// The approval mode a session with nothing recorded starts in.
+    #[serde(rename = "defaultApprove")]
+    pub default_approve: String,
+}
+
+/// `POST /api/sessions/{id}/permission`. `confirm` is required when the preset
+/// widens the sandbox; it is the wire form of the risk gate the UI showed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetPermissionRequest {
+    pub preset: String,
+    #[serde(default)]
+    pub confirm: bool,
+}
+
+/// The seqs appended by a permission switch. Either may be absent when the
+/// preset left that knob unchanged; `None` means no row, not "unknown".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionChangeSeqs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approve: Option<u64>,
+}
+
+/// 201 (or 200 for a no-op / replay) from the permission route.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetPermissionResponse {
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    pub preset: String,
+    pub sandbox: String,
+    pub approve: String,
+    pub seqs: PermissionChangeSeqs,
+}
+
 /// 200 from `POST /api/sessions/{id}/delete`: the log is gone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeleteSessionResponse {
@@ -343,6 +433,32 @@ pub struct CommandResponse {
     pub command: String,
     pub name: String,
     /// The seq of the appended `command/run` row.
+    pub seq: u64,
+}
+
+/// `POST /api/sessions/{id}/feedback`. Requires `Idempotency-Key`.
+///
+/// Feedback names the assistant message it is about by that message's seq. It
+/// is an operator's verdict, not model history: the agent loop never reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeedbackRequest {
+    #[serde(rename = "targetSeq")]
+    pub target_seq: u64,
+    /// `like` or `dislike`; no other word is recorded.
+    pub rating: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// 201 from the feedback route: the `feedback/record` row is in the log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeedbackResponse {
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    #[serde(rename = "targetSeq")]
+    pub target_seq: u64,
+    pub rating: String,
+    /// The seq of the appended `feedback/record` row.
     pub seq: u64,
 }
 
@@ -976,6 +1092,7 @@ mod tests {
             pending_approval: None,
             workbench: String::new(),
             approve: String::new(),
+            sandbox: "workspace-write".into(),
         };
         let value = serde_json::to_value(&detail).unwrap();
         assert_eq!(value["id"], "s_test");
@@ -1005,6 +1122,7 @@ mod tests {
             pending_approval: None,
             workbench: String::new(),
             approve: String::new(),
+            sandbox: "workspace-write".into(),
         };
         let value = serde_json::to_value(&detail).unwrap();
         assert_eq!(value["title"], "把登录页的报错改成中文");

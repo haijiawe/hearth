@@ -107,12 +107,14 @@ fn every_case_file_is_present() {
     // `command/run`, a row for an act by the person that never reaches the model.
     // The progress case is the fifteenth: a tool result carrying `meta.progress`
     // makes the loop append `progress/update`, a fact for the operator that must
-    // never be replayed into the model's history.
+    // never be replayed into the model's history. The approve case is the
+    // sixteenth: a session can change its approval mode after it started, so
+    // `session/approve` records the change as its own row with the mode before it.
     let found = cases();
     assert_eq!(
         found.len(),
-        39,
-        "expected 39 conformance cases, found {}: {:?}",
+        41,
+        "expected 41 conformance cases, found {}: {:?}",
         found.len(),
         found.iter().map(|c| c.name.as_str()).collect::<Vec<_>>()
     );

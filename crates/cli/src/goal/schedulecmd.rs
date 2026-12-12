@@ -32,6 +32,7 @@ Flags:
   --prompt <text>      what to say when the task fires (add)
   --id <id>            task id (add; generated if absent)
   --target <session>   session to continue (add; a fresh one if absent)
+  --sandbox <mode>     read-only | workspace-write | full-access (add; default workspace-write)
   --start <time>       DTSTART as 2026-11-17T09:00:00Z or epoch millis
   --count <n>          how many occurrences to print (next, default 5)
   --limit <n>          how many tasks to run in one tick (run, default 5)
@@ -39,7 +40,7 @@ Flags:
   --json               machine-readable output
 ";
 
-const USAGE_ADD: &str = "usage: agent-evolution schedule add --rule <rrule> --prompt <text> [--id <id>] [--target <session>] [--start <time>] [--json]
+const USAGE_ADD: &str = "usage: agent-evolution schedule add --rule <rrule> --prompt <text> [--id <id>] [--target <session>] [--sandbox <mode>] [--start <time>] [--json]
 ";
 const USAGE_LIST: &str = "usage: agent-evolution schedule list [--json]
 ";
@@ -57,6 +58,7 @@ struct Flags {
     prompt: String,
     id: String,
     target: String,
+    sandbox: String,
     start: String,
     count: String,
     limit: String,
@@ -83,7 +85,7 @@ fn parse(args: &[String], usage: &str, stderr: &mut dyn Write) -> std::result::R
         };
         let takes_value = matches!(
             name,
-            "rule" | "prompt" | "id" | "target" | "start" | "count" | "limit"
+            "rule" | "prompt" | "id" | "target" | "sandbox" | "start" | "count" | "limit"
         );
         let value = if let Some(value) = inline {
             Some(value)
@@ -96,7 +98,7 @@ fn parse(args: &[String], usage: &str, stderr: &mut dyn Write) -> std::result::R
         match name {
             "dry-run" => flags.dry_run = true,
             "json" => flags.json = true,
-            "rule" | "prompt" | "id" | "target" | "start" | "count" | "limit" => {
+            "rule" | "prompt" | "id" | "target" | "sandbox" | "start" | "count" | "limit" => {
                 let value = match value {
                     Some(value) => value,
                     None => {
@@ -113,6 +115,7 @@ fn parse(args: &[String], usage: &str, stderr: &mut dyn Write) -> std::result::R
                     "prompt" => flags.prompt = value,
                     "id" => flags.id = value,
                     "target" => flags.target = value,
+                    "sandbox" => flags.sandbox = value,
                     "start" => flags.start = value,
                     "count" => flags.count = value,
                     "limit" => flags.limit = value,
@@ -284,6 +287,18 @@ fn add(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
     if !flags.target.trim().is_empty() {
         task.target = Some(flags.target.trim().to_string());
     }
+    if !flags.sandbox.trim().is_empty() {
+        let raw = flags.sandbox.trim();
+        if agent_evolution_sandbox::mode_from_str(raw).is_none() {
+            let _ = writeln!(
+                stderr,
+                "agent-evolution schedule add: unknown sandbox {raw:?}; use read-only, workspace-write or full-access"
+            );
+            let _ = stderr.write_all(USAGE_ADD.as_bytes());
+            return EXIT_USAGE;
+        }
+        task.sandbox = raw.to_string();
+    }
     if let Err(err) = registry.add(task.clone()) {
         let _ = writeln!(
             stderr,
@@ -304,6 +319,7 @@ fn add(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
                 "rule": task.rule,
                 "prompt": task.prompt,
                 "target": task.target,
+                "sandbox": task.sandbox,
                 "next": upcoming,
                 "file": registry.path().display().to_string(),
             }),
@@ -364,6 +380,7 @@ fn list(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 
                     "rule": task.rule,
                     "prompt": task.prompt,
                     "target": task.target,
+                    "sandbox": task.sandbox,
                     "runs": task.runs,
                     "lastRun": task.last_run_ms.map(iso),
                     "next": next,
@@ -412,8 +429,8 @@ fn list(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 
         };
         let _ = writeln!(
             stdout,
-            "{marker}{:<23} {:<20} {:>5}  {}",
-            task.id, next, task.runs, task.rule
+            "{marker}{:<23} {:<20} {:>5}  {} [{}]",
+            task.id, next, task.runs, task.rule, task.sandbox
         );
     }
     EXIT_OK
@@ -665,7 +682,9 @@ fn run_due(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
             session
         );
         // A tick has nobody to ask, so it approves nothing: `--approve never` is
-        // the same stance the web UI takes without a human attached.
+        // the same stance the web UI takes without a human attached. The sandbox
+        // comes from the task, which fixed it when it was created, so a later
+        // global default cannot widen an existing unattended task.
         let mut turn_stdout: Vec<u8> = Vec::new();
         let code = crate::chat::run(
             &[
@@ -673,6 +692,8 @@ fn run_due(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
                 session.clone(),
                 "--approve".to_string(),
                 "never".to_string(),
+                "--sandbox".to_string(),
+                due.task.sandbox.clone(),
                 due.task.prompt.clone(),
             ],
             &mut turn_stdout,
@@ -777,6 +798,25 @@ mod tests {
         for command in ["add", "list", "remove", "next", "run"] {
             assert!(USAGE.contains(command), "{command} missing from usage");
         }
+    }
+
+    #[test]
+    fn add_accepts_an_explicit_sandbox() {
+        let raw: Vec<String> = [
+            "--rule",
+            "FREQ=DAILY;BYHOUR=9",
+            "--prompt",
+            "say hi",
+            "--sandbox",
+            "read-only",
+        ]
+        .iter()
+        .map(|part| part.to_string())
+        .collect();
+        let mut stderr = Vec::new();
+        let flags = parse(&raw, USAGE_ADD, &mut stderr).expect("parses");
+        assert_eq!(flags.sandbox, "read-only");
+        assert!(stderr.is_empty());
     }
 
     fn temp_dir(label: &str) -> PathBuf {

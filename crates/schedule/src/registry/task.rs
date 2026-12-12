@@ -10,6 +10,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::rule::Rule;
 
+/// The sandbox a task gets when its file predates the field, and the one a new
+/// task starts with. A tick has nobody to ask, so the safe choice is the mode
+/// that confines writes to the workspace rather than whatever the operator's
+/// global default happens to be at delivery time.
+pub const DEFAULT_SANDBOX: &str = "workspace-write";
+
+fn default_sandbox() -> String {
+    DEFAULT_SANDBOX.to_string()
+}
+
 /// One schedule entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,6 +56,12 @@ pub struct Task {
     /// not due, then clears the field. `None` means no manual run is queued.
     #[serde(default)]
     pub run_requested_ms: Option<i64>,
+    /// The sandbox mode the task runs under. It is stored with the task, not
+    /// read from the live config at tick time: changing the global default
+    /// later must not silently widen an existing unattended task. Files written
+    /// before this field existed default to `workspace-write`.
+    #[serde(default = "default_sandbox")]
+    pub sandbox: String,
 }
 
 impl Task {
@@ -65,6 +81,7 @@ impl Task {
             runs: 0,
             paused: false,
             run_requested_ms: None,
+            sandbox: default_sandbox(),
         }
     }
 
@@ -109,8 +126,21 @@ mod tests {
         assert_eq!(task.runs, 0);
         assert_eq!(task.last_run_ms, None);
         assert_eq!(task.created_ms, 1_794_873_600_000);
+        assert_eq!(task.sandbox, DEFAULT_SANDBOX);
         assert_eq!(task.id.len(), 32, "32 hex characters: {:?}", task.id);
         assert!(task.id.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn a_task_without_a_sandbox_reads_as_the_confined_mode() {
+        let json = r#"{
+          "id": "0123456789abcdef0123456789abcdef",
+          "rule": "FREQ=DAILY;BYHOUR=9",
+          "prompt": "say hello",
+          "startMs": 1794873600000
+        }"#;
+        let task: Task = serde_json::from_str(json).expect("old task parses");
+        assert_eq!(task.sandbox, "workspace-write");
     }
 
     #[test]

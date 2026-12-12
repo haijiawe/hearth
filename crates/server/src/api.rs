@@ -90,6 +90,15 @@ impl TurnContext {
 pub trait TurnRunner: Send + Sync {
     fn run_turn(&self, ctx: &TurnContext, session_id: &str, text: &str) -> Result<()>;
     fn cancel(&self) -> Result<()>;
+    /// Fold older history into one summary record. `Ok(false)` means there was
+    /// nothing worth compacting; the default refuses because a runner that
+    /// cannot build a summarizer must not pretend it compacted anything.
+    fn compact(&self, _session_id: &str) -> Result<bool> {
+        Err(agent_evolution_core::Error::new(
+            agent_evolution_core::ErrorKind::Invalid,
+            "compact is not supported by this runner",
+        ))
+    }
 }
 
 /// One command a person typed into the browser terminal.

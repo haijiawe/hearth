@@ -38,6 +38,14 @@ impl Server {
         if !valid_session_id(id) {
             return Err(ApiFailure::new(404, code::NOT_FOUND, "no such session"));
         }
+        let state = self.fold_session(id).map_err(fold_failure)?;
+        if state.sandbox.trim() == "read-only" {
+            return Err(ApiFailure::new(
+                403,
+                code::FORBIDDEN,
+                "this session is read-only: switch to a wider permission preset first",
+            ));
+        }
         let workspace = self.session_workspace(id)?;
         self.ws_upgrade(request, stream)?;
         // A terminal socket is idle most of the time, so it has to block on the

@@ -240,9 +240,9 @@ ask_user 是唯一能从界面看到的，其余五项的行为都发生在循�
 - **顺带修掉的脆弱点**：两处测试用「工具条里第一个 `type=button`」找停止按钮，计划模式胶囊加进来后它们找到了别人。停止按钮现在有 `composer-stop` 类名，测试按类名找——按位置找的选择器，只要工具条里多一个按钮就会以看不懂的方式红。
 - **真机（2026-11-23，Edge headless + CDP，端口 8818，假 provider 8902）**：11 条断言全 PASS。计划模式打开后这一回合的 `request/header` 只广告 5 个工具 `['fs_glob','fs_grep','fs_read','read_image','web_fetch']`（`web_search` 在本进程没配置），模型硬发的 `fs_write` 被写成 `tool/result`：`ok:false`、`code:"plan_read_only"`、`output:"plan mode: fs_write was not run. This turn may only observe (fs_read, fs_glob, fs_grep, read_image, web_fetch, web_search); write tools are refused until the session leaves plan mode."`，磁盘上 `out.txt` 不存在；关掉胶囊再发，`request/header` 回到 16 个工具，一条 `batch` 调用的 `tool/result` 是 `meta.batchCalls=2`、输出 `--- calls[0]: fs_read (ok=true)\nalpha` 与 `--- calls[1]: fs_read (ok=true)\nb…`。截图 `D:\tmp-shots\shell\plan-01-armed.png`、`plan-02-refused.png`、`plan-03-batch.png`。**如实说明**：`meta.conclude` 目前没有任何内置工具会产生（`goal_end` 之类没接），所以结算这条只有 3 条集成测试，没有真机挂点；另记一个渲染事实——工具输出按 markdown 渲染，相邻两行的 `fs_read` 里的下划线会被当成强调配对吃掉，界面读数要按去下划线后的文本比对。
 
-### agent 能力补齐：斜杠命令与「为什么没有权限预设」（2026-11-23）
+### agent 能力补齐：斜杠命令与权限预设（2026-11-23；2026-12-12 改为会话内三档）
 
-这两件是同一类东西：界面上的动作，而不是模型的动作。前者做了，后者**故意不做**，理由写进 `docs/agent-gaps.md` §J。
+这两件是同一类东西：界面上的动作，而不是模型的动作。斜杠命令先做了；权限预设当时故意不做，后改为只影响当前会话的三档预设（全局默认仍由启动参数决定）。
 
 - **斜杠命令**：`web/src/state/composer/slash.ts` 的 `runSlash(text, plan)` 返回 `{ handled, plan?, message? }`。`/plan` 翻转这条消息的计划模式，`/help` 把命令列在工具条的提示位，未知命令**拒发**并提示「要以斜杠开头的消息原样发出，前面加一个空格」——拒掉一条命令的写法，不等于把那句话吞掉。
 - **命令只活在浏览器里**：`Composer` 在空文本检查之后、附件之前就把它截住了，一次网络请求都没有；这也解释了两条顺序为什么不能换——命令没有附带文件这回事，先挡在门外附件才不会被静默丢掉。

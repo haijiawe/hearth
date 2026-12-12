@@ -155,6 +155,12 @@ impl Server {
         if !approve.is_empty() {
             payload["approve"] = json!(approve);
         }
+        // The containment a new session starts in is the process default; a
+        // later `sandbox/mode` row is what moves it (events-v1 §4.0.23).
+        let sandbox = self.shared.options.capabilities.mode.trim();
+        if !sandbox.is_empty() {
+            payload["sandbox"] = json!(sandbox);
+        }
         let event = Event::new(&id, EventType::SESSION_START, Some(payload));
         let log_path = self.session_path(&id);
         let _slot = self.session_lock(&id);
@@ -973,6 +979,364 @@ impl Server {
         ))
     }
 
+    /// Change the approval mode this session runs under.
+    ///
+    /// The row is appended before the reply (events-v1 §4.0.20): a 201 without a
+    /// row would be lost by a restart between the click and the response. Only a
+    /// mode this process exposed at startup is accepted — the same list
+    /// `POST /create` offers — so a log can never widen a session past the
+    /// launch cap. The running turn keeps the approver it started with; the
+    /// runner folds the new value before the next turn and rebuilds its host
+    /// then, which is the same moment a pack switch takes effect.
+    pub(super) fn handle_set_approve(&self, request: &Request, id: &str) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        let key = request
+            .header(IDEMPOTENCY_KEY_HEADER)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if key.is_empty() {
+            return Err(ApiFailure::new(
+                428,
+                code::PRECONDITION_FAILED,
+                "the Idempotency-Key header is required",
+            ));
+        }
+        if key.len() > MAX_KEY {
+            return Err(ApiFailure::bad("the idempotency key is too long"));
+        }
+        let body: agent_evolution_protocol::SetApproveRequest = self
+            .parse_json(request)?
+            .unwrap_or(agent_evolution_protocol::SetApproveRequest {
+                approve: String::new(),
+            });
+        let mode = body.approve.trim();
+        if mode.is_empty() {
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "approve is required",
+            ));
+        }
+        let allowed: Vec<&str> = self
+            .shared
+            .options
+            .approvals
+            .iter()
+            .map(String::as_str)
+            .collect();
+        if !allowed.contains(&mode) {
+            return Err(
+                ApiFailure::bad("unknown approval mode").with_details(json!({
+                    "approve": mode,
+                    "allowed": allowed,
+                    "reason": "a session may only run under a mode this process was started with",
+                })),
+            );
+        }
+
+        let _slot = self.session_lock(id);
+        let _guard = lock_slot(&_slot);
+        let state = self.fold_session(id).map_err(fold_failure)?;
+        let from = if state.approve.is_empty() {
+            None
+        } else {
+            Some(state.approve.clone())
+        };
+        if let Some(seq) = state.idem.get(&key) {
+            // A replay changed nothing: same body, 200, no second row. Read the
+            // recorded row back rather than recomputing, so one key cannot
+            // answer with two different transitions.
+            let seq = *seq;
+            let unreadable = || {
+                ApiFailure::new(
+                    500,
+                    code::INTERNAL,
+                    "could not read back the recorded approval change",
+                )
+            };
+            let row = read_raw_events(&state.path, seq.saturating_sub(1), 1)
+                .map_err(|_| unreadable())?
+                .into_iter()
+                .find(|(row_seq, _)| *row_seq == seq)
+                .map(|(_, row)| row)
+                .ok_or_else(unreadable)?;
+            let payload = row.get("payload").cloned().unwrap_or(Value::Null);
+            let recorded = payload
+                .get("approve")
+                .and_then(Value::as_str)
+                .unwrap_or(mode);
+            let from = payload
+                .get("from")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            return Ok(Response::json(
+                200,
+                &agent_evolution_protocol::SetApproveResponse {
+                    session_id: id.to_string(),
+                    approve: recorded.to_string(),
+                    from,
+                    seq,
+                },
+            ));
+        }
+        if state.ended {
+            return Err(ApiFailure::new(
+                409,
+                code::CONFLICT,
+                "the session has ended",
+            ));
+        }
+        let event = Event::new(
+            id,
+            EventType::SESSION_APPROVE,
+            Some(json!({
+                "approve": mode,
+                "from": from.clone(),
+                "idempotencyKey": key,
+            })),
+        );
+        let seq = self.append_locked(id, &event).map_err(|error| {
+            ApiFailure::new(
+                500,
+                code::INTERNAL,
+                format!("could not append the approval change: {error}"),
+            )
+        })?;
+        Ok(Response::json(
+            201,
+            &agent_evolution_protocol::SetApproveResponse {
+                session_id: id.to_string(),
+                approve: mode.to_string(),
+                from,
+                seq,
+            },
+        ))
+    }
+
+    /// Switch this session to one named permission preset.
+    ///
+    /// A preset is a bundle (events-v1 §4.0.23): switching writes `sandbox/mode`
+    /// when the sandbox changes and `session/approve` when the approval mode
+    /// changes, both before the reply. Widening the sandbox requires
+    /// `confirm: true` — the wire form of the risk gate the UI showed — so a
+    /// stray request cannot quietly grant full access. A selection that changes
+    /// neither knob appends nothing and answers 200: "already there" is a fact.
+    pub(super) fn handle_set_permission(&self, request: &Request, id: &str) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        let key = request
+            .header(IDEMPOTENCY_KEY_HEADER)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if key.is_empty() {
+            return Err(ApiFailure::new(
+                428,
+                code::PRECONDITION_FAILED,
+                "the Idempotency-Key header is required",
+            ));
+        }
+        if key.len() > MAX_KEY {
+            return Err(ApiFailure::bad("the idempotency key is too long"));
+        }
+        let body: agent_evolution_protocol::SetPermissionRequest = self
+            .parse_json(request)?
+            .unwrap_or(agent_evolution_protocol::SetPermissionRequest {
+                preset: String::new(),
+                confirm: false,
+            });
+        let requested = body.preset.trim();
+        if requested.is_empty() {
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "preset is required",
+            ));
+        }
+        let Some((preset, target_sandbox, target_approve)) = super::permissions::resolve(requested)
+        else {
+            return Err(
+                ApiFailure::bad("unknown permission preset").with_details(json!({
+                    "preset": requested,
+                    "known": super::permissions::VALUES,
+                })),
+            );
+        };
+
+        let _slot = self.session_lock(id);
+        let _guard = lock_slot(&_slot);
+        let state = self.fold_session(id).map_err(fold_failure)?;
+        if let Some(seq) = state.idem.get(&key) {
+            // A replay changed nothing. Read back the rows this key wrote, so
+            // one key cannot answer with two different bundles.
+            let seq = *seq;
+            let rows = read_raw_events(&state.path, seq.saturating_sub(1), 8).map_err(|_| {
+                ApiFailure::new(
+                    500,
+                    code::INTERNAL,
+                    "could not read back the recorded permission change",
+                )
+            })?;
+            let mut recorded_sandbox: Option<(String, u64)> = None;
+            let mut recorded_approve: Option<(String, u64)> = None;
+            let mut recorded_preset = preset.clone();
+            for (row_seq, row) in rows {
+                let payload = row.get("payload").cloned().unwrap_or(Value::Null);
+                if payload.get("idempotencyKey").and_then(Value::as_str) != Some(key.as_str()) {
+                    continue;
+                }
+                match row.get("type").and_then(Value::as_str) {
+                    Some("sandbox/mode") => {
+                        if let Some(value) = payload.get("sandbox").and_then(Value::as_str) {
+                            recorded_sandbox = Some((value.to_string(), row_seq));
+                        }
+                        if let Some(value) = payload.get("preset").and_then(Value::as_str) {
+                            recorded_preset = value.to_string();
+                        }
+                    }
+                    Some("session/approve") => {
+                        if let Some(value) = payload.get("approve").and_then(Value::as_str) {
+                            recorded_approve = Some((value.to_string(), row_seq));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if recorded_sandbox.is_none() && recorded_approve.is_none() {
+                // The key belonged to another write: answering with this
+                // preset would claim a change this row never recorded.
+                return Err(ApiFailure::new(
+                    500,
+                    code::INTERNAL,
+                    "the idempotency key belongs to a different write",
+                ));
+            }
+            return Ok(Response::json(
+                200,
+                &agent_evolution_protocol::SetPermissionResponse {
+                    session_id: id.to_string(),
+                    preset: recorded_preset,
+                    sandbox: recorded_sandbox
+                        .as_ref()
+                        .map(|(value, _)| value.clone())
+                        .unwrap_or(target_sandbox),
+                    approve: recorded_approve
+                        .as_ref()
+                        .map(|(value, _)| value.clone())
+                        .unwrap_or(target_approve),
+                    seqs: agent_evolution_protocol::PermissionChangeSeqs {
+                        sandbox: recorded_sandbox.map(|(_, seq)| seq),
+                        approve: recorded_approve.map(|(_, seq)| seq),
+                    },
+                },
+            ));
+        }
+        if state.ended {
+            return Err(ApiFailure::new(
+                409,
+                code::CONFLICT,
+                "the session has ended",
+            ));
+        }
+
+        let current_sandbox = if state.sandbox.is_empty() {
+            self.shared.options.capabilities.mode.clone()
+        } else {
+            state.sandbox.clone()
+        };
+        let current_approve = if state.approve.is_empty() {
+            self.shared.options.default_approve.clone()
+        } else {
+            state.approve.clone()
+        };
+        let sandbox_changed = target_sandbox != current_sandbox;
+        let approve_changed = target_approve != current_approve;
+        if !sandbox_changed && !approve_changed {
+            return Ok(Response::json(
+                200,
+                &agent_evolution_protocol::SetPermissionResponse {
+                    session_id: id.to_string(),
+                    preset,
+                    sandbox: target_sandbox,
+                    approve: target_approve,
+                    seqs: agent_evolution_protocol::PermissionChangeSeqs {
+                        sandbox: None,
+                        approve: None,
+                    },
+                },
+            ));
+        }
+        // DSH only gates Full access (and Auto). Moving between read-only and
+        // workspace-write is a narrowing or an ordinary widening, not a
+        // no-sandbox escalation, so it needs no second confirmation.
+        let widening = target_sandbox == "full-access";
+        if widening && !body.confirm {
+            return Err(ApiFailure::new(
+                400,
+                code::BAD_REQUEST,
+                "widening the sandbox requires an explicit confirmation",
+            )
+            .with_details(json!({
+                "preset": preset,
+                "sandbox": target_sandbox,
+                "confirm": false,
+            })));
+        }
+
+        let mut seqs = agent_evolution_protocol::PermissionChangeSeqs {
+            sandbox: None,
+            approve: None,
+        };
+        if sandbox_changed {
+            let event = Event::new(
+                id,
+                EventType::SANDBOX_MODE,
+                Some(json!({
+                    "sandbox": target_sandbox,
+                    "from": current_sandbox,
+                    "preset": preset,
+                    "confirm": body.confirm,
+                    "idempotencyKey": key,
+                })),
+            );
+            seqs.sandbox = Some(self.append_locked(id, &event).map_err(|error| {
+                ApiFailure::new(
+                    500,
+                    code::INTERNAL,
+                    format!("could not append the sandbox change: {error}"),
+                )
+            })?);
+        }
+        if approve_changed {
+            let event = Event::new(
+                id,
+                EventType::SESSION_APPROVE,
+                Some(json!({
+                    "approve": target_approve,
+                    "from": current_approve,
+                    "idempotencyKey": key,
+                })),
+            );
+            seqs.approve = Some(self.append_locked(id, &event).map_err(|error| {
+                ApiFailure::new(
+                    500,
+                    code::INTERNAL,
+                    format!("could not append the approval change: {error}"),
+                )
+            })?);
+        }
+        Ok(Response::json(
+            201,
+            &agent_evolution_protocol::SetPermissionResponse {
+                session_id: id.to_string(),
+                preset,
+                sandbox: target_sandbox,
+                approve: target_approve,
+                seqs,
+            },
+        ))
+    }
+
     /// Record that the operator archived the session.
     ///
     /// This is the only HTTP writer of `session/archived`, and it is idempotent:
@@ -1316,6 +1680,148 @@ impl Server {
                 session_id: id.to_string(),
                 command: command.to_string(),
                 name: name.to_string(),
+                seq,
+            },
+        ))
+    }
+
+    /// `POST /api/sessions/{id}/feedback`: record an operator's like/dislike of
+    /// one assistant message.
+    ///
+    /// This is a log row, not a model turn: no runner is started, no workspace
+    /// write happens, and a read-only session may still say the answer was bad.
+    pub(super) fn handle_feedback(&self, request: &Request, id: &str) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        let key = request
+            .header(IDEMPOTENCY_KEY_HEADER)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if key.is_empty() {
+            return Err(ApiFailure::new(
+                428,
+                code::PRECONDITION_FAILED,
+                "the Idempotency-Key header is required",
+            ));
+        }
+        if key.len() > MAX_KEY {
+            return Err(ApiFailure::bad("the idempotency key is too long"));
+        }
+        let body: FeedbackRequest = self.parse_json(request)?.ok_or_else(|| {
+            ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "a feedback request needs a targetSeq and rating",
+            )
+        })?;
+        if body.target_seq == 0 {
+            return Err(ApiFailure::bad("targetSeq must name an assistant message"));
+        }
+        let rating = body.rating.trim().to_ascii_lowercase();
+        if rating != "like" && rating != "dislike" {
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "rating must be `like` or `dislike`",
+            )
+            .with_details(json!({ "rating": body.rating })));
+        }
+        if let Some(note) = body.note.as_deref() {
+            if note.len() > MAX_COMMAND {
+                return Err(ApiFailure::bad(format!("note exceeds {MAX_COMMAND} bytes")));
+            }
+        }
+
+        let _slot = self.session_lock(id);
+        let _guard = lock_slot(&_slot);
+        let state = self.fold_session(id).map_err(fold_failure)?;
+        if let Some(seq) = state.idem.get(&key) {
+            // A retried like must not write a second row. The first answer is
+            // read back from the log, and a key reused for another verb is
+            // refused instead of being answered with an unrelated seq.
+            let seq = *seq;
+            let row = read_raw_events(&state.path, seq.saturating_sub(1), 1)
+                .map_err(|_| ApiFailure::new(500, code::INTERNAL, "could not read back feedback"))?
+                .into_iter()
+                .find(|(row_seq, _)| *row_seq == seq)
+                .map(|(_, row)| row)
+                .ok_or_else(|| {
+                    ApiFailure::new(500, code::INTERNAL, "could not read back feedback")
+                })?;
+            if row.get("type").and_then(Value::as_str) != Some("feedback/record") {
+                return Err(ApiFailure::new(
+                    409,
+                    code::CONFLICT,
+                    "this idempotency key already names another act",
+                )
+                .with_details(json!({ "seq": seq })));
+            }
+            let payload = row.get("payload").cloned().unwrap_or(Value::Null);
+            return Ok(Response::json(
+                200,
+                &agent_evolution_protocol::FeedbackResponse {
+                    session_id: id.to_string(),
+                    target_seq: payload
+                        .get("targetSeq")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(body.target_seq),
+                    rating: payload
+                        .get("rating")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&rating)
+                        .to_string(),
+                    seq,
+                },
+            ));
+        }
+
+        // Feedback must point at a message that exists. Reading one line at the
+        // target seq is enough: a like on a missing message is a broken client,
+        // not a note about the answer.
+        let target = read_raw_events(&state.path, body.target_seq.saturating_sub(1), 1)
+            .map_err(|_| ApiFailure::new(500, code::INTERNAL, "could not read the target message"))?
+            .into_iter()
+            .find(|(row_seq, _)| *row_seq == body.target_seq)
+            .map(|(_, row)| row)
+            .ok_or_else(|| {
+                ApiFailure::new(404, code::NOT_FOUND, "no message at that seq").with_details(
+                    json!({
+                        "targetSeq": body.target_seq
+                    }),
+                )
+            })?;
+        if target.get("type").and_then(Value::as_str) != Some("assistant/message") {
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "feedback may only target an assistant message",
+            )
+            .with_details(json!({ "targetSeq": body.target_seq })));
+        }
+
+        let event = Event::new(
+            id,
+            EventType::FEEDBACK,
+            Some(json!({
+                "targetSeq": body.target_seq,
+                "rating": rating,
+                "note": body.note,
+                "idempotencyKey": key,
+            })),
+        );
+        let seq = self.append_locked(id, &event).map_err(|error| {
+            ApiFailure::new(
+                500,
+                code::INTERNAL,
+                format!("could not append the feedback: {error}"),
+            )
+        })?;
+        Ok(Response::json(
+            201,
+            &agent_evolution_protocol::FeedbackResponse {
+                session_id: id.to_string(),
+                target_seq: body.target_seq,
+                rating,
                 seq,
             },
         ))

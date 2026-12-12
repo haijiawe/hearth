@@ -80,7 +80,7 @@ a bug, not contract. `agent-evolution` does not use exit code `1` for "unknown c
 | --- | --- | --- | --- |
 | `agent-evolution --version` | `-v`, `version` | one version line on stdout | `0` |
 | `agent-evolution chat [flags] [prompt]` | `agent-evolution "<prompt>"` | streamed answer on stdout, diagnostics on stderr | `0`, `1`, `2` or `130` |
-| `agent-evolution web [flags]` | — | three lines on stderr — `serving <baseURL>`, `session=… model=… workspace=… sandbox=… approve=…`, `open <url with token>` — and the UI in the browser it opens | `0`, `1`, `2` or `130` |
+| `agent-evolution web [flags]` | — | `serving <baseURL>` and `session=…` on stderr, plus a credential handoff: an interactive terminal gets `open <url with token>`, a redirected stderr gets `open-url-file <path>` to a 0600 file instead — and the UI in the browser it opens | `0`, `1`, `2` or `130` |
 | `agent-evolution session fork <parentId> [flags]` | — | the new session id (or one JSON object) on stdout, diagnostics on stderr | `0`, `1` or `2` |
 | `agent-evolution session archive <sessionId> [flags]` | — | one sentence (or one JSON object) on stdout, diagnostics on stderr | `0`, `1` or `2` |
 | `agent-evolution trace <sessionId> [flags]` | — | a summary and timeline (or one JSON object) on stdout | `0`, `1` or `2` |
@@ -1074,10 +1074,13 @@ exit `2`, `agent-evolution web: unexpected argument "<arg>": the command takes f
 - **stderr**, in this order, once the listener is up and one session exists:
   1. `agent-evolution web: serving <baseURL>`
   2. `agent-evolution web: session=<id> model=<model> workspace=<workspace> sandbox=<mode> approve=<mode>`
-  3. `agent-evolution web: open <url>` — the URL carries the bearer token as a query
-     parameter in front of the hash route
-     (`<baseURL>/?token=<token>#/s/<sessionId>`), so it is a credential and is
-     printed once.
+  3. A credential handoff. On an interactive terminal this is
+     `agent-evolution web: open <url>` — the URL carries the bearer token as a
+     query parameter in front of the hash route
+     (`<baseURL>/?token=<token>#/s/<sessionId>`). When stderr is redirected, the
+     token must not enter a log: the URL is written to
+     `<dataDir>/web-open-<sessionId>.url` with owner-only permissions, and stderr
+     prints `agent-evolution web: open-url-file <path>` instead.
 
   With `--ssh` and without `--ssh-fs`, one `agent-evolution web: remote shell on <target> at
   <workspace>; the fs.* tools and the browser terminal still use the local

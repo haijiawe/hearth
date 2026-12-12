@@ -217,6 +217,11 @@ the Rust signatures live in the crates' README.md files.
 | 88 | `POST` | `/api/providers/effort` | 改下一轮使用的思考强度并写回配置；立刻生效，不用重启 | `200` |
 | 89 | `POST` | `/api/workspaces/pick` | 让本机弹出系统文件夹对话框，返回一个可轮询的句柄 | `202` |
 | 90 | `GET` | `/api/workspaces/pick/{id}` | 对话框的结果：`waiting` / `done` / `cancelled` / `failed`，`done` 时给出绝对路径 | `200` |
+| 91 | `GET` | `/api/permissions` | 权限预设，每个预设同时捆绑一种沙箱与一种审批方式 | `200` |
+| 92 | `POST` | `/api/sessions/{id}/permission` | 把两个旋钮一起移到同一个预设；完全权限要过风险门 | `201` |
+| 93 | `POST` | `/api/sessions/{id}/feedback` | 记录对一条 assistant 消息的赞/踩 | `201` |
+| 94 | `GET` | `/api/sessions/{id}/log` | 下载会话的 JSONL 日志原文 | `200` |
+| 95 | `POST` | `/api/sessions/{id}/compact` | 把较早历史折成一条摘要；只读与进行中拒绝 | `200` |
 
 ### 4.1 `GET /healthz`
 
@@ -1245,7 +1250,7 @@ socket 上成立、在这个 socket 上被忘掉。`agent-evolution.v1` 被提�
 - 历史不被重写：先前的轮次保留它们当时跑的包，下一轮从新包重建注册表与系统
   提示词。在 `agent-evolution web` 里，常驻 host 按会话**且按 slug** 缓存，所以一次切换会
   丢掉旧 host（连带关掉它的 MCP 与插件子进程），而不是继续端出旧工具集。
-- 包只减工具，从不授权。`--sandbox` 与 `--approve` 仍是进程级的，切换两者都不改。
+- 包只减工具，从不授权。沙箱与审批只通过权限路由（§4.90）移动，那条路由会把两个旋钮一起写。
 
 ### 4.26 `POST /api/sessions/{id}/fork`
 
@@ -2446,6 +2451,135 @@ provider 客户端仍是启动时构建的那个；要换线路仍走
 同一时刻只允许一个对话框：第二个 `POST` 返回 `409 conflict`。没有 CLI 的进程
 （例如嵌入的 server）两条路由都返回 `501 not_implemented`，`GET` 未知 id 返回
 `404 not_found`。`POST` 缺正文返回 `422 unprocessable`。
+
+### 4.89 `GET /api/permissions`
+
+本进程提供的权限预设。一个预设是一次决定，不是两个：选中它会同时移动沙箱与审批方式，
+与 DSH 的 `PermissionSelect` 一样。没有只移动一个旋钮的路由。
+
+```json
+{
+  "presets": [
+    {
+      "value": "read-only",
+      "name": "read-only",
+      "description": "Read the workspace without writing; switch to a wider preset to change files.",
+      "sandbox": "read-only",
+      "approve": "web"
+    },
+    {
+      "value": "workspace-write",
+      "name": "workspace-write",
+      "description": "Write inside the workspace and permitted temporary directories; wider retries require approval.",
+      "sandbox": "workspace-write",
+      "approve": "web"
+    },
+    {
+      "value": "danger-full-access",
+      "name": "danger-full-access",
+      "description": "Full file access without approval prompts.",
+      "sandbox": "full-access",
+      "approve": "never"
+    }
+  ],
+  "defaultPreset": "workspace-write",
+  "defaultSandbox": "workspace-write",
+  "defaultApprove": "web"
+}
+```
+
+- `defaultPreset` 由进程启动时的组合匹配得到。匹配不到任何预设时字段省略，客户端把会话
+  当前的组合显示为一个自定义选择，而不是编一个预设名。
+- `defaultSandbox` / `defaultApprove` 是空 `session/start` 记录下来的值。
+- `presets: []` 表示本进程没有可切换的预设；客户端不得画出它兑现不了的行。
+- 标签由客户端按 `value` 本地化；`name` 是稳定的兜底，不是译文。
+
+### 4.90 `POST /api/sessions/{id}/permission`
+
+切换整个预设。请求头必须带 `Idempotency-Key`，规则同 §4.6。
+
+```json
+{"preset":"danger-full-access","confirm":true}
+```
+
+`201` 返回现在生效的值，以及每条被写入行的序号：
+
+```json
+{
+  "sessionId": "s_01jya7c9q3r5t7v9w1x3y5z7ab",
+  "preset": "danger-full-access",
+  "sandbox": "full-access",
+  "approve": "never",
+  "seqs": {"sandbox": 18, "approve": 19}
+}
+```
+
+- **完全权限必须显式确认。** 目标预设的沙箱是 `full-access`、而会话原本更窄时，`confirm`
+  缺失或为 false 就是 `400 bad_request`，不追加任何行。风险卡是客户端那一半，`confirm`
+  是请求这一半。`read-only` 与 `workspace-write` 之间移动不是无沙箱升级，不需要确认。
+- 两个实际变化的旋钮都在答复**之前**追加：先 `sandbox/mode`，再 `session/approve`，两条
+  带同一个 `idempotencyKey`（events-v1 §4.0.23）。因此答复之后崩溃也留下可重放的决定。
+- 只写真正变化的旋钮。选择已经在生效的预设是 `200`，`seqs: {"sandbox":null,"approve":null}`，
+  不追加任何行。
+- 同一个键的重放是 `200`，返回原来的值与序号，从携带该键的行读回；不追加任何行。
+- `read-only` 会话拒绝编辑器保存、revert、checkpoint restore 与 worktree 动作，一律 `403`；
+  它的终端 socket 也拒绝升级：决定谁能写的是折叠后的沙箱，不是进程标志。
+- `400`——未知预设（`details: {"preset":…,"known":[…]}`），或完全权限放宽但没带 `confirm`。
+- `409`——会话已经结束。与切换 workbench 不同，这条路由允许在一轮运行时切换：它改的是
+  **下一轮**构建的 host，不是正在飞的那一轮。
+- `422`——`preset` 为空或只有空白。`428`——缺 `Idempotency-Key`。`404`——未知会话。
+- 历史不被重写：先前的行仍说当时生效的值。`agent-evolution web` 在折叠后的沙箱变化时重建
+  常驻 host，而该会话的执行沙箱也来自同一个折叠值。
+
+### 4.91 `POST /api/sessions/{id}/feedback`
+
+记录操作者对一条 assistant 消息的一条评价。请求头必须带 `Idempotency-Key`，
+规则同 §4.6。
+
+```json
+{"targetSeq":12,"rating":"dislike","note":"漏了回滚步骤"}
+```
+
+`201` 返回被追加的 `feedback/record` 行序号：
+
+```json
+{"sessionId":"…","targetSeq":12,"rating":"dislike","seq":13}
+```
+
+- `targetSeq` 必须指向一条存在的 `assistant/message` 行；序号不存在是 `404`，
+  指向别的类型是 `422`。评价只有赞与踩两个词。
+- 这一行是操作者批注，不是模型历史：不开启轮次、不调用 runner，agent loop 也
+  从不读它。只读会话仍然可以使用这条路由。
+- 同一个键重放是 `200`，返回原来的值与序号；同一个键已被别的动作占用是 `409`。
+- `422`——目标为空、评级不认识，或备注超过命令上限。`428`——缺
+  `Idempotency-Key`。`404`——未知会话。
+
+### 4.92 `GET /api/sessions/{id}/log`
+
+把该会话的 JSONL 日志按原字节返回，`Content-Type` 为
+`application/x-ndjson; charset=utf-8`，并带
+`Content-Disposition: attachment; filename="<id>.jsonl"`。这是磁盘上的记录，
+不是投影：下载它的人可以自己重放或附到缺陷报告里。
+
+`404`——未知会话，或日志文件已不存在。这个路由不写日志、不需要幂等键。
+
+### 4.93 `POST /api/sessions/{id}/compact`
+
+把这条会话较早的完整历史交给当前线路的模型总结成一条 compaction 记录，
+留出最近的消息不动。答案说明是否真的写了东西：
+
+```json
+{"sessionId":"…","compacted":true}
+```
+
+- `compacted:false` 不是错误：日志还没有达到压缩下限，或规划器找不到可替换
+  的完整范围。两件事都是事实，客户端不应把它画成失败。
+- `403`——当前会话是只读的；摘要是一条写记录。
+- `409`——有回合正在运行（或有一个待审批）：压缩会切进用户正等着的提示。
+  等回合结束后重试。
+- `503`——这个进程没有配置 runner，无法调用模型。
+- `501`——这个 runner 不支持按需压缩。`500`——模型或日志在压缩中失败，
+  日志保持原样。
 
 ## 5. 错误信封
 

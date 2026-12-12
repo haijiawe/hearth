@@ -635,8 +635,15 @@ fn doctor(opt: &Options, stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 
     let (found, broken) = host.discover();
     let probes = runtime_probes(&found);
     let entries = exec_entries(&found);
+    // Exit 1 when something installed cannot start. A report that counted three
+    // problems and exited 0 would be read as "all good" by every script that
+    // only looks at the status. Both the JSON and text forms use this predicate,
+    // so `--json` cannot disagree with the human report.
+    let unhealthy = !broken.is_empty()
+        || probes.iter().any(|probe| !probe.available)
+        || entries.iter().any(|entry| !entry.exists);
     if opt.json {
-        return crate::write_json(
+        let wrote = crate::write_json(
             stdout,
             stderr,
             "plugin doctor",
@@ -663,6 +670,11 @@ fn doctor(opt: &Options, stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 
                     .collect::<Vec<_>>(),
             }),
         );
+        return if unhealthy || wrote != EXIT_OK {
+            EXIT_FAILURE
+        } else {
+            EXIT_OK
+        };
     }
     let _ = writeln!(stdout, "root:      {}", root.display());
     let _ = writeln!(
@@ -711,13 +723,7 @@ fn doctor(opt: &Options, stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 
         stdout,
         "note:      this command starts nothing; `agent-evolution plugin start <name>` does."
     );
-    // Exit 1 when something installed cannot start. A report that counted three
-    // problems and exited 0 would be read as "all good" by every script that
-    // only looks at the status.
-    if !broken.is_empty()
-        || probes.iter().any(|probe| !probe.available)
-        || entries.iter().any(|entry| !entry.exists)
-    {
+    if unhealthy {
         return EXIT_FAILURE;
     }
     EXIT_OK
@@ -1202,6 +1208,28 @@ mod tests {
         // the exit code is asserted against the probe rather than assumed.
         let available = runtimes[0]["available"].as_bool().expect("available bool");
         assert_eq!(code, if available { EXIT_OK } else { EXIT_FAILURE });
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn doctor_json_exits_nonzero_when_a_plugin_entry_is_missing() {
+        let root = scratch("doctor-json-entry-missing");
+        install(&root, "missing", "exec", "run.exe", None);
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = run(
+            &args(&["doctor", "--dir", &root.to_string_lossy(), "--json"]),
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(
+            code, EXIT_FAILURE,
+            "doctor --json must not report a missing entry as success"
+        );
+        let value: serde_json::Value =
+            serde_json::from_slice(&out).expect("doctor --json is one JSON value");
+        assert_eq!(value["entries"][0]["exists"], false);
+        assert!(err.is_empty(), "{}", String::from_utf8_lossy(&err));
         let _ = std::fs::remove_dir_all(&root);
     }
 }
