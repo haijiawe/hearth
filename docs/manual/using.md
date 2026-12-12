@@ -176,12 +176,16 @@ GDI 或 `SendInput` 失败会返回 `computer_failed`，不会静默当成成功
 | `workspace-write` | 可写工作区 |
 | `full-access` | 不受限（只应在你信任这一轮时用） |
 
-Windows 上实测的遏制是「ACL 受限令牌套在 job object 里」：令牌带
-`WRITE_RESTRICTED` 和 Low 完整性标签，只对工作区（以及私有 scratch）授予写 ACE；
-读、网络和进程可见性**不做限制**。job object 负责进程树（`KILL_ON_JOB_CLOSE`）、
-进程内存 1 GiB、job 内存 2 GiB、活跃进程 64。Linux 优先用 bubblewrap，探针失败回退
-Landlock；macOS 用 `sandbox-exec`。
-一个无法约束的沙箱会**拒绝启动**，而不是安静地不受约束地启动。
+Windows 默认走 AppContainer：package SID 管读写，`internetClient` 只在 `allow_net` 时追加，
+Job Object 负责进程树、进程/作业内存与进程数。AppContainer 不可用，或配置里带了
+`net_allowlist` 时，回退到 `WRITE_RESTRICTED` + Low 完整性标签的 ACL 受限令牌；这条回退路径
+**只限制写**，读、网络和进程可见性不受限制，`Support.network=false`、`enforcement=partial`
+会写进报告，`Support.detail` 还会点明“host allowlist 请求了但该后端没有 host 级过滤”。
+Windows 没有按主机名的 allowlist；需要严格 per-host 网络隔离时，用 Linux 的 bwrap 严格路径、
+容器或远端执行器。Linux 优先用 bubblewrap，探针失败回退 Landlock（回退路径只有
+TCP 代理 + 端口规则，UDP 与直连 DNS 不在约束内）；macOS 用 `sandbox-exec`。
+一个约束都装不上的沙箱会**拒绝启动**，而不是安静地不受约束地启动；能装一部分的后端
+必须把 `partial` 和缺什么一起报出来。
 
 默认的只读授权只覆盖小的工具配置目录。一个目录超过 5000 个条目时不会被默认递归授权：
 给整棵树写继承 ACE 的代价会落在命令启动之前，实测 `~/.rustup` 有 284,063 个文件，

@@ -3,7 +3,10 @@
 > 本页保留本机与 hosted runner 上实际跑过的证据，以及这个构建明确不声称的能力。
 > 返回 [手册总览](../manual.md)｜构建与发布步骤见 [参考与运维](reference.md)
 
-**当前（2026-12-07 审计）：** 审计时仓库 HEAD 是 `5a7ac14`（只改文档，未重跑全量 CI），HEAD 以 `git log -1` 为准；最近一次全绿仍是 CI run `47667758108` 在 head `a2b6f09` 上，包含 `browser gate (windows)`；`markdown links`、`sandbox macos-latest`、`web bundle` 因最终提交只改测试文件而按分类跳过。下文的数字按各自日期读，不是同一天的读数。
+**当前（2026-12-12 审计）：** 本机 HEAD 是 `cfdd648`；`check.ps1` 在本机全绿（2803 条 Rust
+测试、Web 测试/构建/包体预算均通过），真实浏览器门禁另跑 Edge 与 Chrome，各 28/28。
+下文的数字按各自日期读，不是同一天的读数；CI 的最近一次全绿仍是历史记录，不代表这个
+未推送的 HEAD 已被远端 CI 覆盖。
 
 ## 在本机验证过的，以及方法
 
@@ -40,10 +43,14 @@
   或依赖解析改动时跑 `crates/sandbox/tests/macos.rs`，在真 macOS 内核上断言模式矩阵、工作区
   写范围、`read-only`、`extra_write` 与两个方向的网络。
 
-- **2026-12-08 变更：Windows 后端已从 AppContainer 换成 `WRITE_RESTRICTED` 受限令牌 +
-  Low 完整性标签。** 下面从「在 Windows 上遏制是两个环」到 profile 服务的那几段，是旧
-  AppContainer 后端的实测记录，保留作为迁移背景；当前行为以
-  `crates/sandbox/README.md` 为准：只限制写，读、网络和进程可见性不限制。
+- **2026-12-12 再次变更：Windows 默认恢复 AppContainer，12-08 的“当前只限制写”已过时。**
+  AppContainer 可用时，package SID 管读写、`internetClient` 管网络、Job Object 管进程，
+  读/写/网络都是真边界（`enforcement=full`）；只有 AppContainer 不可用、或配置带
+  `net_allowlist` 时，才回退到 `WRITE_RESTRICTED` + Low 完整性标签，此时只限制写、
+  `Support.network=false`、`enforcement=partial`，`Support.detail` 会明说没有 host 级过滤。
+  当前契约以 `crates/sandbox/README.md` 和 `docs/contracts/m6-surface.md` 为准。
+  下面从「在 Windows 上遏制是两个环」到 profile 服务的那几段，是 AppContainer 后端的
+  实测记录，重新适用于当前默认路径；其中 `%TEMP%`、profile 成本等细节以代码为准。
 - **在 Windows 上遏制是两个环，第二个环真的收窄了工具能做的事。** Job Object 给进程树、
   单进程/整作业内存与进程数封顶；AppContainer 决定子进程能碰哪些文件与网络
   （对工作区的写权限，只有当 `allow_net` 时才有 `internetClient`）。本机实测：容器里的命令能写自己的

@@ -133,6 +133,12 @@ node scripts/sync.cjs --no-commit             # 只推送并对齐当前 HEAD
 - **工作台前端**已进阶段一/二：停靠 chrome、手稿页、设置页、计划条与改动页都已接线；仍未做的是中列对话的完整 DSH 重写与词条收编（[15-workbenches.md](../15-workbenches.md) §8）。
 - **Office 原生读写**已落地：`agent-evolution office` 支持 DOCX/XLSX 读写与 PPTX 标题/要点读写；模板、图片、批注、原地编辑仍未做（见 [27](../27-general-agent-roadmap.md) §1.4）。
 - **office 的格式转换**不可用（doctor 报 `convert=missing`），需要 LibreOffice。
+- **Windows 没有按主机名的网络 allowlist。** AppContainer 路径的 `allow_net` 是整开整关；
+  配置 `net_allowlist` 会退回只限制写的 ACL 受限令牌，`enforcement=partial`、`Support.network=false`
+  并写明原因。要按主机名严格放行，用 Linux 的 bwrap 严格路径或容器/远端执行器。
+- **CLI 有五个保留但未实现的命令**：`session list`、`session show`、`session export`、
+  `config get`/`config set`、`doctor --fix`。它们的名字被保留，调用时是未知命令（退出 `2`），
+  不要对着它们写脚本；Web 端已有会话列表、会话详情与日志下载。
 - **pty** 只在 Windows + `full-access` 提供，不是默认 shell；受限模式没有交互式终端。
 - 还缺什么，账本在 [agent-gaps.md](../agent-gaps.md)。
 
