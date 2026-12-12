@@ -21,6 +21,13 @@ pub const SHELL_CODE_EMPTY_COMMAND: &str = "empty_command";
 pub const SHELL_CODE_BLOCKED: &str = "blocked";
 pub const SHELL_CODE_EXEC_FAILED: &str = "exec_failed";
 pub const SHELL_CODE_SANDBOX: &str = "sandbox_refused";
+/// The command ran, but the selected backend denied a file effect (for
+/// example EROFS under bwrap or EACCES under Landlock). This is proof the
+/// sandbox worked, not a runner failure.
+pub const SHELL_CODE_SANDBOX_DENIED: &str = "sandbox_denied";
+/// The runner itself failed before the wrapped command started, so the command
+/// never ran. Retrying the command cannot help; the runner must be fixed.
+pub const SHELL_CODE_SANDBOX_FAILED: &str = "sandbox_failed";
 /// The model asked for an unsandboxed run, but no approval proof came with it.
 pub const SHELL_CODE_ESCALATION: &str = "escalation_requires_approval";
 
@@ -384,6 +391,17 @@ impl Tool for ShellTool {
             },
         };
 
+        // A nonzero exit is normally command data. Only the selected backend's
+        // own stderr dialect turns it into a sandbox outcome, and runner failure
+        // takes precedence over denial because the command never ran.
+        let sandbox_outcome = if escalated || run_error.is_some() {
+            None
+        } else {
+            self.sandbox
+                .as_deref()
+                .and_then(|sandbox| classify_sandbox_outcome(sandbox, &executed))
+        };
+
         let mut meta = vec![
             ("exitCode", json!(executed.exit_code)),
             ("timeoutMs", json!(timeout_ms)),
@@ -408,6 +426,10 @@ impl Tool for ShellTool {
             }
         } else if let Some(sandbox) = &self.sandbox {
             meta.push(("sandbox", json!(sandbox.name())));
+        }
+        if let Some(outcome) = sandbox_outcome {
+            meta.push(("sandboxOutcome", json!(outcome.kind())));
+            meta.push(("sandboxSignature", json!(outcome.signature())));
         }
         if !args.description.is_empty() {
             meta.push(("description", json!(args.description)));
@@ -435,6 +457,9 @@ impl Tool for ShellTool {
                 remote.target(),
                 remote.workspace()
             ));
+        }
+        if let Some(outcome) = sandbox_outcome {
+            notes.push(outcome.note(self.sandbox.as_deref()));
         }
         let line_break_note = shell_line_break_warning(&command);
         if !line_break_note.is_empty() {
@@ -510,6 +535,11 @@ impl Tool for ShellTool {
             }
         };
 
+        if let Some(outcome) = sandbox_outcome {
+            result.is_error = true;
+            result.code = outcome.code().to_string();
+        }
+
         if let Some(claim) = claim {
             if let Err(err) = claim.finish(&result) {
                 result.output = format!(
@@ -535,6 +565,69 @@ fn meta_of<'a>(entries: impl IntoIterator<Item = (&'a str, Value)>) -> crate::co
         meta.insert(key.to_string(), value);
     }
     meta
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SandboxOutcome {
+    /// The runner failed before executing the wrapped command.
+    RunnerFailure(&'static str),
+    /// The runner executed the command, and the backend denied a file effect.
+    Denied(&'static str),
+}
+
+impl SandboxOutcome {
+    fn kind(self) -> &'static str {
+        match self {
+            Self::RunnerFailure(_) => "runner-failure",
+            Self::Denied(_) => "denied",
+        }
+    }
+
+    fn signature(self) -> &'static str {
+        match self {
+            Self::RunnerFailure(signature) | Self::Denied(signature) => signature,
+        }
+    }
+
+    fn code(self) -> &'static str {
+        match self {
+            Self::RunnerFailure(_) => SHELL_CODE_SANDBOX_FAILED,
+            Self::Denied(_) => SHELL_CODE_SANDBOX_DENIED,
+        }
+    }
+
+    fn note(self, sandbox: Option<&dyn Sandbox>) -> String {
+        let name = sandbox.map(|sandbox| sandbox.name()).unwrap_or("sandbox");
+        match self {
+            Self::RunnerFailure(signature) => format!(
+                "[sandbox failed] the {name} runner failed before the command ran (matched {signature:?}). Nothing executed; retrying the command cannot help. Fix the runner or use full-access."
+            ),
+            Self::Denied(signature) => format!(
+                "[sandbox denied] the {name} sandbox denied a file effect (matched {signature:?}). The confinement worked; the command may have partially run. If this path is genuinely needed, request one approved escalation instead of retrying."
+            ),
+        }
+    }
+}
+
+fn classify_sandbox_outcome(
+    sandbox: &dyn Sandbox,
+    executed: &ExecResult,
+) -> Option<SandboxOutcome> {
+    if executed.exit_code == 0 {
+        return None;
+    }
+    let stderr = agent_evolution_exec::decode_console_text(&executed.stderr).to_lowercase();
+    for signature in sandbox.runner_failure_signatures() {
+        if stderr.contains(signature) {
+            return Some(SandboxOutcome::RunnerFailure(signature));
+        }
+    }
+    for signature in sandbox.denial_signatures() {
+        if stderr.contains(signature) {
+            return Some(SandboxOutcome::Denied(signature));
+        }
+    }
+    None
 }
 
 fn empty_exec_result() -> ExecResult {
@@ -902,6 +995,103 @@ mod tests {
         assert!(result.output.contains("[exit code 7]"));
         assert!(result.output.contains("doing work"));
         assert!(runner.calls.load(Ordering::SeqCst));
+    }
+
+    struct SignatureSandbox {
+        denial: &'static [&'static str],
+        runner_failure: &'static [&'static str],
+    }
+
+    impl Sandbox for SignatureSandbox {
+        fn name(&self) -> &str {
+            "signature-test"
+        }
+
+        fn apply(&self, _command: &mut std::process::Command) -> agent_evolution_core::Result<()> {
+            Ok(())
+        }
+
+        fn denial_signatures(&self) -> &'static [&'static str] {
+            self.denial
+        }
+
+        fn runner_failure_signatures(&self) -> &'static [&'static str] {
+            self.runner_failure
+        }
+    }
+
+    fn run_with_stderr(
+        sandbox: SignatureSandbox,
+        exit_code: i32,
+        stderr: &'static [u8],
+    ) -> crate::contract::Result {
+        let runner = Arc::new(FakeRunner {
+            result: Mutex::new(Some(Ok(ExecResult {
+                exit_code,
+                stdout: Vec::new(),
+                stderr: stderr.to_vec(),
+                duration: Duration::from_millis(1),
+                truncated: false,
+                cancelled: false,
+            }))),
+            calls: AtomicBool::new(false),
+            saw_sandbox: AtomicBool::new(false),
+            ..FakeRunner::default()
+        });
+        ShellTool::new(Limits::default())
+            .with_runner(runner)
+            .with_sandbox(Arc::new(sandbox))
+            .call(call("cat /outside/file"))
+    }
+
+    #[test]
+    fn a_backend_denial_is_not_a_plain_command_failure() {
+        let result = run_with_stderr(
+            SignatureSandbox {
+                denial: &["permission denied"],
+                runner_failure: &[],
+            },
+            1,
+            b"cat: /outside/file: Permission denied\n",
+        );
+        assert_eq!(result.code, SHELL_CODE_SANDBOX_DENIED);
+        assert!(result.is_error);
+        assert_eq!(result.meta.get("sandboxOutcome"), Some(&json!("denied")));
+        assert_eq!(
+            result.meta.get("sandboxSignature"),
+            Some(&json!("permission denied"))
+        );
+        assert!(
+            result.output.contains("[sandbox denied]"),
+            "{}",
+            result.output
+        );
+        assert!(result.output.contains("Permission denied"));
+    }
+
+    #[test]
+    fn a_runner_failure_takes_precedence_over_a_denial_signature() {
+        let result = run_with_stderr(
+            SignatureSandbox {
+                denial: &["permission denied"],
+                runner_failure: &["bwrap:"],
+            },
+            1,
+            b"bwrap: Can't find source path /outside\nPermission denied\n",
+        );
+        assert_eq!(result.code, SHELL_CODE_SANDBOX_FAILED);
+        assert!(result.is_error);
+        assert_eq!(
+            result.meta.get("sandboxOutcome"),
+            Some(&json!("runner-failure"))
+        );
+        assert_eq!(result.meta.get("sandboxSignature"), Some(&json!("bwrap:")));
+        assert!(
+            result.output.contains("[sandbox failed]"),
+            "{}",
+            result.output
+        );
+        assert!(result.output.contains("Nothing executed"));
     }
 
     #[test]

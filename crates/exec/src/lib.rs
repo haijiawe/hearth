@@ -347,6 +347,19 @@ pub trait Sandbox: Send + Sync {
     fn after_start(&self, _pid: u32) -> CoreResult<()> {
         Ok(())
     }
+
+    /// Lowercase stderr signatures that mean the backend denied a file effect
+    /// after the command ran. The dialect belongs to the selected backend; do
+    /// not union signatures from different platforms.
+    fn denial_signatures(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Lowercase stderr signatures that identify the runner failing before the
+    /// wrapped command executed. This is not a denial: the command never ran.
+    fn runner_failure_signatures(&self) -> &'static [&'static str] {
+        &[]
+    }
 }
 
 fn run_command(

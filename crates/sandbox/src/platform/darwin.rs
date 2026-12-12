@@ -168,6 +168,14 @@ impl crate::Enforcer for SeatbeltEnforcer {
         crate::wrap_command(command, Path::new(SANDBOX_EXEC), &["-f", profile.as_str()])
     }
 
+    fn denial_signatures(&self) -> &'static [&'static str] {
+        &["operation not permitted"]
+    }
+
+    fn runner_failure_signatures(&self) -> &'static [&'static str] {
+        &["sandbox-exec:"]
+    }
+
     fn close(&self) -> CoreResult<()> {
         let mut closed = self
             .closed

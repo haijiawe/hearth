@@ -130,7 +130,8 @@ pub use repo_map::RepoMapTool;
 pub use session::SessionTrace;
 pub use shell::{
     shell_invocation, ShellTool, SHELL_CODE_BLOCKED, SHELL_CODE_EMPTY_COMMAND,
-    SHELL_CODE_EXEC_FAILED, SHELL_CODE_SANDBOX,
+    SHELL_CODE_EXEC_FAILED, SHELL_CODE_SANDBOX, SHELL_CODE_SANDBOX_DENIED,
+    SHELL_CODE_SANDBOX_FAILED,
 };
 pub use todo::TodoWriteTool;
 pub use verify::{VerifyTool, VERIFY_FAILED, VERIFY_INCOMPLETE, VERIFY_UNAVAILABLE};

@@ -34,18 +34,21 @@ no-write-up 标签，最后用 `CreateProcessAsUserW` 启动子进程。关键�
 或远程执行器，而不是把本地令牌说成“沙箱”。
 
 Linux 照 DSH 的 runner 链：先在 PATH 或 `AGENT_EVOLUTION_BWRAP` 覆盖路径上探测
-`bwrap`，探针用 `--ro-bind / / --dev /dev --unshare-pid --proc /proc --die-with-parent`
-执行 `/bin/true`；成功就用 bubblewrap，失败才回退 Landlock。workspace-write 的 bwrap
-profile 再加 `--tmpfs /tmp` 和 workspace（以及 `extra_write`）的 `--bind`，所以
-主机根只读、workspace 与显式根可写、`/tmp` 是私有 tmpfs。`allow_net=false` 时
-profile 追加 `--unshare-net`；`allow_net=true` 时共享宿主网络命名空间。Landlock
-回退在两种模式下都放行 `/dev/null`（允许 `> /dev/null`），workspace-write 再放行
-`/tmp`、workspace 和 `extra_write`；`extra_read` 在两条 Linux 路径上仍是空操作，
+`bwrap`，再用**本次 `Spec` 真正要跑的 profile** 加 `true` 做一次有界预检。
+只读模式预检 `--ro-bind / / --dev /dev --unshare-pid --proc /proc --die-with-parent`；
+workspace-write 还会实际带上 `--tmpfs /tmp`、workspace 与 `extra_write` 的 `--bind`，
+`allow_net=false` 时带上 `--unshare-net`。预检通过才选 bubblewrap；二进制存在但这份
+profile 起不来（例如 workspace bind 源不可用、内核拒绝网络命名空间）时继续回退
+Landlock，而不是先选中、再让第一条真实命令在 spawn 时死掉。workspace-write 的 bwrap
+profile 因此是：主机根只读、workspace 与显式根可写、`/tmp` 是私有 tmpfs。
+Landlock 回退在两种模式下都放行 `/dev/null`（允许 `> /dev/null`），workspace-write
+再放行 `/tmp`、workspace 和 `extra_write`；`extra_read` 在两条 Linux 路径上仍是空操作，
 因为 bwrap 只读挂载整个根、Landlock 只处理写。Landlock 的 `Support.network`
 只在 ABI >= 4 时为 true；bwrap 的 `Support.network` 为 true，`process_tree` 也为
 true，因为 PID 命名空间加 `--die-with-parent` 会在 runner 退出时收掉命名空间内的
 进程。`allow_net=false` 的 bwrap 命令会加 `--unshare-net`；如果内核拒绝创建网络
-命名空间，bwrap 以非零退出，命令不会在无约束的宿主网络里继续跑。
+命名空间，实际 profile 预检就会失败并回退 Landlock（ABI 不足时 `Support.network`
+为 false），不会在无约束的宿主网络里继续跑。
 
 ## 目录
 
@@ -100,7 +103,13 @@ true，因为 PID 命名空间加 `--die-with-parent` 会在 runner 退出时收
   使用 AppContainer。
 - `Enforcer`：`name()`、`support()`、`apply(&mut std::process::Command)`、
   `close()`，以及可选的 `abort_apply()` / `after_start(pid)`（Windows 的挂起
-  启动与 adopt 需要后两者）。
+  启动与 adopt 需要后两者）。`denial_signatures()` / `runner_failure_signatures()`
+  给出**当前后端自己的** stderr 方言（bwrap 的 `read-only file system`、Landlock 的
+  `permission denied`、Seatbelt 的 `operation not permitted`、Windows 的
+  `access is denied` 等），以及 runner 自身在命令启动前失败的签名（`bwrap:`、
+  `sandbox: landlock helper:`、`sandbox-exec:`、`agent-evolution: sandbox:`）。`shell` 工具用它们把一个非零退出
+  区分为“真命令失败”“沙箱拒绝了这次文件效果”“runner 根本没把命令跑起来”，
+  后者优先；未经后端签名匹配的非零退出仍然只是命令数据。
 - `new(spec, logger) -> Result<Box<dyn Enforcer>>`：唯一安装入口。失败语义：
   非法 spec → `ErrorKind::Invalid`；本机不支持或安装后无法执行 → `ErrorKind::Refused`；
   enforcer 已关闭 → `ErrorKind::Conflict`。

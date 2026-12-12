@@ -43,6 +43,14 @@ impl agent_evolution_exec::Sandbox for ExecSandbox {
     fn after_start(&self, pid: u32) -> Result<()> {
         self.enforcer.after_start(pid)
     }
+
+    fn denial_signatures(&self) -> &'static [&'static str] {
+        self.enforcer.denial_signatures()
+    }
+
+    fn runner_failure_signatures(&self) -> &'static [&'static str] {
+        self.enforcer.runner_failure_signatures()
+    }
 }
 
 /// The same enforcer, as the handle the tool layer holds.

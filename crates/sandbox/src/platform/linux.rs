@@ -29,6 +29,11 @@ use crate::{Mode, Platform, Spec, Support, ERR_CLOSED, ERR_UNAVAILABLE};
 
 pub(crate) static PLATFORM: LinuxPlatform = LinuxPlatform;
 
+/// A functional probe is a bounded startup, not a command run. Five seconds
+/// matches DSH's default and leaves room for a large workspace bind without
+/// turning a slow host into a false "bwrap unusable" verdict.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
 pub(crate) struct LinuxPlatform;
 
 impl Platform for LinuxPlatform {
@@ -75,11 +80,18 @@ impl Platform for LinuxPlatform {
         _logger: &dyn crate::Logger,
     ) -> CoreResult<Box<dyn crate::Enforcer>> {
         if let Some(bwrap) = bwrap_path() {
-            return Ok(Box::new(BwrapEnforcer {
-                spec: spec.clone(),
-                bwrap,
-                closed: Mutex::new(false),
-            }));
+            // A base probe proves the binary and namespaces work; it does not
+            // prove the exact workspace/extra/net profile for this request.
+            // Probe that profile before selecting bwrap, so a bad bind or an
+            // unavailable network namespace falls back here instead of failing
+            // the first real command after the user has already asked for it.
+            if probe_bwrap_profile(&bwrap, spec) {
+                return Ok(Box::new(BwrapEnforcer {
+                    spec: spec.clone(),
+                    bwrap,
+                    closed: Mutex::new(false),
+                }));
+            }
         }
         let abi = landlock_abi().map_err(|error| {
             Error::new(
@@ -153,8 +165,9 @@ fn probe_bwrap(bwrap: &Path) -> bool {
     // Match DSH's functional probe: run a real read-only profile, not a
     // version check. A bwrap binary can exist while unprivileged user
     // namespaces are disabled, and that must fall back rather than fail later.
-    let mut child = match std::process::Command::new(bwrap)
-        .args([
+    run_bwrap_probe(
+        bwrap,
+        &[
             "--ro-bind",
             "/",
             "/",
@@ -165,8 +178,21 @@ fn probe_bwrap(bwrap: &Path) -> bool {
             "/proc",
             "--die-with-parent",
             "--",
-            "/bin/true",
-        ])
+            "true",
+        ],
+    )
+}
+
+fn probe_bwrap_profile(bwrap: &Path, spec: &Spec) -> bool {
+    let mut args = bwrap_args(spec);
+    args.push("true".to_string());
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    run_bwrap_probe(bwrap, &refs)
+}
+
+fn run_bwrap_probe(bwrap: &Path, args: &[&str]) -> bool {
+    let mut child = match std::process::Command::new(bwrap)
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -175,7 +201,7 @@ fn probe_bwrap(bwrap: &Path) -> bool {
         Ok(child) => child,
         Err(_) => return false,
     };
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + PROBE_TIMEOUT;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return status.success(),
@@ -266,6 +292,14 @@ impl crate::Enforcer for BwrapEnforcer {
         crate::wrap_command(command, &self.bwrap, &refs)
     }
 
+    fn denial_signatures(&self) -> &'static [&'static str] {
+        &["read-only file system"]
+    }
+
+    fn runner_failure_signatures(&self) -> &'static [&'static str] {
+        &["bwrap:"]
+    }
+
     fn close(&self) -> CoreResult<()> {
         let mut closed = self
             .closed
@@ -330,6 +364,14 @@ impl crate::Enforcer for LandlockEnforcer {
         command.env(HELPER_ENV, json);
         crate::wrap_command(command, &self.self_path, &[])?;
         Ok(())
+    }
+
+    fn denial_signatures(&self) -> &'static [&'static str] {
+        &["permission denied"]
+    }
+
+    fn runner_failure_signatures(&self) -> &'static [&'static str] {
+        &["sandbox: landlock helper:"]
     }
 
     fn close(&self) -> CoreResult<()> {
@@ -692,5 +734,38 @@ mod tests {
     fn allow_net_leaves_the_host_network_shared() {
         let args = bwrap_args(&spec(Mode::WorkspaceWrite, true));
         assert!(!args.iter().any(|arg| arg == "--unshare-net"));
+    }
+
+    #[test]
+    fn profile_probe_rejects_a_runner_that_cannot_start() {
+        assert!(!probe_bwrap_profile(
+            Path::new("/bin/false"),
+            &spec(Mode::WorkspaceWrite, true)
+        ));
+    }
+
+    #[test]
+    fn profile_probe_checks_the_real_workspace_profile_not_just_the_binary() {
+        let Some(bwrap) = bwrap_path() else {
+            return;
+        };
+        let mut bad = spec(Mode::WorkspaceWrite, true);
+        bad.workspace = "/this/path/does/not/exist".to_string();
+        assert!(
+            !probe_bwrap_profile(&bwrap, &bad),
+            "a workspace bind that cannot start must reject the profile instead of \
+             falling through to a run that dies at spawn"
+        );
+
+        let workspace = format!("/tmp/agent-evolution-probe-{}", std::process::id());
+        std::fs::create_dir_all(&workspace).expect("create a real workspace for the probe");
+        let mut good = spec(Mode::WorkspaceWrite, true);
+        good.workspace.clone_from(&workspace);
+        let accepted = probe_bwrap_profile(&bwrap, &good);
+        let _ = std::fs::remove_dir_all(&workspace);
+        assert!(
+            accepted,
+            "the installed bwrap must accept the same profile the enforcer builds"
+        );
     }
 }

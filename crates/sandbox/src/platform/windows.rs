@@ -327,6 +327,21 @@ impl Enforcer for JobEnforcer {
         let _ = close_handle(job);
     }
 
+    fn denial_signatures(&self) -> &'static [&'static str] {
+        // The ACL backend denies a write with ERROR_ACCESS_DENIED; Windows
+        // localizes the text, so both the English and Chinese forms are kept.
+        &["access is denied", "access to the path", "拒绝访问"]
+    }
+
+    fn runner_failure_signatures(&self) -> &'static [&'static str] {
+        // The restricted-token wrapper prints this before it fails to start
+        // the child; the command never ran when this line is present.
+        &[
+            "agent-evolution: sandbox:",
+            "agent-evolution: sandbox wrapper:",
+        ]
+    }
+
     fn close(&self) -> CoreResult<()> {
         let jobs = {
             let mut state = self

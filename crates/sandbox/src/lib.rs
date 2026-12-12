@@ -205,6 +205,21 @@ pub trait Enforcer: Send + Sync {
         Ok(())
     }
 
+    /// Lowercase stderr signatures that mean this backend denied a file effect
+    /// after the command ran. DSH keeps this dialect per runner: `bwrap` uses
+    /// EROFS text, Landlock uses EACCES, Seatbelt uses EPERM. Consumers must
+    /// match case-insensitively and must not union signatures across backends.
+    fn denial_signatures(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Lowercase stderr signatures that identify the runner itself failing
+    /// before the wrapped command executed. A runner failure is different from
+    /// a denial: the command never ran, so retrying the command cannot help.
+    fn runner_failure_signatures(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// Release handles. Must be safe to call more than once.
     fn close(&self) -> CoreResult<()>;
 }

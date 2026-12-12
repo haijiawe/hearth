@@ -227,7 +227,8 @@ DSH 的本会话可见原生工具超过 60 个（bash / pwsh / persistent 版�
 | --- | --- | --- |
 | 抽象 | `ctx.sandbox` capability seam，backend 可换 | `Enforcer` trait，按 OS 编译期选择 |
 | Windows | 4 个包含 `sandbox-windows-acl` | job object + write-restricted token + Low IL（与 DSH 同思路，手写 Win32 FFI，不用 windows-sys） |
-| Linux | sandbox-local 等 | `bwrap` 优先（只读主机根、私有 `/dev`/PID、workspace rw bind、私有 `/tmp`），探针失败回退 Landlock；ABI≥4 时可断网 |
+| Linux | `sandbox-local`：bwrap 探针 + Landlock 回退 | `bwrap` 优先：用本次 `Spec` 的真实 profile（只读主机根、私有 `/dev`/PID、workspace rw bind、私有 `/tmp`、按 `allow_net` 决定网络命名空间）加 `true` 预检，失败回退 Landlock；ABI≥4 时可断网 |
+| 拒绝诊断 | `ConfinedArgv.denialSignatures` + `runnerFailureRules` | `Enforcer::denial_signatures` / `runner_failure_signatures` 按后端给出 stderr 方言，`shell` 把非零退出分成命令失败 / 沙箱拒绝 / runner 失败并写 meta |
 | macOS | sandbox-local | `sandbox-exec` profile，CI `sandbox macos-latest` job 实测五个用例 |
 | 网络开关 | 按 backend 能力 | `sandboxAccess.network` 贯通 Linux/macOS；Windows 后端 `Support.network=false`，配置不会让它出网 |
 | 读授权 | 按 backend | Windows 读不限制，`extra_read` 是空操作；Linux bwrap 只读挂载整个根、Landlock 只控制写；macOS 用 `sandboxAccess.read/.write` |
