@@ -89,7 +89,6 @@
 | L2 | `subagent` | 目录、描述符、后端、归档、权限 |
 | L2 | `goal` | 目标的领域模型、事件、折叠、运行时认领 |
 | L2 | `schedule` | rrule 子集与时刻表 |
-| L2 | `market` | 索引、摘要校验的安装、能发现篡改的卸载 |
 | L2 | `plugin` | 讲 stdio JSON-RPC 的插件宿主 |
 | L2 | `team` | 共享工作板、并行 worker、任务图 |
 | L2 | `context` | 压缩块、裁剪、账本 |

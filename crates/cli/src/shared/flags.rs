@@ -114,10 +114,10 @@ mod tests {
     fn a_missing_value_names_the_command_and_flag() {
         let values = args(&["--root"]);
         let mut sink = Vec::new();
-        let mut parser = FlagParser::new(&values, "agent-evolution market", &mut sink);
+        let mut parser = FlagParser::new(&values, "agent-evolution plugin", &mut sink);
         let root = parser.next_flag().expect("root").expect("flag");
         assert_eq!(parser.value(&root), Err(EXIT_USAGE));
         let text = String::from_utf8(sink).expect("utf8");
-        assert_eq!(text, "agent-evolution market: --root needs a value\n");
+        assert_eq!(text, "agent-evolution plugin: --root needs a value\n");
     }
 }

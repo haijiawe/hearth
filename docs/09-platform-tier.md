@@ -240,17 +240,18 @@ ctx.with(|ctx| {
 name + version + os + arch，`resolve` 在选版本之前先按宿主平台过滤。接受的拼写就是发布流水线的那些
 （`windows`/`linux`/`darwin`、`amd64`/`arm64`），所以市场不会拒绝这个项目自己构建的产物。
 
-缺口的另一半是，装好的 bundle 落在 `market/bundles/`，而插件宿主只读 `plugins/`，于是 `market install` 结束在一个没有任何东西加载的目录。宿主现在读**两个根**（`Host::add_root`），而两个根里都出现的名字会被拒绝、并同时点出两条路径，而不是按顺序解析。在发布二进制上端到端验证过：
-`market install native` → `plugin list` 看得到它 → `plugin call native echo` 有回答；一个 linux-only 的 bundle 在 Windows 上被拒，并点名已发布的平台。源码插件仍然是"一个 tarball，在它运行时存在的地方都能装"。
+缺口的另一半是，装好的 bundle 落在 `market/bundles/`，而插件宿主只读 `plugins/`，于是当时的 `market install` 结束在一个没有任何东西加载的目录。宿主现在读**两个根**（`Host::add_root`），而两个根里都出现的名字会被拒绝、并同时点出两条路径，而不是按顺序解析。在发布二进制上端到端验证过：
+`market install native`（该命令已移除，见下）→ `plugin list` 看得到它 → `plugin call native echo` 有回答；一个 linux-only 的 bundle 在 Windows 上被拒，并点名已发布的平台。源码插件仍然是"一个 tarball，在它运行时存在的地方都能装"。
 
 **发布那一半现在也有了，所以环路闭合了。** `market` 以前没法*产出* bundle——它能装一个，而没有任何东西能造一个。`pack_dir`
 （`crates/market/src/install/pack.rs`）用消费者读的同一套编解码写 tarball：读取器会检查的 ustar 头，包在 stored-block gzip 里，用索引校验器用的同一个 `sha256_hex` 算哈希。这是刻意的，不是为了方便——一个单独的打包器会是第二个实现，得靠人手跟第一个保持一，而往返测试把
 `pack_dir` 的输出直接喂给 `install_bytes`，所以漂移会让测试挂掉，而不是让发布者挂掉。
 
-命令是 `agent-evolution market pack <dir>`：它读 `plugin.json`，写出
-`<name>-<version>[-os-arch].tar.gz`，带 `--base-url` 时把一条记录合并进
-`index.json`，用的就是索引强制的那个 name+version+os+arch 键（所以重新打包是替换而不是重复）。公开示例是
-`examples/plugins/hello/`——一个工具、零依赖，就是该复制的那份文件。
+现在只剩库函数 `pack_dir`（`crates/market/src/install/pack.rs`）——它读 `plugin.json`，写出
+`<name>-<version>[-os-arch].tar.gz`，带 `base-url` 时把一条记录合并进
+`index.json`，用的就是索引强制的那个 name+version+os+arch 键（所以重新打包是替换而不是重复）。
+CLI 的 `agent-evolution market` 面已经移除；产品里没有市场入口，这个库只作为 bundle 格式与
+打包实现保留。公开示例是 `examples/plugins/hello/`——一个工具、零依赖，就是该复制的那份文件。
 
 在发布二进制上对着真实的 `python -m http.server` 端到端验证过：
 `pack` → `search` → `install` → `plugin list` → `plugin call hello greet` →
@@ -425,7 +426,7 @@ Node 自己的记账对得上，也解释了钱花在哪：`rss 55.9 MB`、
 `agent-evolution-plugin`（协议文档 + 生命周期 + 一个用*非 Rust* 语言写的参照插件，用来证明那个主张）、`agent-evolution-market`、`agent-evolution-experts`、
 `agent-evolution-team`。*验收：***一个**完整的 Node 参照插件（DSH 的插件作者已经在用的语言，所以它的摩擦就是迁移路径）外加一个小的 Python 冒烟测试，只证明第二个运行时能加入协议——两个完整参照插件会是为了重复证明一条属性而买下两处维护面；一次市场安装校验一个校验和并拒绝被篡改的 tarball；一个专家团队派发两个成员并把他们的结果写到共享板。
 *状态：已交付（`2b90ab5`）。那四个 crate 全绿（plugin 30+12、market 110、
-experts 77、team 48），而 `agent-evolution plugin|expert|team|market` 是 CLI 命令。
+experts 77、team 48）；`agent-evolution plugin|expert|team` 是 CLI 命令，`market` 只保留库。
 验收证据，全部在本机跑过：* 参照 Node 插件应答
 `initialize`、四个工具、一个提示词和一个钩子；`crates/plugin/tests/reference-node/smoke.py`
 加入同一套协议——**18 行代码**（带注释块 31 行），不是验收句最初要求的十行，而这个差距是诚实的：那张封闭表加 id 回显加 `shutdown` 应答塞不进十行；市场的拒绝路径是对着真实的 `python -m http.server` 跑的，先用一个过大的、再用一个被篡改的 tarball（每次拒绝都点名两个数字，没有任何东西落进 `bundles/`）；

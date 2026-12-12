@@ -70,18 +70,16 @@ pub mod subagentcmd;
 #[path = "collaboration/teamcmd.rs"]
 pub mod teamcmd;
 
-// market: plugins, skills, markets and MCP servers
-#[path = "market/marketcmd.rs"]
-pub mod marketcmd;
-#[path = "market/mcp_oauth.rs"]
+// plugins, skills, MCP servers
+#[path = "extensions/mcp_oauth.rs"]
 pub mod mcp_oauth;
-#[path = "market/mcpcmd.rs"]
+#[path = "extensions/mcpcmd.rs"]
 pub mod mcpcmd;
-#[path = "market/plugincmd.rs"]
+#[path = "extensions/plugincmd.rs"]
 pub mod plugincmd;
-#[path = "market/pluginscaffold.rs"]
+#[path = "extensions/pluginscaffold.rs"]
 pub mod pluginscaffold;
-#[path = "market/skillcmd.rs"]
+#[path = "extensions/skillcmd.rs"]
 pub mod skillcmd;
 
 // admin: doctor, index, providers, grants, capabilities and telemetry
@@ -387,7 +385,6 @@ usage:
   agent-evolution self <command>         repair an eval failure in an isolated worktree
   agent-evolution subagent <command>     list, walk, resume, stop, or run a child
   agent-evolution team <command>         list teams, or run one over a shared board
-  agent-evolution market <command>       install or remove plugin bundles
   agent-evolution office <command>       read or write Office documents natively
   agent-evolution doctor [flags]         check the environment
   agent-evolution help                   this message
@@ -471,7 +468,6 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
         "self" => selfcmd::run(&args[1..], stdout, stderr),
         "subagent" => subagentcmd::run(&args[1..], stdout, stderr),
         "team" => teamcmd::run(&args[1..], stdout, stderr),
-        "market" => marketcmd::run(&args[1..], stdout, stderr),
         "import" => importcmd::run(&args[1..], stdout, stderr),
         "session" => sessioncmd::run(&args[1..], stdout, stderr),
         "trace" => tracecmd::run(&args[1..], stdout, stderr),
@@ -500,6 +496,14 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
         "github" => githubcmd::run(&args[1..], stdout, stderr),
         "config" => configcmd::run(&args[1..], stdout, stderr),
         other => {
+            // Commands removed from the product are refused as commands even
+            // when followed by words, so a removed spelling never becomes an
+            // accidental model prompt.
+            if matches!(other, "market") {
+                let _ = writeln!(stderr, "agent-evolution: unknown command {other:?}\n");
+                let _ = stderr.write_all(USAGE.as_bytes());
+                return 2;
+            }
             // Bare `agent-evolution "问题"` is shorthand for `agent-evolution chat`. A lone ASCII
             // word stays an unknown command so a typo fails fast instead of
             // spending a model call (contract §2.5, main.go isPromptInvocation).
