@@ -14,6 +14,8 @@ export interface CapabilityListsProps {
   loading: boolean;
   error: string | null;
   onRetry: () => void;
+  /** One section can ask for one group; the overview asks for everything. */
+  only?: readonly GroupDefinition['id'][];
 }
 
 type CapabilityFilter = 'all' | 'active' | 'inactive';
@@ -103,7 +105,7 @@ function groupEntries(report: CapabilityReport, id: GroupDefinition['id']): read
   return report[id];
 }
 
-export function CapabilityLists({ report, loading, error, onRetry }: CapabilityListsProps) {
+export function CapabilityLists({ report, loading, error, onRetry, only }: CapabilityListsProps) {
   const [filter, setFilter] = useState<CapabilityFilter>('all');
 
   if (loading && report === null) {
@@ -122,9 +124,13 @@ export function CapabilityLists({ report, loading, error, onRetry }: CapabilityL
     );
   }
 
+  const groups = only === undefined
+    ? GROUPS
+    : GROUPS.filter((group) => only.includes(group.id));
+
   let total = 0;
   let active = 0;
-  for (const group of GROUPS) {
+  for (const group of groups) {
     for (const entry of groupEntries(report, group.id)) {
       total += 1;
       if (entry.active) active += 1;
@@ -136,40 +142,51 @@ export function CapabilityLists({ report, loading, error, onRetry }: CapabilityL
     { id: 'active', label: ui('cap.lists.active'), count: active },
     { id: 'inactive', label: ui('cap.lists.inactive'), count: inactive },
   ];
-  const visibleGroups = GROUPS.filter((group) =>
-    groupEntries(report, group.id).length > 0 || group.id === 'skills' || group.id === 'experts' || group.id === 'teams',
-  );
+  // A dedicated section must keep its group visible at zero rows; the
+  // overview keeps the old "skills/experts/teams always have a slot" rule.
+  const visibleGroups = only === undefined
+    ? groups.filter((group) =>
+        groupEntries(report, group.id).length > 0
+          || group.id === 'skills'
+          || group.id === 'experts'
+          || group.id === 'teams',
+      )
+    : groups;
 
   return (
     <div className="settings-capabilities-panel" data-testid="settings-capabilities">
-      <header className="settings-capabilities-summary">
-        <div className="settings-capabilities-summary-copy">
-          <span className="settings-capabilities-kicker">{ui('cap.lists.kicker')}</span>
-          <strong>{ui('cap.lists.summary', { v1: total, v2: active, v3: inactive })}</strong>
-          <p>{ui('cap.lists.hint')}</p>
-        </div>
-        <div
-          className="settings-capability-filter"
-          role="group"
-          aria-label={ui('cap.lists.filterLabel')}
-        >
-          {filters.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className="settings-capability-filter-button"
-              aria-pressed={filter === item.id}
-              data-testid={`settings-capabilities-filter-${item.id}`}
-              onClick={() => {
-                setFilter(item.id);
-              }}
-            >
-              {item.label}
-              <span>{item.count}</span>
-            </button>
-          ))}
-        </div>
-      </header>
+      {only === undefined || total > 0 ? (
+        <header className={`settings-capabilities-summary${only === undefined ? '' : ' is-dedicated'}`}>
+          {only === undefined ? (
+            <div className="settings-capabilities-summary-copy">
+              <span className="settings-capabilities-kicker">{ui('cap.lists.kicker')}</span>
+              <strong>{ui('cap.lists.summary', { v1: total, v2: active, v3: inactive })}</strong>
+              <p>{ui('cap.lists.hint')}</p>
+            </div>
+          ) : null}
+          <div
+            className="settings-capability-filter"
+            role="group"
+            aria-label={ui('cap.lists.filterLabel')}
+          >
+            {filters.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className="settings-capability-filter-button"
+                aria-pressed={filter === item.id}
+                data-testid={`settings-capabilities-filter-${item.id}`}
+                onClick={() => {
+                  setFilter(item.id);
+                }}
+              >
+                {item.label}
+                <span>{item.count}</span>
+              </button>
+            ))}
+          </div>
+        </header>
+      ) : null}
 
       <div className="settings-capability-groups">
         {visibleGroups.map((group) => {
@@ -181,19 +198,21 @@ export function CapabilityLists({ report, loading, error, onRetry }: CapabilityL
               className={`settings-list-group settings-capability-group${entries.length === 0 ? ' is-empty' : ''}`}
               data-testid={group.testId}
             >
-              <header className="settings-list-head">
-                <h3>{ui(group.title)}</h3>
-                <span
-                  className="settings-list-count"
-                  title={ui('cap.lists.summary', {
-                    v1: entries.length,
-                    v2: groupActive,
-                    v3: entries.length - groupActive,
-                  })}
-                >
-                  {groupActive}/{entries.length}
-                </span>
-              </header>
+              {only === undefined ? (
+                <header className="settings-list-head">
+                  <h3>{ui(group.title)}</h3>
+                  <span
+                    className="settings-list-count"
+                    title={ui('cap.lists.summary', {
+                      v1: entries.length,
+                      v2: groupActive,
+                      v3: entries.length - groupActive,
+                    })}
+                  >
+                    {groupActive}/{entries.length}
+                  </span>
+                </header>
+              ) : null}
               <EntryList entries={entries} filter={filter} />
             </section>
           );

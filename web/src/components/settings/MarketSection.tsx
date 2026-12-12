@@ -42,9 +42,12 @@ function bundleKey(bundle: MarketBundle): string {
 export function MarketSection({
   client,
   onChanged,
+  embedded = false,
 }: {
   client: MarketClient;
   onChanged?: () => void;
+  /** The settings section already carries the title and lead. */
+  embedded?: boolean;
 }) {
   const [report, setReport] = useState<MarketReport | null>(null);
   const [results, setResults] = useState<MarketSearchReply | null>(null);
@@ -184,13 +187,19 @@ export function MarketSection({
   const resultRows = results?.bundles ?? [];
 
   return (
-    <section className="settings-market" aria-label={ui('market.title')} aria-busy={busy !== null}>
-      <header className="settings-admin-head">
-        <div>
-          <h3>{ui('market.title')}</h3>
-          <p>{ui('market.lead')}</p>
-        </div>
-      </header>
+    <section
+      className={`settings-market${embedded ? ' is-embedded' : ''}`}
+      aria-label={ui('market.title')}
+      aria-busy={busy !== null}
+    >
+      {embedded ? null : (
+        <header className="settings-admin-head">
+          <div>
+            <h3>{ui('market.title')}</h3>
+            <p>{ui('market.lead')}</p>
+          </div>
+        </header>
+      )}
 
       {error === null ? null : (
         <p className="banner banner-error" role="alert">{error}</p>

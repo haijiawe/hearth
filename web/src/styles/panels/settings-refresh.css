@@ -1388,6 +1388,11 @@
     color-mix(in srgb, var(--surface-inset) 54%, transparent);
 }
 
+.settings-capabilities-summary.is-dedicated {
+  justify-content: flex-start;
+  padding: 10px 12px;
+}
+
 .settings-capabilities-summary-copy {
   display: flex;
   flex-direction: column;
@@ -2781,6 +2786,12 @@
   margin-top: 28px;
   padding-top: 22px;
   border-top: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
+}
+
+.settings-market.is-embedded {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
 }
 
 .settings-market h3 {

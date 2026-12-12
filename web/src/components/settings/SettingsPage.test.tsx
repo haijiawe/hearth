@@ -386,7 +386,7 @@ describe('SettingsPage working preferences', () => {
 });
 
 describe('SettingsPage section tabs', () => {
-  it('has the five basic sections and shows only the selected panel', async () => {
+  it('has the independent capability panels and shows only the selected panel', async () => {
     stubServer();
     live = mount(<SettingsPage onBack={() => undefined} />);
     const { container } = live;
@@ -395,7 +395,16 @@ describe('SettingsPage section tabs', () => {
     expect(nav?.getAttribute('role')).toBe('tablist');
     expect(
       [...container.querySelectorAll('[role="tab"]')].map((tab) => tab.getAttribute('data-section')),
-    ).toEqual(['general', 'models', 'workbenches', 'plugins', 'maintenance']);
+    ).toEqual([
+      'general',
+      'models',
+      'workbenches',
+      'plugins',
+      'skills',
+      'mcp',
+      'market',
+      'maintenance',
+    ]);
 
     const generalTab = button(container, 'settings-nav-general');
     const modelsTab = button(container, 'settings-nav-models');
@@ -900,6 +909,42 @@ describe('SettingsPage capabilities', () => {
     openSection(container, 'plugins');
     await waitFor(() => container.querySelector('[data-testid="settings-capabilities"]') !== null);
     expect(container.querySelector('[data-testid="settings-skills"]')?.textContent).toContain('未记录');
+  });
+
+  it('puts skills, MCP and the market on their own panels', async () => {
+    stubServer({
+      capabilities: () =>
+        Promise.resolve(
+          jsonResponse({
+            skills: [{ name: 'office', detail: '文档读写', active: true }],
+            mcp: [{ name: 'filesystem', detail: 'stdio · npx', active: true }],
+          }),
+        ),
+    });
+    live = mount(<SettingsPage onBack={() => undefined} />);
+    const { container } = live;
+    await waitFor(() => container.querySelector('[data-testid="settings-version"]') !== null);
+
+    openSection(container, 'skills');
+    await waitFor(() => container.querySelector('#settings-skills [data-testid="settings-capabilities"]') !== null);
+    const skills = container.querySelector('#settings-skills');
+    expect(skills?.querySelectorAll('.settings-capability-block')).toHaveLength(1);
+    expect(skills?.textContent).toContain('office');
+    expect(skills?.textContent).not.toContain('filesystem');
+    expect(container.querySelector('#settings-mcp')?.hasAttribute('hidden')).toBe(true);
+
+    openSection(container, 'mcp');
+    await waitFor(() => container.querySelector('#settings-mcp [data-testid="settings-capabilities"]') !== null);
+    const mcp = container.querySelector('#settings-mcp');
+    expect(mcp?.querySelectorAll('.settings-capability-block')).toHaveLength(1);
+    expect(mcp?.textContent).toContain('filesystem');
+    expect(mcp?.textContent).not.toContain('office');
+
+    openSection(container, 'market');
+    await waitFor(() => container.querySelector('#settings-market .settings-market') !== null);
+    const market = container.querySelector('#settings-market');
+    expect(market?.querySelector('.settings-capability-block')).toBeNull();
+    expect(market?.textContent).toContain('插件市场');
   });
 });
 

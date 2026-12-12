@@ -166,7 +166,10 @@ const SECTION_LINKS = [
   { id: 'general', label: 'settings.section.general', glyph: '⚙', group: 'settings.nav.group.preferences' },
   { id: 'models', label: 'settings.section.provider', glyph: '◇', group: 'settings.nav.group.configuration' },
   { id: 'workbenches', label: 'settings.section.workbenches', glyph: '▦', group: 'settings.nav.group.configuration' },
-  { id: 'plugins', label: 'settings.section.plugins', glyph: '✦', group: 'settings.nav.group.configuration' },
+  { id: 'plugins', label: 'settings.section.capabilities', glyph: '✦', group: 'settings.nav.group.configuration' },
+  { id: 'skills', label: 'settings.section.skills', glyph: '⌘', group: 'settings.nav.group.configuration' },
+  { id: 'mcp', label: 'settings.section.mcp', glyph: '⇄', group: 'settings.nav.group.configuration' },
+  { id: 'market', label: 'settings.section.market', glyph: '▣', group: 'settings.nav.group.configuration' },
   { id: 'maintenance', label: 'settings.section.maintenance', glyph: '✚', group: 'settings.nav.group.runtime' },
 ] as const;
 
@@ -303,7 +306,13 @@ export function SettingsPage({
   }, [packs === undefined, catalogSeq, activeSection]);
 
   useEffect(() => {
-    if (activeSection !== 'plugins') return;
+    if (
+      activeSection !== 'plugins'
+      && activeSection !== 'skills'
+      && activeSection !== 'mcp'
+    ) {
+      return;
+    }
     let live = true;
     setReport((current) => ({ ...current, loading: true, error: null }));
     clientFor()
@@ -1041,8 +1050,8 @@ export function SettingsPage({
             <SectionShell
               id="plugins"
               index={4}
-              title={ui('settings.section.plugins')}
-              lead={ui('settings.plugins.lead')}
+              title={ui('settings.section.capabilities')}
+              lead={ui('settings.capabilities.lead')}
               active={activeSection === 'plugins'}
             >
               <CapabilityLists
@@ -1053,13 +1062,67 @@ export function SettingsPage({
                   setReportSeq((n) => n + 1);
                 }}
               />
+            </SectionShell>
+
+            <SectionShell
+              id="skills"
+              index={5}
+              title={ui('settings.section.skills')}
+              lead={ui('settings.skills.lead')}
+              active={activeSection === 'skills'}
+            >
+              <CapabilityLists
+                report={report.report}
+                loading={report.loading}
+                error={report.error}
+                only={['skills']}
+                onRetry={() => {
+                  setReportSeq((n) => n + 1);
+                }}
+              />
               <CapabilityAdmin
+                only="skills"
                 client={clientFor()}
                 onChanged={() => {
                   setReportSeq((n) => n + 1);
                 }}
               />
+            </SectionShell>
+
+            <SectionShell
+              id="mcp"
+              index={6}
+              title={ui('settings.section.mcp')}
+              lead={ui('settings.mcp.lead')}
+              active={activeSection === 'mcp'}
+            >
+              <CapabilityLists
+                report={report.report}
+                loading={report.loading}
+                error={report.error}
+                only={['mcp']}
+                onRetry={() => {
+                  setReportSeq((n) => n + 1);
+                }}
+              />
+              <CapabilityAdmin
+                only="mcp"
+                client={clientFor()}
+                onChanged={() => {
+                  setReportSeq((n) => n + 1);
+                }}
+              />
+            </SectionShell>
+
+            <SectionShell
+              id="market"
+              index={7}
+              title={ui('settings.section.market')}
+              lead={ui('settings.market.lead')}
+              active={activeSection === 'market'}
+            >
               <MarketSection
+                embedded
                 client={clientFor()}
                 onChanged={() => {
                   setReportSeq((n) => n + 1);
@@ -1069,7 +1132,7 @@ export function SettingsPage({
 
             <SectionShell
               id="maintenance"
-              index={5}
+              index={8}
               title={ui('settings.section.maintenance')}
               lead={ui('settings.maintenance.lead')}
               active={activeSection === 'maintenance'}

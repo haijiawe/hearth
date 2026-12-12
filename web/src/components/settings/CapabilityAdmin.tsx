@@ -50,9 +50,12 @@ function matches(query: string, values: string[]): boolean {
 export function CapabilityAdmin({
   client,
   onChanged,
+  only,
 }: {
   client: CapabilityAdminClient;
   onChanged?: () => void;
+  /** A dedicated section renders one block; the overview renders both. */
+  only?: 'skills' | 'mcp';
 }) {
   const [skills, setSkills] = useState<SkillsReport | null>(null);
   const [mcp, setMcp] = useState<McpReport | null>(null);
@@ -180,21 +183,30 @@ export function CapabilityAdmin({
   return (
     <section
       className="settings-capability-admin"
-      aria-label={ui('cap.admin.title')}
+      aria-label={
+        only === 'skills'
+          ? ui('cap.skills.title')
+          : only === 'mcp'
+            ? ui('cap.servers')
+            : ui('cap.admin.title')
+      }
       aria-busy={busy !== null}
     >
-      <header className="settings-admin-head">
-        <div>
-          <h3>{ui('cap.admin.title')}</h3>
-          <p>{ui('cap.admin.lead')}</p>
-        </div>
-      </header>
+      {only === undefined ? (
+        <header className="settings-admin-head">
+          <div>
+            <h3>{ui('cap.admin.title')}</h3>
+            <p>{ui('cap.admin.lead')}</p>
+          </div>
+        </header>
+      ) : null}
 
       {error === null ? null : (
         <p className="banner banner-error" role="alert">{error}</p>
       )}
       {notice === null ? null : <p className="settings-note" role="status">{notice}</p>}
 
+      {only === 'mcp' ? null : (
       <details className="settings-capability-block">
         <summary>
           <span className="settings-admin-block-mark" aria-hidden="true">SK</span>
@@ -403,7 +415,9 @@ export function CapabilityAdmin({
           )}
         </div>
       </details>
+      )}
 
+      {only === 'skills' ? null : (
       <details className="settings-capability-block">
         <summary>
           <span className="settings-admin-block-mark" aria-hidden="true">MCP</span>
@@ -691,6 +705,7 @@ export function CapabilityAdmin({
           )}
         </div>
       </details>
+      )}
     </section>
   );
 }
