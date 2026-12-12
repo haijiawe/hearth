@@ -9,7 +9,7 @@
   "description": "Agent Evolution local Web UI (M3): session list, transcript, tool cards, approvals. No UI kit, no CSS framework, own virtualizer.",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "node scripts/clean-dist.cjs && vite build",
     "preview": "vite preview",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",

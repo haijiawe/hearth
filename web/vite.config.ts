@@ -20,7 +20,10 @@ export default defineConfig({
   plugins: [react()],
   build: {
     outDir: 'dist',
-    emptyOutDir: true,
+    // `npm run build` renames the old tree before Vite starts (see
+    // scripts/clean-dist.cjs); letting Vite delete it as well hits ENOTEMPTY on
+    // this Windows host and fails the build after a successful transform.
+    emptyOutDir: false,
     // Source maps stay out of the binary (docs/02-architecture.md §10.1.7).
     sourcemap: false,
     target: 'es2022',
