@@ -189,7 +189,17 @@ describe('CapabilityAdmin', () => {
       () => live!.container.querySelector('[data-testid="settings-skills-summary"]') !== null,
     );
     expect(client.skills).toHaveBeenCalledTimes(1);
+    expect(live.container.querySelector('[data-testid="settings-skills-block"]')?.hasAttribute('open'))
+      .toBe(true);
     expect(live.container.querySelector('[data-testid="settings-skill-edit-skill-1"]')).not.toBeNull();
+  });
+
+  it('opens the MCP card list when MCP is its own panel', async () => {
+    const client = stub();
+    live = mount(<CapabilityAdmin only="mcp" client={client} />);
+    await waitFor(() => live!.container.querySelector('[data-testid="settings-mcp-edit-alpha"]') !== null);
+    expect(live.container.querySelector('[data-testid="settings-mcp-block"]')?.hasAttribute('open'))
+      .toBe(true);
   });
 
   it('filters long skill lists and keeps the visible window explicit', async () => {

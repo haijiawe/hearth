@@ -513,7 +513,11 @@ export function CapabilityAdmin({
       {notice === null ? null : <p className="settings-note" role="status">{notice}</p>}
 
       {only === 'mcp' ? null : (
-      <details className="settings-capability-block">
+      <details
+        className="settings-capability-block"
+        data-testid="settings-skills-block"
+        open={only === 'skills'}
+      >
         <summary>
           <span className="settings-admin-block-mark" aria-hidden="true">SK</span>
           <span className="settings-admin-block-heading">
@@ -1295,7 +1299,11 @@ export function CapabilityAdmin({
       )}
 
       {only === 'skills' ? null : (
-      <details className="settings-capability-block">
+      <details
+        className="settings-capability-block"
+        data-testid="settings-mcp-block"
+        open={only === 'mcp'}
+      >
         <summary>
           <span className="settings-admin-block-mark" aria-hidden="true">MCP</span>
           <span className="settings-admin-block-heading">
