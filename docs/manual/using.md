@@ -294,6 +294,8 @@ workspace 相对路径，用同一棵远端文件面直接打开。`web` 保存�
 
 `market` 是本地 bundle 分发，不接任何账号或在线商店。索引 URL 由操作者提供，安装只写 `<dataDir>/market`。bundle 是 gzip tar；索引发布 SHA-256 与 size，摘要不符、被截断或超过声明大小的包不会进入 `bundles/`。安装不执行包里的脚本；插件只有在 `plugin start` / `plugin call` 时才会作为独立进程启动。
 
+设置页的「插件」一节也有同一套市场：已安装列表读自 `<dataDir>/market`，搜索与安装使用同一份由操作者填写的索引 URL，卸载同样拒绝被编辑过的文件。界面走 `/api/market` 路由，不另建商店，也不保存账号。
+
 ```text
 agent-evolution market list
 agent-evolution market search hello --index https://example.com/index.json

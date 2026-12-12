@@ -14,10 +14,11 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 
 use agent_evolution_server::control_route::{
-    Admin, GithubCredentialStatus, McpInstallRequest, McpReport, MutationReply, PrPublishReply,
-    PrPublishRequest, Problem, PromptReply, SkillInstallRequest, SkillsReport, SubagentSpawnReply,
-    SubagentSpawnRequest, TeamDispatchReply, TeamDispatchRequest, TeamRoster, TeamRosterEntry,
-    TeamStopReply,
+    Admin, GithubCredentialStatus, MarketInstallRequest, MarketMutationReply, MarketReport,
+    MarketSearchReply, MarketSearchRequest, McpInstallRequest, McpReport, MutationReply,
+    PrPublishReply, PrPublishRequest, Problem, PromptReply, SkillInstallRequest, SkillsReport,
+    SubagentSpawnReply, SubagentSpawnRequest, TeamDispatchReply, TeamDispatchRequest, TeamRoster,
+    TeamRosterEntry, TeamStopReply,
 };
 
 /// The binary to re-enter. `current_exe` is the CLI itself when `agent-evolution web`
@@ -40,6 +41,25 @@ fn map_capability_error(message: String) -> Problem {
     {
         Problem::NotFound
     } else if lower.contains("needs") || lower.contains("invalid") {
+        Problem::Invalid(message)
+    } else {
+        Problem::Io(message)
+    }
+}
+
+/// The market's own error classes, mapped onto the route's `Problem` so a
+/// missing bundle is 404 and an edited file is a conflict, not a generic 500.
+fn map_market_error(message: String) -> Problem {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("no such") || lower.contains("not installed") {
+        Problem::NotFound
+    } else if lower.contains("refus")
+        || lower.contains("edited")
+        || lower.contains("already")
+        || lower.contains("modified")
+    {
+        Problem::Conflict(message)
+    } else if lower.contains("needs") || lower.contains("invalid") || lower.contains("must") {
         Problem::Invalid(message)
     } else {
         Problem::Io(message)
@@ -152,6 +172,35 @@ impl Control {
             return Err(error);
         }
         Ok(child)
+    }
+
+    /// Run `agent-evolution market ... --json` in this process and decode the
+    /// answer. Keeping market inside the CLI command means the server never
+    /// learns the market library or its on-disk record format; it only sees the
+    /// wire shape the CLI already publishes.
+    fn market_json(&self, args: &[String]) -> Result<serde_json::Value, Problem> {
+        let mut full = args.to_vec();
+        full.push("--json".to_string());
+        full.push("--data-dir".to_string());
+        full.push(self.data_dir.to_string_lossy().into_owned());
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = crate::marketcmd::run(&full, &mut out, &mut err);
+        if code != 0 {
+            let message = String::from_utf8_lossy(&err).trim().to_string();
+            let message = if message.is_empty() {
+                format!("market exited with code {code}")
+            } else {
+                message
+            };
+            return Err(if code == 2 {
+                Problem::Invalid(message)
+            } else {
+                map_market_error(message)
+            });
+        }
+        serde_json::from_slice(&out)
+            .map_err(|error| Problem::Io(format!("market returned invalid JSON: {error}")))
     }
 }
 
@@ -447,6 +496,94 @@ impl Admin for Control {
             name: name.to_string(),
             enabled: false,
             message: String::from_utf8_lossy(&out).trim().to_string(),
+        })
+    }
+
+    fn market(&self) -> Result<MarketReport, Problem> {
+        let value = self.market_json(&["list".to_string()])?;
+        serde_json::from_value(value)
+            .map_err(|error| Problem::Io(format!("market list shape: {error}")))
+    }
+
+    fn market_search(&self, request: &MarketSearchRequest) -> Result<MarketSearchReply, Problem> {
+        if request.index.trim().is_empty() {
+            return Err(Problem::Invalid("search needs an index URL".to_string()));
+        }
+        if request.query.trim().is_empty() {
+            return Err(Problem::Invalid(
+                "search needs a word to look for".to_string(),
+            ));
+        }
+        let value = self.market_json(&[
+            "search".to_string(),
+            request.query.clone(),
+            "--index".to_string(),
+            request.index.clone(),
+        ])?;
+        serde_json::from_value(value)
+            .map_err(|error| Problem::Io(format!("market search shape: {error}")))
+    }
+
+    fn market_install(
+        &self,
+        request: &MarketInstallRequest,
+    ) -> Result<MarketMutationReply, Problem> {
+        if request.index.trim().is_empty() {
+            return Err(Problem::Invalid("install needs an index URL".to_string()));
+        }
+        if request.name.trim().is_empty() {
+            return Err(Problem::Invalid("install needs a bundle name".to_string()));
+        }
+        let mut args = vec![
+            "install".to_string(),
+            request.name.clone(),
+            "--index".to_string(),
+            request.index.clone(),
+        ];
+        if request.force {
+            args.push("--force".to_string());
+        }
+        let value = self.market_json(&args)?;
+        let name = value
+            .get("name")
+            .and_then(|value| value.as_str())
+            .unwrap_or(&request.name)
+            .to_string();
+        let version = value
+            .get("version")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .to_string();
+        let files = value
+            .get("files")
+            .and_then(|value| value.as_array())
+            .map_or(0, Vec::len);
+        Ok(MarketMutationReply {
+            message: format!("{name} {version} installed ({files} file(s))"),
+            name,
+            version,
+        })
+    }
+
+    fn market_remove(&self, name: &str) -> Result<MarketMutationReply, Problem> {
+        if name.trim().is_empty() {
+            return Err(Problem::Invalid("remove needs a bundle name".to_string()));
+        }
+        let value = self.market_json(&["remove".to_string(), name.to_string()])?;
+        let removed = value
+            .get("name")
+            .and_then(|value| value.as_str())
+            .unwrap_or(name)
+            .to_string();
+        let version = value
+            .get("version")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .to_string();
+        Ok(MarketMutationReply {
+            message: format!("{removed} {version} removed"),
+            name: removed,
+            version,
         })
     }
 

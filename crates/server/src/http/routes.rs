@@ -36,6 +36,26 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "GET",
+        path: "/api/market",
+        purpose: "本地插件市场：已安装 bundle 的名称、版本、安装时间与路径",
+    },
+    Route {
+        method: "POST",
+        path: "/api/market/search",
+        purpose: "按操作者给的索引 URL 搜索 bundle；不内置商店，也不使用 DSH 账号",
+    },
+    Route {
+        method: "POST",
+        path: "/api/market/install",
+        purpose: "校验 SHA-256 与大小后安装 bundle；只写文件，不执行 bundle 代码",
+    },
+    Route {
+        method: "POST",
+        path: "/api/market/remove",
+        purpose: "卸载 bundle；安装后被编辑过的文件会让卸载失败，不静默删除",
+    },
+    Route {
+        method: "GET",
         path: "/api/doctor",
         purpose: "与 `agent-evolution doctor` 相同的只读环境检查；无法运行的检查报 SKIP，不报 OK",
     },

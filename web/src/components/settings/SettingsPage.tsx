@@ -57,6 +57,7 @@ import { PacksList } from './PacksList';
 import { ProviderSection } from './ProviderSection';
 import { SectionShell } from './SectionShell';
 import { CapabilityAdmin } from './CapabilityAdmin';
+import { MarketSection } from './MarketSection';
 import { AgentPresetsSection } from './AgentPresetsSection';
 import { DoctorSection } from './DoctorSection';
 import { IndexSection } from './IndexSection';
@@ -1053,6 +1054,12 @@ export function SettingsPage({
                 }}
               />
               <CapabilityAdmin
+                client={clientFor()}
+                onChanged={() => {
+                  setReportSeq((n) => n + 1);
+                }}
+              />
+              <MarketSection
                 client={clientFor()}
                 onChanged={() => {
                   setReportSeq((n) => n + 1);

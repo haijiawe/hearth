@@ -287,6 +287,78 @@ pub struct McpInstallRequest {
     pub headers: std::collections::BTreeMap<String, String>,
 }
 
+/// One row in the local market. Installed rows and index rows share this shape:
+/// the fields an index does not know stay empty, and the fields an install
+/// record does not carry stay zero. A UI that receives a row can render it
+/// without asking which endpoint produced it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketBundle {
+    pub name: String,
+    pub version: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub tarball: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub fits_this_host: bool,
+    #[serde(default)]
+    pub installed_at: String,
+    #[serde(default)]
+    pub files: usize,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketReport {
+    pub root: String,
+    pub bundles: Vec<MarketBundle>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketSearchRequest {
+    #[serde(default)]
+    pub index: String,
+    #[serde(default)]
+    pub query: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketSearchReply {
+    pub query: String,
+    pub host: String,
+    pub bundles: Vec<MarketBundle>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketInstallRequest {
+    #[serde(default)]
+    pub index: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub force: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketMutationReply {
+    pub name: String,
+    pub version: String,
+    pub message: String,
+}
+
 /// The process-spawning half of the control routes. Implemented by `agent-evolution-cli`.
 pub trait Admin: Send + Sync {
     /// Append one turn to an existing continuable child. The call returns once
@@ -364,6 +436,39 @@ pub trait Admin: Send + Sync {
 
     /// Delete one server entry.
     fn remove_mcp(&self, name: &str) -> Result<MutationReply, Problem>;
+
+    /// Bundles installed under `<dataDir>/market`.
+    fn market(&self) -> Result<MarketReport, Problem> {
+        Err(Problem::Io(
+            "the local market is not available in this process".to_string(),
+        ))
+    }
+
+    /// Index entries matching `request.query`. The index is supplied by the
+    /// operator; this host never picks a store on its own.
+    fn market_search(&self, _request: &MarketSearchRequest) -> Result<MarketSearchReply, Problem> {
+        Err(Problem::Io(
+            "the local market is not available in this process".to_string(),
+        ))
+    }
+
+    /// Download, digest-check and install one bundle. This writes files and
+    /// never executes the bundle.
+    fn market_install(
+        &self,
+        _request: &MarketInstallRequest,
+    ) -> Result<MarketMutationReply, Problem> {
+        Err(Problem::Io(
+            "the local market is not available in this process".to_string(),
+        ))
+    }
+
+    /// Remove one bundle, refusing if any installed file was edited.
+    fn market_remove(&self, _name: &str) -> Result<MarketMutationReply, Problem> {
+        Err(Problem::Io(
+            "the local market is not available in this process".to_string(),
+        ))
+    }
 }
 
 /// A shared handle stored on [`crate::api::Options`].

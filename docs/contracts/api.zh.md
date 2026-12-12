@@ -222,6 +222,10 @@ the Rust signatures live in the crates' README.md files.
 | 93 | `POST` | `/api/sessions/{id}/feedback` | 记录对一条 assistant 消息的赞/踩 | `201` |
 | 94 | `GET` | `/api/sessions/{id}/log` | 下载会话的 JSONL 日志原文 | `200` |
 | 95 | `POST` | `/api/sessions/{id}/compact` | 把较早历史折成一条摘要；只读与进行中拒绝 | `200` |
+| 96 | `GET` | `/api/market` | `<dataDir>/market` 下已安装的 bundle | `200` |
+| 97 | `POST` | `/api/market/search` | 按操作者给的索引搜索；没有内置商店 | `200` |
+| 98 | `POST` | `/api/market/install` | 校验索引摘要后安装 bundle；不执行它 | `201` |
+| 99 | `POST` | `/api/market/remove` | 卸载 bundle；安装后被编辑的文件会让卸载失败 | `200` |
 
 ### 4.1 `GET /healthz`
 
@@ -2580,6 +2584,48 @@ provider 客户端仍是启动时构建的那个；要换线路仍走
 - `503`——这个进程没有配置 runner，无法调用模型。
 - `501`——这个 runner 不支持按需压缩。`500`——模型或日志在压缩中失败，
   日志保持原样。
+
+### 4.94 `GET /api/market`
+
+返回本地安装记录：
+
+```json
+{"root":"C:\\data\\market","bundles":[{"name":"alpha","version":"1.0.0","sha256":"…","installedAt":"2026-12-12T00:00:00Z","files":3,"path":"C:\\data\\market\\bundles\\alpha"}]}
+```
+
+`bundles` 来自 CLI 自己的列表；`root` 是 CLI 对这个数据目录实际使用的目录，
+不是 server 再猜一次。没有 CLI 控制句柄时返回 `501`。
+
+### 4.95 `POST /api/market/search`
+
+```json
+{"index":"https://example.com/index.json","query":"alpha"}
+```
+
+返回 `{"query":"alpha","host":"windows/amd64","bundles":[…]}`。索引 URL 由操作者
+提供；这个构建没有内置商店，也不接账号。缺索引或缺查询词是 `422`；索引读不到
+是 `500`，消息来自 CLI。搜索只下载索引，不下载 bundle。
+
+### 4.96 `POST /api/market/install`
+
+```json
+{"index":"https://example.com/index.json","name":"alpha@1.0.0","force":false}
+```
+
+`name` 必须是精确名字或 `name@version`；区间会被 CLI 拒绝。安装先核对索引里的
+`sha256` 与 `size`，再写入 `<dataDir>/market`，返回 `201` 与
+`{"name","version","message"}`，从不执行 bundle。`force` 会先卸载旧副本，安装后
+被编辑过的文件仍会拒绝。索引里没有该 bundle 是 `404`；文件被编辑是 `409`。
+
+### 4.97 `POST /api/market/remove`
+
+```json
+{"name":"alpha"}
+```
+
+只删除安装时记录的文件，并逐个比对摘要。返回 `200` 与
+`{"name","version","message"}`。被编辑过的文件返回 `409`，不会静默删除；未知
+bundle 返回 `404`。
 
 ## 5. 错误信封
 

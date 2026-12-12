@@ -99,7 +99,7 @@
 
 分层图不是建议：边指向上层时 `make arch` 让构建失败。一个 crate 就是一个边界。
 
-`market` 与 `plugin` 的边界也在这里：L2 `market` 只负责 bundle 的索引、摘要校验、安装/卸载和打包，不启动插件；L2 `plugin` 宿主才在 `plugin start` / `call` 时启动独立进程。CLI 的 `market` 命令只调用 `market` 这一层，索引 URL 由操作者提供，不接账号或在线商店。
+`market` 与 `plugin` 的边界也在这里：L2 `market` 只负责 bundle 的索引、摘要校验、安装/卸载和打包，不启动插件；L2 `plugin` 宿主才在 `plugin start` / `call` 时启动独立进程。CLI 的 `market` 命令只调用 `market` 这一层，索引 URL 由操作者提供，不接账号或在线商店。设置页的 `/api/market` 路由不把 `market` 库拉进 server：server 只持有 CLI 填进来的控制句柄，由 CLI 在自己的进程里跑同一条 `market` 命令并回传 JSON。
 
 ### 8.2 其它目录
 

@@ -242,6 +242,10 @@ All paths are under `{base}`. `{id}` is a session id; an unknown id is
 | 93 | `POST` | `/api/sessions/{id}/feedback` | Record a like/dislike of one assistant message | `201` |
 | 94 | `GET` | `/api/sessions/{id}/log` | Download the session's raw JSONL log | `200` |
 | 95 | `POST` | `/api/sessions/{id}/compact` | Fold older history into one summary record | `200` |
+| 96 | `GET` | `/api/market` | Bundles installed under `<dataDir>/market` | `200` |
+| 97 | `POST` | `/api/market/search` | Search an operator-supplied index; no built-in store | `200` |
+| 98 | `POST` | `/api/market/install` | Verify the index digest and install a bundle; never executes it | `201` |
+| 99 | `POST` | `/api/market/remove` | Uninstall a bundle, refusing if an installed file was edited | `200` |
 
 ### 4.1 `GET /healthz`
 
@@ -3007,6 +3011,52 @@ anything was written:
 - `503` — this process has no runner, so it cannot call a model.
 - `501` — this runner does not support on-demand compaction. `500` — the model
   or the log failed mid-compaction; the log is left as it was.
+
+### 4.94 `GET /api/market`
+
+Returns the local install record:
+
+```json
+{"root":"C:\\data\\market","bundles":[{"name":"alpha","version":"1.0.0","sha256":"…","installedAt":"2026-12-12T00:00:00Z","files":3,"path":"C:\\data\\market\\bundles\\alpha"}]}
+```
+
+`bundles` is the CLI's own list. `root` is the directory the CLI would use for
+this data directory, not a second guess by the server. `501` when this process
+has no CLI control handle.
+
+### 4.95 `POST /api/market/search`
+
+```json
+{"index":"https://example.com/index.json","query":"alpha"}
+```
+
+Answers `{"query":"alpha","host":"windows/amd64","bundles":[…]}`. The index URL
+is the operator's choice; this build has no built-in store and no account. A
+missing index or query is `422`; an unreadable index is `500` with the CLI's
+message. Search is a read: it downloads only the index, never a bundle.
+
+### 4.96 `POST /api/market/install`
+
+```json
+{"index":"https://example.com/index.json","name":"alpha@1.0.0","force":false}
+```
+
+`name` is an exact `name` or `name@version`; ranges are refused by the CLI.
+The install checks the index's `sha256` and `size` before writing anything under
+`<dataDir>/market`, writes `201` with `{"name","version","message"}`, and never
+executes the bundle. `force` uninstalls the old copy first and still refuses if
+an installed file was edited. `404` when the index has no such bundle; `409`
+when a file was edited.
+
+### 4.97 `POST /api/market/remove`
+
+```json
+{"name":"alpha"}
+```
+
+Deletes exactly the files recorded at install time, after comparing each digest.
+`200` with `{"name","version","message"}`. An edited file is `409`, not a
+silent delete; an unknown bundle is `404`.
 
 ## 5. Error envelope
 

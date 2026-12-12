@@ -54,6 +54,16 @@ import {
   type SkillInstallRequest,
   type SkillsReport,
 } from '../control/capabilityAdmin';
+import {
+  parseMarket,
+  parseMarketMutation,
+  parseMarketSearch,
+  type MarketInstallRequest,
+  type MarketMutationReply,
+  type MarketReport,
+  type MarketSearchReply,
+  type MarketSearchRequest,
+} from '../control/market';
 import { parseUsage, type SessionUsage } from '../control/usage';
 import { parseCatalog, type ProviderCatalog } from '../providers/models';
 import {
@@ -593,6 +603,14 @@ export interface AgentEvolutionApi {
   setMcpEnabled(name: string, enabled: boolean): Promise<MutationReply>;
   installMcp(request: McpInstallRequest): Promise<MutationReply>;
   removeMcp(name: string): Promise<MutationReply>;
+  /** Bundles installed under the CLI-owned `<dataDir>/market`. */
+  market(): Promise<MarketReport>;
+  /** Search an operator-supplied index; the host has no built-in store. */
+  searchMarket(request: MarketSearchRequest): Promise<MarketSearchReply>;
+  /** Download, verify and install one bundle; never executes it. */
+  installMarket(request: MarketInstallRequest): Promise<MarketMutationReply>;
+  /** Remove one bundle; edited files make this fail instead of being deleted. */
+  removeMarket(name: string): Promise<MarketMutationReply>;
   /**
    * Append one turn to a continuable child. Answers once the CLI process is
    * started, not when the model finishes; refresh the tree for progress.
@@ -1327,6 +1345,43 @@ export class AgentEvolutionClient implements AgentEvolutionApi {
       const reply = parseMutation(value);
       if (reply === null) {
         throw new ApiError('bad_mcp_remove', '服务端没有确认条目已删除', 200);
+      }
+      return reply;
+    });
+  }
+
+  market(): Promise<MarketReport> {
+    return this.request<unknown>('/api/market').then(parseMarket);
+  }
+
+  searchMarket(request: MarketSearchRequest): Promise<MarketSearchReply> {
+    return this.request<unknown>('/api/market/search', {
+      method: 'POST',
+      body: JSON.stringify(request),
+    }).then(parseMarketSearch);
+  }
+
+  installMarket(request: MarketInstallRequest): Promise<MarketMutationReply> {
+    return this.request<unknown>('/api/market/install', {
+      method: 'POST',
+      body: JSON.stringify(request),
+    }).then((value) => {
+      const reply = parseMarketMutation(value);
+      if (reply === null) {
+        throw new ApiError('bad_market_install', '服务端没有确认插件已安装', 201);
+      }
+      return reply;
+    });
+  }
+
+  removeMarket(name: string): Promise<MarketMutationReply> {
+    return this.request<unknown>('/api/market/remove', {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    }).then((value) => {
+      const reply = parseMarketMutation(value);
+      if (reply === null) {
+        throw new ApiError('bad_market_remove', '服务端没有确认插件已卸载', 200);
       }
       return reply;
     });

@@ -577,6 +577,20 @@ impl Server {
                 _ => Err(ApiFailure::new(404, code::NOT_FOUND, "no such endpoint")),
             };
         }
+        // The local plugin market. The index URL is an operator input, so the
+        // server never chooses a store; `GET` reads `<dataDir>/market`, and the
+        // three POSTs shell out to the CLI's own market command.
+        if segments.first().copied() == Some("market") {
+            return match (segments.len(), request.method.as_str()) {
+                (1, "GET") => self.handle_market(),
+                (2, "POST") if segments[1] == "search" => self.handle_market_search(request),
+                (2, "POST") if segments[1] == "install" => self.handle_market_install(request),
+                (2, "POST") if segments[1] == "remove" => self.handle_market_remove(request),
+                (1, _) => Err(method_not_allowed("GET")),
+                (2, _) => Err(method_not_allowed("POST")),
+                _ => Err(ApiFailure::new(404, code::NOT_FOUND, "no such endpoint")),
+            };
+        }
         if segments.first().copied() == Some("skills") {
             return match (segments.len(), request.method.as_str()) {
                 (1, "GET") => self.handle_skills(),
@@ -2362,6 +2376,80 @@ impl Server {
         self.prepare_post(request)?;
         let admin = self.capability_admin()?;
         let reply = admin.remove_mcp(name).map_err(control_failure)?;
+        Ok(Response::json(200, &reply))
+    }
+
+    pub(super) fn handle_market(&self) -> ApiResult<Response> {
+        let admin = self.capability_admin()?;
+        let report = admin.market().map_err(control_failure)?;
+        Ok(Response::json(200, &report))
+    }
+
+    pub(super) fn handle_market_search(&self, request: &Request) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        let body: crate::control_route::MarketSearchRequest =
+            self.parse_json(request)?.ok_or_else(|| {
+                ApiFailure::new(422, code::UNPROCESSABLE, "body must be a JSON object")
+            })?;
+        if body.index.trim().is_empty() {
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "a search needs an index URL",
+            ));
+        }
+        if body.query.trim().is_empty() {
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "a search needs a word to look for",
+            ));
+        }
+        let admin = self.capability_admin()?;
+        let reply = admin.market_search(&body).map_err(control_failure)?;
+        Ok(Response::json(200, &reply))
+    }
+
+    pub(super) fn handle_market_install(&self, request: &Request) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        let body: crate::control_route::MarketInstallRequest =
+            self.parse_json(request)?.ok_or_else(|| {
+                ApiFailure::new(422, code::UNPROCESSABLE, "body must be a JSON object")
+            })?;
+        if body.index.trim().is_empty() {
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "an install needs an index URL",
+            ));
+        }
+        if body.name.trim().is_empty() {
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "an install needs a bundle name",
+            ));
+        }
+        let admin = self.capability_admin()?;
+        let reply = admin.market_install(&body).map_err(control_failure)?;
+        Ok(Response::json(201, &reply))
+    }
+
+    pub(super) fn handle_market_remove(&self, request: &Request) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        let body: crate::control_route::MarketInstallRequest =
+            self.parse_json(request)?.ok_or_else(|| {
+                ApiFailure::new(422, code::UNPROCESSABLE, "body must be a JSON object")
+            })?;
+        if body.name.trim().is_empty() {
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "a remove needs a bundle name",
+            ));
+        }
+        let admin = self.capability_admin()?;
+        let reply = admin.market_remove(&body.name).map_err(control_failure)?;
         Ok(Response::json(200, &reply))
     }
 
