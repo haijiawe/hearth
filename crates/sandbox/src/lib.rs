@@ -496,6 +496,10 @@ pub fn maybe_exec_helper() {
     #[cfg(target_os = "linux")]
     linux::maybe_exec_helper();
     #[cfg(target_os = "windows")]
+    if let Some(code) = appcontainer::helper_code() {
+        std::process::exit(code);
+    }
+    #[cfg(target_os = "windows")]
     if let Some(code) = windows_acl::helper_code() {
         std::process::exit(code);
     }

@@ -302,7 +302,82 @@ fn enable_controllers(parent: &Path, limits: &crate::ResourceLimits) -> Result<(
     if wanted.is_empty() {
         return Ok(());
     }
-    write_cgroup(parent, "cgroup.subtree_control", &wanted.join(" "))
+    let value = wanted.join(" ");
+    match write_cgroup(parent, "cgroup.subtree_control", &value) {
+        Ok(()) => Ok(()),
+        Err(original) => {
+            // A delegated cgroup that still contains the harness cannot enable
+            // domain controllers: cgroup v2 forbids internal processes. Move
+            // those processes down into a leaf first, then retry. The root is
+            // never touched this way — moving unrelated host processes would
+            // be a system-wide side effect, not a sandbox setup.
+            if parent == Path::new("/sys/fs/cgroup") {
+                return Err(original);
+            }
+            let mut leaf = match move_to_leaf(parent) {
+                Ok(leaf) => leaf,
+                Err(error) => return Err(format!("{original}; {error}")),
+            };
+            match write_cgroup(parent, "cgroup.subtree_control", &value) {
+                Ok(()) => Ok(()),
+                Err(retry) => {
+                    leaf.restore();
+                    Err(format!(
+                        "{original}; after moving processes to a leaf: {retry}"
+                    ))
+                }
+            }
+        }
+    }
+}
+
+struct Leaf {
+    dir: PathBuf,
+    moved: Vec<u32>,
+}
+
+impl Leaf {
+    fn restore(&mut self) {
+        let parent = self.dir.parent().unwrap_or(Path::new("/sys/fs/cgroup"));
+        for pid in &self.moved {
+            let _ = write_cgroup(parent, "cgroup.procs", &pid.to_string());
+        }
+        let _ = std::fs::remove_dir(&self.dir);
+        self.moved.clear();
+    }
+}
+
+fn move_to_leaf(parent: &Path) -> Result<Leaf, String> {
+    let dir = parent.join(format!(
+        "agent-evolution-leaf-{}-{}",
+        std::process::id(),
+        CGROUP_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir(&dir).map_err(|error| format!("create {}: {error}", dir.display()))?;
+    let raw = std::fs::read_to_string(parent.join("cgroup.procs"))
+        .map_err(|error| format!("read {}/cgroup.procs: {error}", parent.display()))?;
+    let mut moved = Vec::new();
+    for line in raw.lines() {
+        let Ok(pid) = line.trim().parse::<u32>() else {
+            continue;
+        };
+        match write_cgroup(&dir, "cgroup.procs", &pid.to_string()) {
+            Ok(()) => moved.push(pid),
+            Err(error) => {
+                let mut leaf = Leaf { dir, moved };
+                leaf.restore();
+                return Err(format!("move pid {pid} to a leaf: {error}"));
+            }
+        }
+    }
+    if moved.is_empty() {
+        let _ = std::fs::remove_dir(&dir);
+        return Err(format!(
+            "{} has no processes to move but still refuses controllers",
+            parent.display()
+        ));
+    }
+    Ok(Leaf { dir, moved })
 }
 
 fn write_cgroup(dir: &Path, file: &str, value: &str) -> Result<(), String> {

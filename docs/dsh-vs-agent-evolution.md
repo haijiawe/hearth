@@ -201,7 +201,7 @@ context/compressed, …
 | --- | --- | --- |
 | 模型适配 | `ctx.llm` + 多 adapter，运行时可换 | `agent-evolution-llm` 内 openai 兼容，静态 |
 | 工具 | 40+ 工具包，schema DSL + 输出契约 + UI presenter | 10 个无条件 + 3 个网络/上下文 + 插件/MCP/专家/团队等条件工具 |
-| 沙箱 | `sandbox` / `sandbox-local` / `sandbox-policy` / `sandbox-windows-acl` | `agent-evolution-sandbox`：Windows job object + write-restricted token/Low IL、Linux bwrap 优先 / Landlock 回退、macOS sandbox-exec |
+| 沙箱 | `sandbox` / `sandbox-local` / `sandbox-policy` / `sandbox-windows-acl` | `agent-evolution-sandbox`：Windows job object + AppContainer 优先 / write-restricted token 回退、Linux bwrap 优先 / Landlock 回退、macOS sandbox-exec |
 | MCP | `packages/mcp/*`（4 个） | `agent-evolution-mcp`，stdio + HTTP |
 | 技能 | `packages/skill/*`（5 个）、`ui-skill` | `agent-evolution-skill` + `agent-evolution skill` 命令 + Office skill |
 | 子代理 | `packages/subagent/*`（9 个）、4 种后端 | `agent-evolution-subagent` + `agent-evolution-team`，单一本地 runner |
@@ -226,21 +226,21 @@ DSH 的本会话可见原生工具超过 60 个（bash / pwsh / persistent 版�
 | | DSH | agent-evolution |
 | --- | --- | --- |
 | 抽象 | `ctx.sandbox` capability seam，backend 可换；`confine(argv, policy)` 逐调用收窄 | `Enforcer` trait，按 OS 编译期选择；`agent-evolution-exec::Sandbox::for_policy` 用同一 `Spec` 重建 enforcer，一次调用一个策略 |
-| Windows | 4 个包含 `sandbox-windows-acl` | job object + write-restricted token + Low IL（与 DSH 同思路，手写 Win32 FFI，不用 windows-sys） |
+| Windows | 4 个包含 `sandbox-windows-acl` | job object + AppContainer 优先（package SID 管读写、`internetClient` 管网络），不可用时回退 write-restricted token + Low IL；两条路径都手写 Win32 FFI，不用 windows-sys |
 | Linux | `sandbox-local`：bwrap 探针 + Landlock 回退 | `bwrap` 优先：用本次 `Spec` 的真实 profile（只读主机根、私有 `/dev`/PID、workspace rw bind、私有 `/tmp`、按 `allow_net` 与 `netAllowlist` 决定网络命名空间）加 `true` 预检，失败回退 Landlock；ABI≥4 时可断网 |
 | 拒绝诊断 | `ConfinedArgv.denialSignatures` + `runnerFailureRules` | `Enforcer::denial_signatures` / `runner_failure_signatures` 按后端给出 stderr 方言；`Enforcement` 是显式字段（`full`/`partial`/`none`），runner 失败可再按退出码与 informational-line 收窄，`shell` 把非零退出分成命令失败 / 沙箱拒绝 / runner 失败并写 meta |
 | 拒绝修复 | 从 denial 提取路径，给出补授权或一次性提权建议 | `SandboxOutcome::Denied` 保留被拒路径，meta 写 `sandboxRemediation`；`shell.extraWrite` 必须由一次已批准的 escalation 证明，批准后才用 `for_policy` 重建沙箱重试，授权随调用结束并进收据 scope |
 | 资源上限 | cgroup v2 内存/进程/CPU（随宿主能力） | Linux cgroup v2：`memory.max` / `pids.max` / `cpu.max`，默认 4 GiB / 512 pids；不可委派时如实写进 `Support.detail`，不阻止文件/网络沙箱 |
 | 网络 allowlist | 按 host 的代理/网络策略 | `sandboxAccess.network: true` + `netAllowlist`：bwrap 严格路径把子进程放进空网络命名空间，宿主机 Unix socket + 命名空间内 relay 提供 `HTTP_PROXY`，UDP/直连 DNS/直连 TCP 均无路由；Landlock 回退只监听回环的 CONNECT 代理，按精确主机名或 `*.suffix` 放行并只允许代理端口，此时 UDP/直连 DNS 仍不在约束内 |
 | macOS | sandbox-local | `sandbox-exec` profile，CI `sandbox macos-latest` job 实测五个用例 |
-| 网络开关 | 按 backend 能力 | `sandboxAccess.network` 贯通 Linux/macOS；Windows 后端 `Support.network=false`，配置不会让它出网 |
-| 读授权 | 按 backend | Windows 读不限制，`extra_read` 是空操作；Linux bwrap 只读挂载整个根、Landlock 只控制写；macOS 用 `sandboxAccess.read/.write` |
+| 网络开关 | 按 backend 能力 | `sandboxAccess.network` 贯通 Linux/macOS；Windows AppContainer 用 `internetClient` 能力，回退的受限令牌 `Support.network=false`，配置不会让它出网 |
+| 读授权 | 按 backend | Windows AppContainer 把 `extra_read` 落成 read capability；回退的受限令牌不限制读、`extra_read` 是空操作；Linux bwrap 只读挂载整个根、Landlock 只控制写；macOS 用 `sandboxAccess.read/.write` |
 | 完整性级别 | 未见处理 | Windows 检测启动进程是否 Low IL；是则 `available()` 返回 false，避免在无法写标签/scratch 的进程里假装可约束 |
 | 文档立场 | SAFETY.md 明说 experimental、未审计、不可当安全边界 | `m6-surface.md` 逐平台写清实测/仅编译级，不声称未验证的事 |
 
 两边都强调"沙箱不是安全边界"。DSH 的 SAFETY.md 措辞更重：developer preview、未经过安全审计、不得视为 secure 或 production-ready，建议在一次性 VM / 容器 / 专用环境里跑。
 
-agent-evolution 的独特之处在于**把限制的成本摆在明面上**：Windows 后端只限制写，读、网络和进程可见性不限制，`Support.network=false` 会如实报告；旧 AppContainer 的 profile 成本、`extra_read` 和共享身份降级作为迁移历史保留在文档里，不再声称是当前行为。这些都被写进契约文档而不是藏在实现里。
+agent-evolution 的独特之处在于**把限制的成本摆在明面上**：Windows 优先 AppContainer，读、写、网络都是真边界，`enforcement=full`；没有 AppContainer 时才回退到只限制写的受限令牌，`Support.network=false` 与 `partial` 会如实报告。AppContainer 的 profile 成本、共享身份降级与回退路径的限制都写进契约文档而不是藏在实现里。
 
 ## 9. 性能
 

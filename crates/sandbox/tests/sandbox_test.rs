@@ -119,19 +119,20 @@ fn invalid_spec_is_an_invalid_error() {
 #[cfg(windows)]
 #[test]
 fn windows_mode_matrix_on_this_host() {
-    // The claim and the mechanism must agree. The Windows backend is a
-    // write-restricted token, not an AppContainer; a host that cannot create
-    // one has to say filesystem=false rather than claim a boundary.
+    // The claim and the mechanism must agree. AppContainer is preferred when
+    // available; the restricted token is the fallback. A host with neither has
+    // to say filesystem=false rather than claim a boundary.
     let support = available();
+    let backend = agent_evolution_sandbox::appcontainer_available()
+        || agent_evolution_sandbox::windows_acl_available();
     assert_eq!(
-        support.filesystem,
-        agent_evolution_sandbox::windows_acl_available(),
-        "filesystem containment must be claimed exactly when a restricted token can be built"
+        support.filesystem, backend,
+        "filesystem containment must be claimed exactly when a container or restricted token can be built"
     );
     assert!(support.process_tree, "job objects always contain the tree");
     assert!(
-        !support.network,
-        "the restricted-token backend does not confine network I/O"
+        agent_evolution_sandbox::appcontainer_available() == support.network,
+        "network containment must be claimed exactly when AppContainer is available"
     );
 
     let workspace = scratch("matrix");
@@ -155,8 +156,21 @@ fn windows_mode_matrix_on_this_host() {
     assert!(installed.enforced);
     assert!(installed.filesystem);
     assert!(installed.process_tree);
-    assert!(!installed.network);
-    assert!(installed.detail.contains("NOT confined"));
+    if agent_evolution_sandbox::appcontainer_available() {
+        assert!(installed.network);
+        assert!(installed.detail.contains("AppContainer"));
+        assert_eq!(
+            enforcer.enforcement(),
+            agent_evolution_sandbox::Enforcement::Full
+        );
+    } else {
+        assert!(!installed.network);
+        assert!(installed.detail.contains("NOT confined"));
+        assert_eq!(
+            enforcer.enforcement(),
+            agent_evolution_sandbox::Enforcement::Partial
+        );
+    }
     assert!(enforcer.close().is_ok());
 
     let read_only =
@@ -317,20 +331,25 @@ fn windows_abort_apply_releases_the_queued_job() {
 
 #[cfg(windows)]
 #[test]
-fn windows_reads_are_not_confined() {
-    // `WRITE_RESTRICTED` intersects writes only. A child must still be able to
-    // read its own toolchain, `~/.gitconfig`, and the repository it is editing.
+fn windows_reads_are_confined_by_default() {
+    if !agent_evolution_sandbox::appcontainer_available() {
+        return;
+    }
+    // AppContainer starts with no read grant outside the workspace and the
+    // named read set. A file outside both must be denied; the old restricted
+    // token left every read open, which is exactly the boundary this test now
+    // pins down.
     let workspace = scratch("reads");
     let outside = scratch("reads-outside");
-    let allowed = outside.join("allowed.txt");
-    std::fs::write(&allowed, "outside-contents").expect("write outside file");
+    let denied_path = outside.join("allowed.txt");
+    std::fs::write(&denied_path, "outside-contents").expect("write outside file");
 
     let enforcer = new(spec_in(Mode::WorkspaceWrite, &workspace), None).expect("install");
     let marker = marker(&workspace, "read-outside");
     let mut command = std::process::Command::new(contained_helper(&workspace));
     command.args([
         "read",
-        allowed.to_str().expect("read path"),
+        denied_path.to_str().expect("read path"),
         marker.to_str().expect("marker path"),
     ]);
     enforcer.apply(&mut command).expect("apply");
@@ -342,8 +361,48 @@ fn windows_reads_are_not_confined() {
     );
     let outcome = std::fs::read_to_string(&marker).expect("read marker");
     assert!(
+        outcome.starts_with("denied:"),
+        "a read outside the workspace and the named read set must be denied: {outcome}"
+    );
+    let _ = enforcer.close();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_extra_read_grants_are_readable() {
+    if !agent_evolution_sandbox::appcontainer_available() {
+        return;
+    }
+    // The read set is a real grant, not a no-op: a path named in `extra_read`
+    // must become readable even though it sits outside the workspace.
+    let workspace = scratch("reads-granted");
+    let outside = scratch("reads-granted-outside");
+    let allowed = outside.join("allowed.txt");
+    std::fs::write(&allowed, "outside-contents").expect("write outside file");
+
+    let mut spec = spec_in(Mode::WorkspaceWrite, &workspace);
+    spec.extra_read = vec![outside.display().to_string()];
+    let enforcer = new(spec, None).expect("install");
+    let marker = marker(&workspace, "read-granted");
+    let mut command = std::process::Command::new(contained_helper(&workspace));
+    command.args([
+        "read",
+        allowed.to_str().expect("read path"),
+        marker.to_str().expect("marker path"),
+    ]);
+    enforcer.apply(&mut command).expect("apply");
+    let mut child = command.spawn().expect("spawn");
+    enforcer.after_start(child.id()).expect("adopt");
+    assert!(
+        wait_for(&marker, Duration::from_secs(20)),
+        "the contained child never reported a granted read result"
+    );
+    let outcome = std::fs::read_to_string(&marker).expect("read marker");
+    assert!(
         outcome.starts_with("read: outside-contents"),
-        "reads outside the workspace are supposed to stay unconfined: {outcome}"
+        "a path in extra_read must be readable: {outcome}"
     );
     let _ = enforcer.close();
     let _ = child.kill();
@@ -425,9 +484,9 @@ fn windows_existing_files_are_writable() {
 #[cfg(windows)]
 #[test]
 fn windows_temp_is_private_and_writable() {
-    // The child's TMP/TEMP point at a per-run scratch directory under
-    // %LOCALAPPDATA%, never the ambient %TEMP% (whose inherited AppContainer
-    // ACEs make it unwritable under a Low token).
+    // The child's TMP/TEMP point at a private directory, never the ambient
+    // `%TEMP%`. AppContainer uses its package's own `AC\Temp`; the restricted-token
+    // fallback rewrites both variables to an env scratch directory.
     let workspace = scratch("temp");
     let marker = marker(&workspace, "temp");
 
@@ -445,8 +504,9 @@ fn windows_temp_is_private_and_writable() {
     );
     let outcome = std::fs::read_to_string(&marker).expect("read marker");
     assert!(
-        outcome.contains("agent-evolution-scratch"),
-        "the child did not get a private scratch TEMP: {outcome}"
+        outcome.contains("agent-evolution-scratch")
+            || outcome.contains(r"Packages\agent-evolution.sandbox"),
+        "the child did not get a private TEMP: {outcome}"
     );
     assert!(
         outcome.starts_with("wrote:"),

@@ -102,11 +102,17 @@ func Available() Support
 
 ### 平台实现与诚实标注
 
-> **2026-12-08 修订**：Windows 后端已从 AppContainer 换成
-> `WRITE_RESTRICTED` 受限令牌 + Low 完整性标签（`platform/windows_acl.rs`）。
-> 下表与后面的 AppContainer 段落保留的是已退役 Go 树的历史契约，不再是当前行为；
-> 当前行为以 `crates/sandbox/README.md` 为准：只限制写，读、网络和进程可见性不限制，
-> `Support.network` 必须是 `false`。
+> **2026-12-08 修订**：Windows 后端曾从 AppContainer 换成
+> `WRITE_RESTRICTED` 受限令牌 + Low 完整性标签（`platform/windows_acl.rs`），原因是
+> profile 服务的长期限流。
+>
+> **2026-12-12 修订**：Windows 当前实现重新把 AppContainer 作为首选后端
+> （`platform/appcontainer.rs`）：package SID 授予 workspace 与 read set，`allow_net`
+> 才追加 `internetClient` 能力，因此读/写/网络都是真边界；只有 AppContainer 不可用、
+> 或配置带 `netAllowlist` 时，才回退到 `WRITE_RESTRICTED` 令牌，此时只限制写，
+> `Support.network=false`、`enforcement=partial`。下表与后面的 AppContainer 成本段
+> 保留的是已退役 Go 树的历史契约；当前行为以 `crates/sandbox/README.md` 为准，
+> 两条 Windows 路径必须分别报告，不能把回退路径说成完整边界。
 >
 > **2026-12-12 修订**：Linux 当前实现已从“仅 Landlock”改成
 > **bwrap 优先、Landlock 回退**（`platform/linux.rs`）。bwrap profile 是只读主机根、

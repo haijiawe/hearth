@@ -1,7 +1,7 @@
 ---
 dir: crates/sandbox
 layer: L1
-role: containment enforcers for job objects plus write-restricted tokens, bwrap/Landlock, and sandbox-exec
+role: containment enforcers for job objects plus AppContainer/write-restricted tokens, bwrap/Landlock, and sandbox-exec
 public: [Mode, Spec, Support, Enforcer, Logger, NoopLogger, UnavailableError, new, available, windows_acl_available, appcontainer_available, prune_appcontainer_profiles, maybe_exec_helper, mode_from_str]
 may_import: [agent-evolution-core]
 must_not: [agent-evolution-exec, agent-evolution-session, agent-evolution-llm, agent-evolution-tool, agent-evolution-protocol, agent-evolution-server, agent-evolution-cli]
@@ -16,22 +16,28 @@ gate: make arch
 `read-only`、`workspace-write`、`full-access`。`full-access` 是一个明确声明的
 空操作（`enforced=false`）；其余模式必须真的执行，做不到就拒绝，绝不静默降级。
 
-能力矩阵按平台实现：Windows 是两层环——Job Object 管进程树、进程/作业内存和进程数，
-写受限令牌（`WRITE_RESTRICTED`）管写权限：只有 workspace 和每次运行私有的临时目录
-能写，读、网络和进程可见性不限制，`Support` 必须如实这样说；Linux 走
+能力矩阵按平台实现：Windows 优先用 AppContainer——package SID 管读/写，`internetClient`
+能力管网络，Job Object 管进程树、进程/作业内存和进程数；没有 AppContainer 的宿主
+回退到写受限令牌（`WRITE_RESTRICTED`），只限制写，读、网络和进程可见性不限制，
+`Support` 必须如实区分这两条路径；Linux 走
 **bwrap 优先、Landlock 回退**的 runner 链，bwrap 可用时用只读主机根 + 私有
 `/dev`/PID 命名空间 + workspace 的 rw bind，bwrap 探针失败才回退到 Landlock
 （必要时把 harness 自己 re-exec 成限制器）；macOS 用 `sandbox-exec` 的 Seatbelt
 profile。没有实现的平台一律拒绝非 full-access。
 
-Windows 的后端照 DSH（DeepSeek Harness）的 `windows-acl` 实现：用
-`CreateRestrictedToken(WRITE_RESTRICTED | DISABLE_MAX_PRIVILEGE)` 把
-logon SID、`Everyone`、workspace SID（以及 workspace-write 时的 temp SID）放进
-restricting list，再把令牌降到 Low integrity；授权是在目录 DACL 上加一条 capability
-SID 的写 ACE、一条 `Everyone` 的 `FILE_DELETE_CHILD` deny ACE，再加一条 Low
-no-write-up 标签，最后用 `CreateProcessAsUserW` 启动子进程。关键取舍和 DSH 一致：
-**这不是完整的文件系统/网络安全边界**，只限制写；需要真隔离时应使用容器、microVM
-或远程执行器，而不是把本地令牌说成“沙箱”。
+Windows 的首选后端是 AppContainer：`CreateAppContainerProfile` 得到 package SID，
+按 workspace/read set 写继承式 ACE，用 `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`
+把进程放进容器；`allow_net` 才追加 `S-1-15-3-1`（`internetClient`），否则容器没有
+出网 socket。`CreateProcessW` 的 attribute list 不能由 `std::process::Command`
+表达，所以 `Apply` 把命令改写成 wrapper，wrapper 在 `main` 第一句回答
+`maybe_exec_helper()`。profile 创建需要 profile 服务，失败时回退到旧的写受限令牌：
+`CreateRestrictedToken(WRITE_RESTRICTED | DISABLE_MAX_PRIVILEGE)` 把 logon SID、
+`Everyone`、workspace SID（以及 workspace-write 时的 temp SID）放进 restricting list，
+再把令牌降到 Low integrity；授权是在目录 DACL 上加一条 capability SID 的写 ACE、
+一条 `Everyone` 的 `FILE_DELETE_CHILD` deny ACE，再加一条 Low no-write-up 标签。
+回退路径的关键取舍和 DSH 一致：**只限制写**；需要真隔离时应使用容器、microVM
+或远程执行器，而不是把本地令牌说成“沙箱”。`Support.detail` 与 `enforcement()`
+必须说明当前是 AppContainer（`full`）还是受限令牌（`partial`）。
 
 Linux 照 DSH 的 runner 链：先在 PATH 或 `AGENT_EVOLUTION_BWRAP` 覆盖路径上探测
 `bwrap`，再用**本次 `Spec` 真正要跑的 profile** 加 `true` 做一次有界预检。
@@ -63,7 +69,7 @@ true，因为 PID 命名空间加 `--die-with-parent` 会在 runner 退出时收
 
 | 目录 | 负责什么 |
 | --- | --- |
-| `src/platform/` | Windows Job Object + write-restricted token、Linux bwrap/Landlock runner 链、macOS Seatbelt、no-op 和不支持平台 |
+| `src/platform/` | Windows Job Object + AppContainer（无 AppContainer 时回退 write-restricted token）、Linux bwrap/Landlock runner 链、macOS Seatbelt、no-op 和不支持平台 |
 | `src/policy/` | 把配置里的模式与路径解析成一个可安装的 `Spec` |
 
 平台文件用 `cfg(target_os)` 选一个；不要在 `lib.rs` 之外按平台写 `match`，也不要把某个平台的细节泄漏到公开面。
@@ -76,28 +82,35 @@ true，因为 PID 命名空间加 `--die-with-parent` 会在 runner 退出时收
 - `Spec { mode, workspace, allow_net, extra_write, extra_read, wrapper, resources, net_allowlist }`：workspace 必须是绝对
   路径、存在且是目录；文件系统根被拒绝（那等于 full-access）。`allow_net` 缺省为
   `false`，唯一来源是配置里的 `sandboxAccess.network`。在 Linux/macOS 上它是真的
-  开关；**Windows 的受限令牌不限制网络**，所以这个字段在 Windows 上被忽略，
-  `Support.network` 固定为 `false`。`wrapper` 是“`main` 第一句调用
+  开关；Windows 的 AppContainer 路径用 `internetClient` 能力实现它，回退的受限令牌
+  路径不限制网络，所以此时 `Support.network` 为 `false`。`wrapper` 是“`main` 第一句调用
   `maybe_exec_helper` 的可执行文件”，默认 `None` 表示本进程（`agent-evolution`
   自己）；把本 crate 当库嵌进别的宿主才需要设置它。
   `resources` 是 Linux cgroup v2 的 `memory.max` / `pids.max` / `cpu.max` 上限，
-  默认 4 GiB / 512 pids / 不设 CPU；控制组不可委派时不会阻止文件或网络沙箱启动，
-  原因写进 `Support.detail`。`net_allowlist` 只在 `allow_net = true` 时合法。非空时
+  默认 4 GiB / 512 pids / 不设 CPU；委派目录里仍有进程时先把它们下移到 leaf 子组，
+  再启用 controller；连委派目录都没有权限时不会阻止文件或网络沙箱启动，原因写进
+  `Support.detail`。`net_allowlist` 只在 `allow_net = true` 时合法。非空时
   bwrap 走严格路径：空网络命名空间 + 宿主机 Unix socket + 命名空间内 relay，UDP、
   直连 DNS、直连 TCP 都没有路由；Landlock 回退才使用只监听回环的 CONNECT 代理，
   按主机名（精确名或 `*.suffix`）放行，UDP 和直连 DNS 不在约束内。两条路径都在
-  `Support.detail` 里写明当前是哪一种。
+  `Support.detail` 里写明当前是哪一种。Windows 没有按 host 的 allowlist：配置里
+  `net_allowlist` 非空时不会选 AppContainer，而是退回只限制写的受限令牌，
+  `Support.network=false`、`enforcement=partial`，这一点由 `Spec` 校验前的
+  `install` 直接决定。
   `extra_read` 是“workspace 之外仍可读”的路径；Linux 的 bwrap 对主机根做只读挂载、
-  Landlock 策略只管写，macOS 的 profile 已经 `allow file-read*`，Windows 的写受限令牌
-  不限制读，所以这三个平台上它都是空操作。不存在的读路径会被跳过而不是拒绝：这份清单
+  Landlock 策略只管写，macOS 的 profile 已经 `allow file-read*`，Windows 的 AppContainer
+  把它变成 read capability；回退的写受限令牌和 macOS 不限制读，所以在这两条路径上
+  它是空操作。
+  不存在的读路径会被跳过而不是拒绝：这份清单
   描述的是“这台机器通常有什么”，机器上没有 `~/.npmrc` 不该变成沙箱拒绝启动。
   `extra_write` 是额外的可写根。Linux 的 bwrap 逐条 `--bind`，Landlock 回退逐条
-  放行；Windows 上每一条都会被授予 workspace SID；如果其中
-  包含 `%TEMP%`，实现不会去改写共享的 `%TEMP%` 根，而是把子进程的 `TEMP`/`TMP`
+  放行；Windows 的 AppContainer 每条授权给 package SID，回退的受限令牌则授给
+  workspace SID。如果其中
+  包含 `%TEMP%`，回退令牌不会改写共享的 `%TEMP%` 根，而是把子进程的 `TEMP`/`TMP`
   指向一个每次运行私有的 scratch 目录（`%LOCALAPPDATA%\agent-evolution-scratch\...`），
-  只授权这个目录。`%TEMP%` 在本机带有数百条从 AppContainer profile 继承来的
-  `S-1-15-2-*` ACE，Low 令牌即使拿到 `Everyone: FullControl` 也写不进去；这是它被
-  排除在默认 scratch 根之外的原因。
+  只授权这个目录；AppContainer 用包自己的 `AC\Temp`。`%TEMP%` 在本机带有数百条从
+  AppContainer profile 继承来的 `S-1-15-2-*` ACE，Low 令牌即使拿到
+  `Everyone: FullControl` 也写不进去；这是它被排除在默认 scratch 根之外的原因。
   Windows 上工作区必须让当前用户拥有显式 `FullControl`：owner 的隐式权限只有
   `READ_CONTROL`/`WRITE_DAC`，不足以写 mandatory label（SACL）。`grant_write` 会在
   缺这条 ACE 时先补一条当前用户的全继承 `FILE_ALL_ACCESS`，同一次 DACL 调用里也带上
@@ -112,9 +125,8 @@ true，因为 PID 命名空间加 `--die-with-parent` 会在 runner 退出时收
   `Access is denied`。迁移旧工作区时先清掉这些外来 ACE（见下方「不要做」）。
 - `Support { filesystem, network, process_tree, enforced, detail }`：`detail` 必须
   说清楚缺什么。`available()` 报告能力但从不声称 `enforced`；
-  `windows_acl_available()` 用无副作用的创建/关闭受限令牌探测“这台 Windows 能不能
-  用这个后端”；`appcontainer_available()` 只保留给历史 profile 清理探测，运行时不再
-  使用 AppContainer。
+  `windows_acl_available()` 用无副作用的创建/关闭受限令牌探测回退后端；
+  `appcontainer_available()` 探测 AppContainer profile 能力，优先使用。
 - `Enforcer`：`name()`、`support()`、`apply(&mut std::process::Command)`、
   `close()`，以及可选的 `abort_apply()` / `after_start(pid)`（Windows 的挂起
   启动与 adopt 需要后两者）。`denial_signatures()` / `runner_failure_signatures()`
@@ -150,7 +162,7 @@ true，因为 PID 命名空间加 `--die-with-parent` 会在 runner 退出时收
 只依赖 `agent-evolution-core` 和标准库；wrapper payload 用 workspace 的 serde/serde_json。
 不得依赖 `agent-evolution-exec`：`apply` 接收的是 `std::process::Command`，由 exec 调用。
 不得知道会话、LLM、工具或 HTTP。本 crate 只负责“安装限制”，进程树的日常终止
-仍然由 `agent-evolution-exec` 负责；Windows 的 job object 与写受限令牌是额外两层限制。
+仍然由 `agent-evolution-exec` 负责；Windows 的 job object 与 AppContainer/受限令牌是额外限制。
 
 ## 不要做
 
@@ -167,9 +179,9 @@ true，因为 PID 命名空间加 `--die-with-parent` 会在 runner 退出时收
 - 不要在 `wrap_command` 里 `env_clear()`，也不要指望 `creation_flags` 能读回来：
   前者让 wrapper 失去 `SystemRoot`（子进程报 203），后者没有 getter，所以
   `CREATE_SUSPENDED` 必须在包装完成之后再设。
-- 不要在 Windows 上声称网络或读取被限制。`WRITE_RESTRICTED` 只做写交集；读、socket、
-  进程枚举都照常。需要这些边界时换容器/microVM/远端执行器，并把 `Support` 改成
-  对应的 true。
+- 不要在 Windows 的 AppContainer 路径上声称网络或读取被限制，却实际回退到受限
+  令牌。`WRITE_RESTRICTED` 只做写交集；读、socket、进程枚举都照常。`Support` 和
+  `enforcement()` 必须按当前后端分别报告 `full` / `partial`。
 - 不要把 Windows 的临时目录固定到 `%TEMP%`。`%TEMP%` 下从 AppContainer profile 继承
   的 `S-1-15-2-*` ACE 会让 Low 受限令牌写失败；私有 scratch 放在
   `%LOCALAPPDATA%` 下，并在启动子进程前改写 `TEMP`/`TMP`。
