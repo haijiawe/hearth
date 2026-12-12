@@ -42,7 +42,7 @@ http://127.0.0.1:5173/?token=<token>
 $env:npm_config_cache="D:\agent-evolution\.cache\npm"
 cd web
 npm ci            # 精确锁定的版本，lockfile 进仓库
-npm run typecheck # tsc --noEmit
+npm run typecheck # tsc --noEmit (the wrapper moves the native compiler off a non-ASCII path when needed)
 npx vitest run    # 测试
 npm run build     # -> web/dist/index.html + web/dist/assets/*
 node scripts/bundle-budget.cjs   # 两份预算：首屏载荷，以及懒加载那一组
