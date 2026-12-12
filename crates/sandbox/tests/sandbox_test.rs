@@ -483,6 +483,35 @@ fn windows_existing_files_are_writable() {
 
 #[cfg(windows)]
 #[test]
+fn windows_net_allowlist_is_not_silently_widened() {
+    // Windows has no host-level allowlist. Rather than attach the all-or-nothing
+    // `internetClient` capability and call it an allowlist, the enforcer must
+    // fall back to the write-only backend and say that network stayed open.
+    if !agent_evolution_sandbox::appcontainer_available() {
+        return;
+    }
+    let workspace = scratch("net-allowlist");
+    let mut spec = spec_in(Mode::WorkspaceWrite, &workspace);
+    spec.allow_net = true;
+    spec.net_allowlist = vec!["api.example.com".to_string()];
+    let enforcer = new(spec, None).expect("install");
+    let support = enforcer.support();
+    assert!(support.filesystem);
+    assert!(!support.network);
+    assert!(
+        support.detail.contains("host allowlist") && support.detail.contains("NOT confined"),
+        "the fallback must explain the host allowlist: {}",
+        support.detail
+    );
+    assert_eq!(
+        enforcer.enforcement(),
+        agent_evolution_sandbox::Enforcement::Partial
+    );
+    assert!(enforcer.close().is_ok());
+}
+
+#[cfg(windows)]
+#[test]
 fn windows_network_is_denied_without_allow_net() {
     // AppContainer has no outbound socket capability unless `allow_net` adds
     // `internetClient`. A process that can otherwise start must still fail to

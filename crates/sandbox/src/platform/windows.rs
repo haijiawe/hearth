@@ -144,6 +144,9 @@ pub(crate) struct JobEnforcer {
     acl_spec: WrapperSpec,
     /// The AppContainer confinement; `Some` selects that backend.
     app_spec: Option<appcontainer::WrapperSpec>,
+    /// Hosts the caller asked to allow, retained only to explain why a
+    /// host-allowlist request fell back to the write-only backend.
+    net_allowlist: Vec<String>,
 }
 
 impl JobEnforcer {
@@ -185,6 +188,7 @@ impl JobEnforcer {
             self_path,
             acl_spec,
             app_spec,
+            net_allowlist: spec.net_allowlist.clone(),
         })
     }
 }
@@ -220,6 +224,16 @@ impl Enforcer for JobEnforcer {
                 ),
             };
         }
+        let allowlist_note = if self.net_allowlist.is_empty() {
+            "extra_read is ignored because reads are unrestricted".to_string()
+        } else {
+            format!(
+                "{} host allowlist entries were requested, but this backend has no \
+                 host-level filter, so network is NOT confined; extra_read is ignored \
+                 because reads are unrestricted",
+                self.net_allowlist.len()
+            )
+        };
         Support {
             filesystem: true,
             network: false,
@@ -227,15 +241,16 @@ impl Enforcer for JobEnforcer {
             enforced: true,
             detail: format!(
                 "windows: write-restricted token ({} write to the workspace; reads, network and \
-                 process visibility are NOT confined; {} extra write paths; extra_read is ignored \
-                 because reads are unrestricted) inside a job object (process tree via \
-                 KILL_ON_JOB_CLOSE, process memory {}, job memory {}, active processes {})",
+                 process visibility are NOT confined; {} extra write paths; {}) inside a job \
+                 object (process tree via KILL_ON_JOB_CLOSE, process memory {}, job memory {}, \
+                 active processes {})",
                 if self.acl_spec.mode == "workspace-write" {
                     "read and"
                 } else {
                     "no"
                 },
                 self.acl_spec.extra_write.len(),
+                allowlist_note,
                 format_bytes(self.limits.process_memory_bytes),
                 format_bytes(self.limits.job_memory_bytes),
                 self.limits.active_processes
