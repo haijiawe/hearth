@@ -31,9 +31,11 @@
 - 语言中立的 HTTP、事件与 WebSocket 黄金语料与 Go 判据共享，在两棵树里都跑。
   WS 抓到过三个真的 Rust 服务端缺陷（增量 seq、控制 ping 的成帧、关闭码 1000），已修。
 
-- Linux 的遏制（Landlock）在 Ubuntu CI job 上按改动触发验证：它跑
+- Linux 的遏制（bwrap 优先、Landlock 回退）在 Ubuntu CI job 上按改动触发验证：它跑
   `crates/sandbox/tests/linux.rs`，在工作区内写成功、在外被拒、在 `read-only` 下写被拒、
-  按名字授权的 `extra_write` 路径可用、`allow_net = false` 时被内核拒绝（`allow_net = true` 时 `connected`）。
+  按名字授权的 `extra_write` 路径可用、`allow_net = false` 时不能连到宿主监听器
+  （`allow_net = true` 时 `connected`）；本机 WSL 上分别用默认 bwrap 和
+  `AGENT_EVOLUTION_BWRAP=` 强制 Landlock 各跑过五个用例。
   macOS 的 `sandbox-exec` 受同样待遇：`sandbox macos-latest` job 在 `crates/{sandbox,exec}/**`
   或依赖解析改动时跑 `crates/sandbox/tests/macos.rs`，在真 macOS 内核上断言模式矩阵、工作区
   写范围、`read-only`、`extra_write` 与两个方向的网络。

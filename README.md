@@ -40,7 +40,7 @@
 | --- | --- |
 | **单二进制** | CLI、HTTP/WebSocket 服务、Web UI 和静态资源一起发布；默认只监听本机回环地址 |
 | **只追加日志** | 每个会话一份 `<dataDir>/sessions/<id>.jsonl`；恢复、分叉、压缩和审计共用同一份真相 |
-| **沙箱与审批** | Windows Job Object + 写受限令牌（只限制写）、Linux Landlock、macOS `sandbox-exec`；约束不了就拒绝启动 |
+| **沙箱与审批** | Windows Job Object + 写受限令牌（只限制写）、Linux bwrap 优先 / Landlock 回退、macOS `sandbox-exec`；约束不了就拒绝启动 |
 | **会话生命周期** | 中断恢复、继续、分叉、压缩、导入、SQLite FTS5 检索 |
 | **多模型线路** | OpenAI-compatible、Anthropic、Gemini、Responses；共用 SSE、取消和用量记录 |
 | **工具与扩展** | 内置工具、MCP、Skills、工作台、专家名册、插件市场 |

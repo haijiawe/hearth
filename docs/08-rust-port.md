@@ -37,7 +37,7 @@ crate 是 Cargo 在编译期唯一强制的依赖边，所以这张层图用 cra
 | `agent-evolution-core` | L0 | 事件信封、id、规范 JSON、错误种类 | import 任何其他 agent-evolution crate |
 | `agent-evolution-config` | L0 | 配置文件、home 目录、默认值、校验 | 知道会话的存在 |
 | `agent-evolution-exec` | L1 | spawn、stdio、超时、进程树清理、沙箱钩子 | 知道工具或会话 |
-| `agent-evolution-sandbox` | L1 | 遏制：job object、Landlock、`sandbox-exec` | 知道模型 |
+| `agent-evolution-sandbox` | L1 | 遏制：job object、bwrap/Landlock、`sandbox-exec` | 知道模型 |
 | `agent-evolution-session` | L2 | 只追加日志、投影、压缩、决策、fork | 在自己的日志之外做 I/O |
 | `agent-evolution-llm` | L2 | provider 契约、OpenAI 兼容的 SSE 客户端 | 知道会话 |
 | `agent-evolution-tool` | L2 | 注册表、执行器、策略、审批、内置工具 | 自己决定策略 |

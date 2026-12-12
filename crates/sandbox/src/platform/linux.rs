@@ -1,10 +1,12 @@
-//! Linux containment through Landlock.
+//! Linux containment through a bwrap-first, Landlock-fallback runner chain.
 //!
-//! Landlock is a per-process, unprivileged filesystem policy. It is applied by
-//! the process that is about to call `execve`, and it survives the exec; there
-//! is no way for the parent to attach a ruleset to an already-created child.
-//! The enforcer therefore re-executes the harness itself as a tiny wrapper: the
-//! wrapper applies the ruleset to its own thread, then becomes the real command.
+//! The primary runner is bubblewrap: a read-only bind of the host root, a
+//! private `/dev`, PID namespace and `/proc`, plus bind mounts for the writable
+//! workspace. When bwrap cannot be probed (not installed, user namespaces
+//! disabled, or the probe command fails), the enforcer falls back to Landlock.
+//! Landlock is a per-process, unprivileged filesystem policy applied by the
+//! process that is about to call `execve`; the wrapper applies the ruleset to
+//! its own thread, then becomes the real command.
 //!
 //! The syscall numbers are stable across the architectures this workspace
 //! supports (x86_64, aarch64, x86, arm). The ABI number returned by
@@ -17,7 +19,9 @@ use std::io;
 use std::os::raw::{c_char, c_int, c_long};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::process::Stdio;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use agent_evolution_core::{Error, ErrorKind, Result as CoreResult};
 
@@ -29,6 +33,17 @@ pub(crate) struct LinuxPlatform;
 
 impl Platform for LinuxPlatform {
     fn support(&self) -> Support {
+        if bwrap_path().is_some() {
+            return Support {
+                filesystem: true,
+                network: true,
+                process_tree: true,
+                enforced: false,
+                detail: "linux: bwrap runner available (read-only host root, writable workspace and private /tmp, PID namespace; network-only namespaces stay separate). \
+                         Landlock remains the fallback when bwrap cannot probe."
+                    .to_string(),
+            };
+        }
         match landlock_abi() {
             Ok(abi) => Support {
                 filesystem: true,
@@ -36,7 +51,7 @@ impl Platform for LinuxPlatform {
                 process_tree: false,
                 enforced: false,
                 detail: format!(
-                    "linux: landlock ABI {abi} detected (filesystem writes confinable; TCP bind/connect {}). \
+                    "linux: bwrap unavailable; landlock ABI {abi} detected (filesystem writes confinable; TCP bind/connect {}). \
                      Process-tree teardown is internal/exec's job.",
                     if abi >= 4 { "confined" } else { "NOT confined" }
                 ),
@@ -47,7 +62,7 @@ impl Platform for LinuxPlatform {
                 process_tree: false,
                 enforced: false,
                 detail: format!(
-                    "linux: no usable landlock ({error}); filesystem writes cannot be confined. \
+                    "linux: neither bwrap nor landlock is usable ({error}); filesystem writes cannot be confined. \
                      Process-tree teardown is internal/exec's job, not this package's."
                 ),
             },
@@ -59,6 +74,13 @@ impl Platform for LinuxPlatform {
         spec: &Spec,
         _logger: &dyn crate::Logger,
     ) -> CoreResult<Box<dyn crate::Enforcer>> {
+        if let Some(bwrap) = bwrap_path() {
+            return Ok(Box::new(BwrapEnforcer {
+                spec: spec.clone(),
+                bwrap,
+                closed: Mutex::new(false),
+            }));
+        }
         let abi = landlock_abi().map_err(|error| {
             Error::new(
                 ErrorKind::Refused,
@@ -98,6 +120,162 @@ struct LandlockEnforcer {
     closed: Mutex<bool>,
 }
 
+/// DSH-style Linux runner chain: bwrap first, Landlock when bwrap cannot run.
+///
+/// The bwrap profile is deliberately small and mirrors the reference backend:
+/// the whole host root is read-only, `/dev` and a private PID namespace are
+/// mounted, and only the workspace plus explicit writable roots are bind-mounted
+/// read-write. `/tmp` is private in workspace-write so a command cannot escape
+/// through the shared temp directory. `--unshare-net` is this tree's optional
+/// network switch; without it bwrap would silently leave sockets open even when
+/// the caller asked for a confined network.
+static BWRAP: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+fn bwrap_path() -> Option<PathBuf> {
+    BWRAP
+        .get_or_init(|| {
+            if let Some(raw) = std::env::var_os("AGENT_EVOLUTION_BWRAP") {
+                if raw.is_empty() {
+                    return None;
+                }
+                let candidate = PathBuf::from(raw);
+                return (candidate.is_file() && probe_bwrap(&candidate)).then_some(candidate);
+            }
+            let path = std::env::var_os("PATH")?;
+            std::env::split_paths(&path)
+                .map(|directory| directory.join("bwrap"))
+                .find(|candidate| candidate.is_file() && probe_bwrap(candidate))
+        })
+        .clone()
+}
+
+fn probe_bwrap(bwrap: &Path) -> bool {
+    // Match DSH's functional probe: run a real read-only profile, not a
+    // version check. A bwrap binary can exist while unprivileged user
+    // namespaces are disabled, and that must fall back rather than fail later.
+    let mut child = match std::process::Command::new(bwrap)
+        .args([
+            "--ro-bind",
+            "/",
+            "/",
+            "--dev",
+            "/dev",
+            "--unshare-pid",
+            "--proc",
+            "/proc",
+            "--die-with-parent",
+            "--",
+            "/bin/true",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(_) => return false,
+    };
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => {}
+            Err(_) => return false,
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn bwrap_args(spec: &Spec) -> Vec<String> {
+    let mut args = vec![
+        "--ro-bind".to_string(),
+        "/".to_string(),
+        "/".to_string(),
+        "--dev".to_string(),
+        "/dev".to_string(),
+        "--unshare-pid".to_string(),
+        "--proc".to_string(),
+        "/proc".to_string(),
+    ];
+    if !spec.allow_net {
+        args.push("--unshare-net".to_string());
+    }
+    args.push("--die-with-parent".to_string());
+    if spec.mode == Mode::WorkspaceWrite {
+        args.push("--tmpfs".to_string());
+        args.push("/tmp".to_string());
+        for root in std::iter::once(&spec.workspace).chain(spec.extra_write.iter()) {
+            args.push("--bind".to_string());
+            args.push(root.clone());
+            args.push(root.clone());
+        }
+    }
+    args.push("--".to_string());
+    args
+}
+
+struct BwrapEnforcer {
+    spec: Spec,
+    bwrap: PathBuf,
+    closed: Mutex<bool>,
+}
+
+impl crate::Enforcer for BwrapEnforcer {
+    fn name(&self) -> &str {
+        "linux-bwrap"
+    }
+
+    fn support(&self) -> Support {
+        Support {
+            filesystem: true,
+            network: true,
+            process_tree: true,
+            enforced: true,
+            detail: format!(
+                "linux bwrap: host root is read-only, {} is writable, explicit roots are bind-mounted; /tmp is private; network {}",
+                self.spec.workspace,
+                if self.spec.allow_net {
+                    "shares the host namespace"
+                } else {
+                    "is isolated in its own namespace"
+                }
+            ),
+        }
+    }
+
+    fn apply(&self, command: &mut std::process::Command) -> CoreResult<()> {
+        {
+            let closed = self
+                .closed
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if *closed {
+                return Err(Error::new(
+                    ErrorKind::Conflict,
+                    format!("sandbox: apply on \"{}\": {}", self.name(), ERR_CLOSED),
+                ));
+            }
+        }
+        let args = bwrap_args(&self.spec);
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        crate::wrap_command(command, &self.bwrap, &refs)
+    }
+
+    fn close(&self) -> CoreResult<()> {
+        let mut closed = self
+            .closed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *closed = true;
+        Ok(())
+    }
+}
+
 impl crate::Enforcer for LandlockEnforcer {
     fn name(&self) -> &str {
         "linux-landlock"
@@ -110,7 +288,7 @@ impl crate::Enforcer for LandlockEnforcer {
             process_tree: false,
             enforced: true,
             detail: format!(
-                "linux landlock ABI {}: filesystem writes confined to {}; TCP bind/connect {}. \
+                "linux landlock ABI {}: writes confined to {} plus /tmp and /dev/null; TCP bind/connect {}. \
                  Process-tree teardown is internal/exec's job.",
                 self.abi,
                 self.spec.workspace,
@@ -408,7 +586,14 @@ fn run_as_helper(raw: &str) -> Result<(), String> {
     let abi = landlock_abi().map_err(|error| format!("landlock ABI probe: {error}"))?;
     let ruleset = create_ruleset(abi, payload.allow_net)
         .map_err(|error| format!("create ruleset: {error}"))?;
+    // DSH's Landlock fallback grants the required character sink in both
+    // modes: a read-only command may still write `> /dev/null`. The bwrap runner
+    // gets the same sink from `--dev /dev`; this path must not silently make a
+    // common redirection fail.
+    add_path_rule(ruleset, "/dev/null", abi)
+        .map_err(|error| format!("allow /dev/null: {error}"))?;
     if mode == Mode::WorkspaceWrite {
+        add_path_rule(ruleset, "/tmp", abi).map_err(|error| format!("allow /tmp: {error}"))?;
         add_path_rule(ruleset, &payload.workspace, abi)
             .map_err(|error| format!("allow workspace {:?}: {error}", payload.workspace))?;
         for path in &payload.extra_write {
@@ -452,3 +637,60 @@ const _: () = {
     // though the write-only policy never grants them.
     let _ = ACCESS_FS_EXECUTE | ACCESS_FS_READ_FILE | ACCESS_FS_READ_DIR;
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(mode: Mode, allow_net: bool) -> Spec {
+        let mut spec = Spec::new(mode);
+        spec.workspace = "/workspace".to_string();
+        spec.allow_net = allow_net;
+        spec
+    }
+
+    #[test]
+    fn workspace_write_bwrap_profile_matches_the_reference_shape() {
+        let mut spec = spec(Mode::WorkspaceWrite, false);
+        spec.extra_write = vec!["/extra".to_string()];
+        assert_eq!(
+            bwrap_args(&spec),
+            vec![
+                "--ro-bind".to_string(),
+                "/".to_string(),
+                "/".to_string(),
+                "--dev".to_string(),
+                "/dev".to_string(),
+                "--unshare-pid".to_string(),
+                "--proc".to_string(),
+                "/proc".to_string(),
+                "--unshare-net".to_string(),
+                "--die-with-parent".to_string(),
+                "--tmpfs".to_string(),
+                "/tmp".to_string(),
+                "--bind".to_string(),
+                "/workspace".to_string(),
+                "/workspace".to_string(),
+                "--bind".to_string(),
+                "/extra".to_string(),
+                "/extra".to_string(),
+                "--".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn read_only_does_not_bind_a_writable_workspace_or_tmp() {
+        let args = bwrap_args(&spec(Mode::ReadOnly, false));
+        assert!(!args.iter().any(|arg| arg == "--bind"));
+        assert!(!args.iter().any(|arg| arg == "--tmpfs"));
+        assert!(args.iter().any(|arg| arg == "--unshare-net"));
+        assert_eq!(args.last().map(String::as_str), Some("--"));
+    }
+
+    #[test]
+    fn allow_net_leaves_the_host_network_shared() {
+        let args = bwrap_args(&spec(Mode::WorkspaceWrite, true));
+        assert!(!args.iter().any(|arg| arg == "--unshare-net"));
+    }
+}

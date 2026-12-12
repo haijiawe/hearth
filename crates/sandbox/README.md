@@ -1,7 +1,7 @@
 ---
 dir: crates/sandbox
 layer: L1
-role: containment enforcers for job objects plus write-restricted tokens, Landlock, and sandbox-exec
+role: containment enforcers for job objects plus write-restricted tokens, bwrap/Landlock, and sandbox-exec
 public: [Mode, Spec, Support, Enforcer, Logger, NoopLogger, UnavailableError, new, available, windows_acl_available, appcontainer_available, prune_appcontainer_profiles, maybe_exec_helper, mode_from_str]
 may_import: [agent-evolution-core]
 must_not: [agent-evolution-exec, agent-evolution-session, agent-evolution-llm, agent-evolution-tool, agent-evolution-protocol, agent-evolution-server, agent-evolution-cli]
@@ -18,7 +18,9 @@ gate: make arch
 
 能力矩阵按平台实现：Windows 是两层环——Job Object 管进程树、进程/作业内存和进程数，
 写受限令牌（`WRITE_RESTRICTED`）管写权限：只有 workspace 和每次运行私有的临时目录
-能写，读、网络和进程可见性不限制，`Support` 必须如实这样说；Linux 用 Landlock
+能写，读、网络和进程可见性不限制，`Support` 必须如实这样说；Linux 走
+**bwrap 优先、Landlock 回退**的 runner 链，bwrap 可用时用只读主机根 + 私有
+`/dev`/PID 命名空间 + workspace 的 rw bind，bwrap 探针失败才回退到 Landlock
 （必要时把 harness 自己 re-exec 成限制器）；macOS 用 `sandbox-exec` 的 Seatbelt
 profile。没有实现的平台一律拒绝非 full-access。
 
@@ -31,13 +33,27 @@ no-write-up 标签，最后用 `CreateProcessAsUserW` 启动子进程。关键�
 **这不是完整的文件系统/网络安全边界**，只限制写；需要真隔离时应使用容器、microVM
 或远程执行器，而不是把本地令牌说成“沙箱”。
 
+Linux 照 DSH 的 runner 链：先在 PATH 或 `AGENT_EVOLUTION_BWRAP` 覆盖路径上探测
+`bwrap`，探针用 `--ro-bind / / --dev /dev --unshare-pid --proc /proc --die-with-parent`
+执行 `/bin/true`；成功就用 bubblewrap，失败才回退 Landlock。workspace-write 的 bwrap
+profile 再加 `--tmpfs /tmp` 和 workspace（以及 `extra_write`）的 `--bind`，所以
+主机根只读、workspace 与显式根可写、`/tmp` 是私有 tmpfs。`allow_net=false` 时
+profile 追加 `--unshare-net`；`allow_net=true` 时共享宿主网络命名空间。Landlock
+回退在两种模式下都放行 `/dev/null`（允许 `> /dev/null`），workspace-write 再放行
+`/tmp`、workspace 和 `extra_write`；`extra_read` 在两条 Linux 路径上仍是空操作，
+因为 bwrap 只读挂载整个根、Landlock 只处理写。Landlock 的 `Support.network`
+只在 ABI >= 4 时为 true；bwrap 的 `Support.network` 为 true，`process_tree` 也为
+true，因为 PID 命名空间加 `--die-with-parent` 会在 runner 退出时收掉命名空间内的
+进程。`allow_net=false` 的 bwrap 命令会加 `--unshare-net`；如果内核拒绝创建网络
+命名空间，bwrap 以非零退出，命令不会在无约束的宿主网络里继续跑。
+
 ## 目录
 
 `src/lib.rs` 保留 `Mode`/`Spec`/`Support`/`Enforcer` 这些公开面和 fail-closed 装配；实现按“平台执行器、策略解析”分目录。
 
 | 目录 | 负责什么 |
 | --- | --- |
-| `src/platform/` | Windows Job Object + write-restricted token、Linux Landlock、macOS Seatbelt、no-op 和不支持平台 |
+| `src/platform/` | Windows Job Object + write-restricted token、Linux bwrap/Landlock runner 链、macOS Seatbelt、no-op 和不支持平台 |
 | `src/policy/` | 把配置里的模式与路径解析成一个可安装的 `Spec` |
 
 平台文件用 `cfg(target_os)` 选一个；不要在 `lib.rs` 之外按平台写 `match`，也不要把某个平台的细节泄漏到公开面。
@@ -54,11 +70,12 @@ no-write-up 标签，最后用 `CreateProcessAsUserW` 启动子进程。关键�
   `Support.network` 固定为 `false`。`wrapper` 是“`main` 第一句调用
   `maybe_exec_helper` 的可执行文件”，默认 `None` 表示本进程（`agent-evolution`
   自己）；把本 crate 当库嵌进别的宿主才需要设置它。
-  `extra_read` 是“workspace 之外仍可读”的路径；Linux 的 Landlock 策略只管写、
-  macOS 的 profile 已经 `allow file-read*`，Windows 的写受限令牌不限制读，所以这三个
-  平台上它都是空操作。不存在的读路径会被跳过而不是拒绝：这份清单描述的是“这台机器
-  通常有什么”，机器上没有 `~/.npmrc` 不该变成沙箱拒绝启动。
-  `extra_write` 是额外的可写根。Windows 上每一条都会被授予 workspace SID；如果其中
+  `extra_read` 是“workspace 之外仍可读”的路径；Linux 的 bwrap 对主机根做只读挂载、
+  Landlock 策略只管写，macOS 的 profile 已经 `allow file-read*`，Windows 的写受限令牌
+  不限制读，所以这三个平台上它都是空操作。不存在的读路径会被跳过而不是拒绝：这份清单
+  描述的是“这台机器通常有什么”，机器上没有 `~/.npmrc` 不该变成沙箱拒绝启动。
+  `extra_write` 是额外的可写根。Linux 的 bwrap 逐条 `--bind`，Landlock 回退逐条
+  放行；Windows 上每一条都会被授予 workspace SID；如果其中
   包含 `%TEMP%`，实现不会去改写共享的 `%TEMP%` 根，而是把子进程的 `TEMP`/`TMP`
   指向一个每次运行私有的 scratch 目录（`%LOCALAPPDATA%\agent-evolution-scratch\...`），
   只授权这个目录。`%TEMP%` 在本机带有数百条从 AppContainer profile 继承来的
@@ -87,7 +104,7 @@ no-write-up 标签，最后用 `CreateProcessAsUserW` 启动子进程。关键�
 - `new(spec, logger) -> Result<Box<dyn Enforcer>>`：唯一安装入口。失败语义：
   非法 spec → `ErrorKind::Invalid`；本机不支持或安装后无法执行 → `ErrorKind::Refused`；
   enforcer 已关闭 → `ErrorKind::Conflict`。
-- `maybe_exec_helper()`：wrapper 子进程入口（Linux Landlock、Windows 写受限令牌），
+- `maybe_exec_helper()`：wrapper 子进程入口（Linux 的 Landlock 回退、Windows 写受限令牌），
   `main` 必须最先调用；其他平台为空操作。
 - `prune_appcontainer_profiles() -> Result<PruneReport>`（Windows，历史维护）：删掉本
   工具早期版本在该用户下创建的 `agent-evolution.sandbox.*` 包身份，返回
@@ -109,7 +126,11 @@ no-write-up 标签，最后用 `CreateProcessAsUserW` 启动子进程。关键�
 - 不要在 `filesystem=false` 时声称文件系统被限制；`workspace-write` 的部分执行
   必须如实报告缺哪一维。
 - 不要在无法执行时静默放行；拒绝比“看起来安全”的假象好。
-- 不要在非 Linux 平台依赖 Landlock 代码，也不要在非 Windows 平台依赖 kernel32。
+- 不要在非 Linux 平台依赖 Landlock 或 bwrap 代码，也不要在非 Windows 平台依赖 kernel32。
+- 不要把 bwrap 探针失败当成静默放行：先回退 Landlock，Landlock 也不可用时以 `Refused`
+  拒绝；`Support.detail` 必须说明当前用的是哪条 runner。
+- 不要在 bwrap 的 `--ro-bind / /` 之外再挂载可写的主机路径；workspace 与
+  `extra_write` 的 `--bind` 是唯一的写入口，`--tmpfs /tmp` 不能被共享宿主 `/tmp` 取代。
 - 不要用 `windows-sys` 等新依赖；FFI 绑定必须手写在 `extern "system"` 块内并带
   安全性注释。
 - 不要在 `wrap_command` 里 `env_clear()`，也不要指望 `creation_flags` 能读回来：

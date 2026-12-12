@@ -107,6 +107,12 @@ func Available() Support
 > 下表与后面的 AppContainer 段落保留的是已退役 Go 树的历史契约，不再是当前行为；
 > 当前行为以 `crates/sandbox/README.md` 为准：只限制写，读、网络和进程可见性不限制，
 > `Support.network` 必须是 `false`。
+>
+> **2026-12-12 修订**：Linux 当前实现已从“仅 Landlock”改成
+> **bwrap 优先、Landlock 回退**（`platform/linux.rs`）。bwrap profile 是只读主机根、
+> 私有 `/dev`/PID、workspace 与 `extra_write` 的 rw bind、私有 `/tmp`；探针失败才回退
+> Landlock，并且 Landlock 放行 `/dev/null` 与 workspace-write 的 `/tmp`。下表的
+> Linux 行保留的是已退役 Go 树的历史契约。
 
 | 平台 | 文件 | 手段 | 状态 |
 | --- | --- | --- | --- |
@@ -297,5 +303,5 @@ bin/agent-evolution.exe chat --sandbox=read-only "写一个文件到 /tmp"   # �
   也是因为这份成本，workspace 自身只授权目录本身、不连带祖先：容器对 workspace 的祖先
   本来就可穿过（测试里子进程从 `%TEMP%` 下面读到自己的副本即是证据）。
 - 不做网络代理/防火墙规则（需要管理员）；`AllowNet=false` 在 Windows（无
-  `internetClient` 能力，loopback 也一样不通）、macOS 与 landlock ABI≥4 上生效。
+  `internetClient` 能力，loopback 也一样不通）、macOS、Linux bwrap 与 landlock ABI≥4 上生效。
 - 不做容器/VM（那是另一个产品）。

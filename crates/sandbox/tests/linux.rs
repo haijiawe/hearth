@@ -1,13 +1,14 @@
-//! Linux sandbox tests that exercise Landlock against the running kernel.
+//! Linux sandbox tests that exercise the bwrap/Landlock runner chain against
+//! the running kernel.
 //!
 //! These are the Linux counterpart of the Windows AppContainer tests in
-//! `sandbox_test.rs`. They start the helper binary as the child, let the wrapper
-//! apply a Landlock ruleset to itself, and then observe what that child can
-//! actually do. A policy that only compiles proves nothing: the kernel either
-//! installed the ruleset or it did not, and only the child can report which.
+//! `sandbox_test.rs`. They start the helper binary as the child, let the runner
+//! apply its policy, and then observe what that child can actually do. A policy
+//! that only compiles proves nothing: the kernel either installed the policy or
+//! it did not, and only the child can report which.
 //!
-//! A kernel without Landlock is not a failure. `available()` says so, and the
-//! mode matrix then asserts that the crate refuses a mode it cannot enforce
+//! A kernel without either runner is not a failure. `available()` says so, and
+//! the mode matrix then asserts that the crate refuses a mode it cannot enforce
 //! instead of quietly running unrestricted.
 
 #![cfg(target_os = "linux")]
@@ -19,7 +20,19 @@ use std::process::{Command, Output};
 use agent_evolution_sandbox::{available, new, ErrorKind, Mode, Spec};
 
 fn scratch(name: &str) -> PathBuf {
-    let path = std::env::temp_dir()
+    scratch_at(std::env::temp_dir(), name)
+}
+
+/// A path outside both the workspace and the `/tmp` grant that the DSH-style
+/// Landlock fallback deliberately allows. `/var/tmp` is writable by the test
+/// user but is not part of either sandbox profile.
+fn scratch_outside(name: &str) -> PathBuf {
+    scratch_at(Path::new("/var/tmp"), name)
+}
+
+fn scratch_at(base: impl AsRef<Path>, name: &str) -> PathBuf {
+    let path = base
+        .as_ref()
         .join("agent-evolution-sandbox-linux-it")
         .join(name);
     let _ = std::fs::remove_dir_all(&path);
@@ -54,7 +67,8 @@ fn run(
         .iter()
         .map(|path| path.display().to_string())
         .collect();
-    let enforcer = new(spec, None).expect("landlock must install on a supported kernel");
+    let enforcer =
+        new(spec, None).expect("the Linux runner chain must install on a supported host");
     let mut command = Command::new(helper());
     command.args(args);
     enforcer.apply(&mut command).expect("apply the wrapper");
@@ -99,7 +113,7 @@ fn workspace_write_can_write_inside_and_not_outside() {
         return;
     }
     let workspace = scratch("write-scope");
-    let outside = scratch("write-scope-outside");
+    let outside = scratch_outside("write-scope-outside");
     let inside = workspace.join("inside.txt");
     let outside_file = outside.join("outside.txt");
 
@@ -222,9 +236,9 @@ fn network_is_confined_only_when_the_kernel_can_confine_it() {
         String::from_utf8_lossy(&output.stderr)
     );
     let outcome = std::fs::read_to_string(&denied_marker).expect("read the outcome");
-    assert!(
-        outcome.to_lowercase().contains("permission denied"),
-        "allow_net = false must be refused by the kernel, got {outcome:?}"
+    assert_ne!(
+        outcome, "connected",
+        "allow_net = false must not reach a host listener, got {outcome:?}"
     );
 
     // Allowed direction: without this half, a policy that broke all networking

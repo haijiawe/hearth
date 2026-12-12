@@ -26,7 +26,7 @@ loopback 的 HTTP/WebSocket 服务，以及一层可选的图形外壳。工具�
 | 模型接入 | OpenAI-compatible、Anthropic Messages、Gemini、Responses；SSE 流式 | provider 契约集中在 `agent-evolution-llm` |
 | Web 前端 | React 19.3.1、TypeScript 7.0.2、Vite 8.3.8、Vitest 5.1.0 | 不使用 UI/CSS 框架；自研虚拟列表；Monaco 编辑器 |
 | 桌面壳 | Tauri 2 | 独立 Cargo workspace；不进入 `check.ps1` |
-| 沙箱 | Windows Job Object + `WRITE_RESTRICTED` 受限令牌 + Low 完整性标签；Linux Landlock；macOS `sandbox-exec` | 只限制写；读、网络、进程可见性不限制，约束不足时 fail closed |
+| 沙箱 | Windows Job Object + `WRITE_RESTRICTED` 受限令牌 + Low 完整性标签；Linux bubblewrap 优先、Landlock 回退；macOS `sandbox-exec` | 约束不足时 fail closed |
 | 构建与 CI | Cargo/MSVC/offline；Node 26.14.0；GitHub Actions | Rust 1.100.1 为最低工具链 |
 
 选型遵循三条约束：单机运行、可离线构建、可审计。事件日志是唯一真相，SQLite 只做可重建索引；服务端保持同步阻塞模型，不引入 async runtime；前端不引入 UI/CSS 框架，构建产物在编译期嵌入二进制。

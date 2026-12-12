@@ -179,7 +179,8 @@ GDI 或 `SendInput` 失败会返回 `computer_failed`，不会静默当成成功
 Windows 上实测的遏制是「ACL 受限令牌套在 job object 里」：令牌带
 `WRITE_RESTRICTED` 和 Low 完整性标签，只对工作区（以及私有 scratch）授予写 ACE；
 读、网络和进程可见性**不做限制**。job object 负责进程树（`KILL_ON_JOB_CLOSE`）、
-进程内存 1 GiB、job 内存 2 GiB、活跃进程 64。Linux 用 Landlock，macOS 用 `sandbox-exec`。
+进程内存 1 GiB、job 内存 2 GiB、活跃进程 64。Linux 优先用 bubblewrap，探针失败回退
+Landlock；macOS 用 `sandbox-exec`。
 一个无法约束的沙箱会**拒绝启动**，而不是安静地不受约束地启动。
 
 默认的只读授权只覆盖小的工具配置目录。一个目录超过 5000 个条目时不会被默认递归授权：
