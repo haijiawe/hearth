@@ -1931,6 +1931,24 @@ fn unknown_command_is_exit_two_with_usage_on_stderr() {
 }
 
 #[test]
+fn reserved_config_words_are_unknown_commands_not_chat_prompts() {
+    for args in [
+        vec!["config"],
+        vec!["config", "get"],
+        vec!["config", "set", "model", "x"],
+    ] {
+        let (code, stdout, stderr) = run_cli(&args);
+        assert_eq!(code, 2, "{args:?}: stdout={stdout} stderr={stderr}");
+        assert!(stdout.is_empty(), "{args:?}");
+        assert!(
+            stderr.starts_with("agent-evolution: unknown command \"config"),
+            "{args:?}: {stderr}"
+        );
+        assert!(stderr.ends_with(EXPECTED_USAGE), "{args:?}: {stderr}");
+    }
+}
+
+#[test]
 fn doctor_json_has_the_stable_key_set_and_eighteen_checks_in_order() {
     let dir = TempDir::new("doctor-json");
     dir.write(

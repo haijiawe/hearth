@@ -495,6 +495,16 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
         "verify" => verifycmd::run(&args[1..], stdout, stderr),
         "pr" => prcmd::run(&args[1..], stdout, stderr),
         "github" => githubcmd::run(&args[1..], stdout, stderr),
+        "config" => {
+            // `config get` / `config set` are reserved words (contract §3). This
+            // arm exists so they fail as the documented unknown command instead
+            // of falling through to the bare-prompt shorthand and spending a
+            // model turn on the words "config get".
+            let spelled = args.iter().take(2).cloned().collect::<Vec<_>>().join(" ");
+            let _ = writeln!(stderr, "agent-evolution: unknown command {spelled:?}\n");
+            write_usage(stderr);
+            2
+        }
         other => {
             // Bare `agent-evolution "问题"` is shorthand for `agent-evolution chat`. A lone ASCII
             // word stays an unknown command so a typo fails fast instead of
