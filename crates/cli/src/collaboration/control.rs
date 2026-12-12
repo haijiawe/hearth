@@ -15,11 +15,12 @@ use std::sync::Mutex;
 
 use agent_evolution_server::control_route::{
     Admin, GithubCredentialStatus, MarketInstallRequest, MarketMutationReply, MarketReport,
-    MarketSearchReply, MarketSearchRequest, McpInstallRequest, McpReport, McpUpdateRequest,
-    MutationReply, PrPublishReply, PrPublishRequest, Problem, PromptReply, SkillDetail,
-    SkillInstallRequest, SkillRootsUpdateRequest, SkillUpdateRequest, SkillsReport,
-    SubagentSpawnReply, SubagentSpawnRequest, TeamDispatchReply, TeamDispatchRequest, TeamRoster,
-    TeamRosterEntry, TeamStopReply,
+    MarketSearchReply, MarketSearchRequest, McpInstallRequest, McpOAuthStatus, McpProbeReply,
+    McpReport, McpUpdateRequest, MutationReply, PrPublishReply, PrPublishRequest, Problem,
+    PromptReply, SkillCreateRequest, SkillDetail, SkillInstallRequest, SkillOpenReply,
+    SkillRootsUpdateRequest, SkillUpdateRequest, SkillsReport, SubagentSpawnReply,
+    SubagentSpawnRequest, TeamDispatchReply, TeamDispatchRequest, TeamRoster, TeamRosterEntry,
+    TeamStopReply,
 };
 
 /// The binary to re-enter. `current_exe` is the CLI itself when `agent-evolution web`
@@ -41,7 +42,13 @@ fn map_capability_error(message: String) -> Problem {
         || lower.contains("no disabled skill")
     {
         Problem::NotFound
-    } else if lower.contains("needs") || lower.contains("invalid") {
+    } else if lower.contains("needs")
+        || lower.contains("invalid")
+        || lower.contains("must")
+        || lower.contains("refus")
+        || lower.contains("cannot")
+        || lower.contains("limited")
+    {
         Problem::Invalid(message)
     } else {
         Problem::Io(message)
@@ -408,11 +415,15 @@ impl Admin for Control {
     }
 
     fn set_skill_roots(&self, request: &SkillRootsUpdateRequest) -> Result<SkillsReport, Problem> {
-        crate::skillcmd::set_roots(request).map_err(map_capability_error)
+        let report = crate::skillcmd::set_roots(request).map_err(map_capability_error)?;
+        crate::capabilities_epoch::bump();
+        Ok(report)
     }
 
     fn set_skill_enabled(&self, name: &str, enabled: bool) -> Result<MutationReply, Problem> {
-        crate::skillcmd::set_enabled(name, enabled).map_err(map_capability_error)
+        let reply = crate::skillcmd::set_enabled(name, enabled).map_err(map_capability_error)?;
+        crate::capabilities_epoch::bump();
+        Ok(reply)
     }
 
     fn update_skill(
@@ -420,7 +431,9 @@ impl Admin for Control {
         name: &str,
         request: &SkillUpdateRequest,
     ) -> Result<MutationReply, Problem> {
-        crate::skillcmd::update(name, request).map_err(map_capability_error)
+        let reply = crate::skillcmd::update(name, request).map_err(map_capability_error)?;
+        crate::capabilities_epoch::bump();
+        Ok(reply)
     }
 
     fn install_skill(&self, request: &SkillInstallRequest) -> Result<MutationReply, Problem> {
@@ -429,8 +442,26 @@ impl Admin for Control {
                 "install needs a source directory".to_string(),
             ));
         }
-        crate::skillcmd::install_dir(&request.from, &request.rename, request.force)
-            .map_err(map_capability_error)
+        let reply = crate::skillcmd::install_dir(&request.from, &request.rename, request.force)
+            .map_err(map_capability_error)?;
+        crate::capabilities_epoch::bump();
+        Ok(reply)
+    }
+
+    fn create_skill(&self, request: &SkillCreateRequest) -> Result<MutationReply, Problem> {
+        let reply = crate::skillcmd::create(request).map_err(map_capability_error)?;
+        crate::capabilities_epoch::bump();
+        Ok(reply)
+    }
+
+    fn delete_skill(&self, name: &str) -> Result<MutationReply, Problem> {
+        let reply = crate::skillcmd::delete(name).map_err(map_capability_error)?;
+        crate::capabilities_epoch::bump();
+        Ok(reply)
+    }
+
+    fn open_skill(&self, name: &str, target: &str) -> Result<SkillOpenReply, Problem> {
+        crate::skillcmd::open(name, target).map_err(map_capability_error)
     }
 
     fn mcp(&self) -> Result<McpReport, Problem> {
@@ -448,6 +479,7 @@ impl Admin for Control {
                 String::from_utf8_lossy(&err).trim().to_string(),
             ));
         }
+        crate::capabilities_epoch::bump();
         Ok(MutationReply {
             name: name.to_string(),
             enabled,
@@ -495,6 +527,7 @@ impl Admin for Control {
             ));
         }
         crate::mcpcmd::catalog().map_err(Problem::Io)?;
+        crate::capabilities_epoch::bump();
         Ok(MutationReply {
             name: request.name.clone(),
             enabled: true,
@@ -503,7 +536,9 @@ impl Admin for Control {
     }
 
     fn update_mcp(&self, request: &McpUpdateRequest) -> Result<MutationReply, Problem> {
-        crate::mcpcmd::update(request).map_err(map_capability_error)
+        let reply = crate::mcpcmd::update(request).map_err(map_capability_error)?;
+        crate::capabilities_epoch::bump();
+        Ok(reply)
     }
 
     fn remove_mcp(&self, name: &str) -> Result<MutationReply, Problem> {
@@ -516,11 +551,28 @@ impl Admin for Control {
                 String::from_utf8_lossy(&err).trim().to_string(),
             ));
         }
+        crate::capabilities_epoch::bump();
         Ok(MutationReply {
             name: name.to_string(),
             enabled: false,
             message: String::from_utf8_lossy(&out).trim().to_string(),
         })
+    }
+
+    fn probe_mcp(&self, name: &str) -> Result<McpProbeReply, Problem> {
+        crate::mcpcmd::probe(name).map_err(map_capability_error)
+    }
+
+    fn mcp_oauth_status(&self, name: &str) -> Result<McpOAuthStatus, Problem> {
+        crate::mcpcmd::oauth_status(name).map_err(map_capability_error)
+    }
+
+    fn start_mcp_oauth(&self, name: &str) -> Result<MutationReply, Problem> {
+        crate::mcpcmd::start_oauth(name).map_err(map_capability_error)
+    }
+
+    fn logout_mcp_oauth(&self, name: &str) -> Result<McpOAuthStatus, Problem> {
+        crate::mcpcmd::logout_oauth(name).map_err(map_capability_error)
     }
 
     fn market(&self) -> Result<MarketReport, Problem> {

@@ -71,6 +71,8 @@ pub mod subagentcmd;
 pub mod teamcmd;
 
 // market: plugins, skills, markets and MCP servers
+#[path = "capabilities_epoch.rs"]
+pub(crate) mod capabilities_epoch;
 #[path = "market/configio.rs"]
 pub mod configio;
 #[path = "market/marketcmd.rs"]

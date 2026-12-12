@@ -246,6 +246,12 @@ All paths are under `{base}`. `{id}` is a session id; an unknown id is
 | 97 | `POST` | `/api/market/search` | Search an operator-supplied index; no built-in store | `200` |
 | 98 | `POST` | `/api/market/install` | Verify the index digest and install a bundle; never executes it | `201` |
 | 99 | `POST` | `/api/market/remove` | Uninstall a bundle, refusing if an installed file was edited | `200` |
+| 100 | `POST` | `/api/skills` | Create a skill directory and `SKILL.md` in a configured root | `201` |
+| 101 | `DELETE` | `/api/skills/{name}` | Delete a skill directory; real descendant of a root only | `200` |
+| 102 | `POST` | `/api/skills/{name}/open` | Open `SKILL.md` or the skill directory in the desktop shell | `200` |
+| 103 | `POST` | `/api/mcp/{name}/probe` | Really connect, initialise and list tools; report the state | `200` |
+| 104 | `GET` | `/api/mcp/{name}/oauth` | Whether a token exists and when it expires | `200` |
+| 105 | `POST` | `/api/mcp/{name}/oauth/login` `/logout` | Start browser authorization in the background; or delete the token | `202` / `200` |
 
 ### 4.1 `GET /healthz`
 
@@ -2500,14 +2506,23 @@ list what a provider offers.
 
 The skills the CLI scanner and the disabled-file scan can see. `GET /api/skills`
 answers `{"roots":[…],"skills":[{"name","description","root","dir","path",
-"enabled"}]}`. An enabled skill's `path` is `SKILL.md`; a disabled one's is
-`SKILL.md.disabled`. `description` is read from the frontmatter of whichever file
-backs the entry, so a disabled skill still shows its description.
+"enabled"}],"warnings":[…],"skipped":[…]}`. `warnings` are scanner diagnostics
+for the root set (for example a root that does not exist yet); `skipped` are
+entries the scanner refused, with its reason. Both are data: one bad directory
+does not turn the roster into a failure. An enabled skill's `path` is
+`SKILL.md`; a disabled one's is `SKILL.md.disabled`. `description` is read from
+the frontmatter of whichever file backs the entry, so a disabled skill still
+shows its description.
 
 `GET /api/skills/{name}` reads one skill body for the inline editor and answers
-`{"name","description","body","root","dir","path","enabled"}`. `body` is the
-markdown after the frontmatter, without the fences. The list route does not carry
-bodies, so one response never contains every skill's scripts.
+`{"name","description","body","root","dir","path","enabled","advanced"}`.
+`body` is the markdown after the frontmatter, without the fences. `advanced`
+carries `argumentHint`, `userInvocable`, `disableModelInvocation`, `context`,
+`paths`, `allowedTools`, `license` and `compatibility`; absent keys are an
+empty string, an empty array or `null`, and `null` differs from an explicit
+`false`. Unknown frontmatter fields are not in this object but stay on disk.
+The list route does not carry bodies, so one response never contains every
+skill's scripts.
 
 `PUT /api/skills` replaces the scan roots. Body `{"roots":["D:\\skills",
 "~/shared-skills"]}`; only absolute paths or paths starting with `~` are accepted,
@@ -2515,6 +2530,39 @@ and empty entries, control characters and duplicates are refused. An empty array
 removes `skills.roots` and returns to `<dataDir>/skills`. `200` answers the roster
 already rescanned with the new roots; `422` means an invalid path. A server with no
 CLI answers `501 not_implemented`; a scanner failure is `500`, not an empty roster.
+
+### 4.71a `POST /api/skills`
+
+Create a skill directory and write `SKILL.md` under one configured scan root.
+Body `{"name":"review-notes","description":"Review changes",
+"body":"# Notes","root":"D:\\skills"}`. `name` uses lowercase letters, digits
+and hyphens, up to 64 characters; `description` is required; `body` may be
+omitted and gets a minimal placeholder; an omitted `root` uses the first root,
+and an explicit one must exactly match a current root. `201` answers
+`{"name","enabled":true,"message"}`.
+
+The directory name is the identity, so an existing directory is `409`. The new
+entry is rescanned; if the scanner rejects it (usually malformed frontmatter),
+the directory is removed and the route fails rather than leaving half an entry.
+No configured root is `422`; no CLI is `501`.
+
+### 4.71b `DELETE /api/skills/{name}` and `POST /api/skills/{name}/open`
+
+`DELETE` removes the whole skill directory, including scripts and resources.
+The server takes `dir` and `root` from the scan result, canonicalises both, and
+deletes only when `dir` is a real descendant of `root`; the root itself, an
+out-of-tree path and a symlink pointing outside the root are refused. `200`
+answers `{"name","enabled":false,"message"}`; no such skill is `404`; a refused
+path is `422`. This is a local delete with no undo, so the browser confirms
+first.
+
+`POST /api/skills/{name}/open` asks the desktop file manager to open a skill.
+Body `{"target":"file"}` or `{"target":"folder"}`. The server accepts only those
+two values and resolves the path from the scan result; the caller never sends a
+path. A file opens in the system editor/default program, a directory in the file
+manager. `200` answers `{"name","target","path","opened":true,"message"}`;
+no such skill is `404`, a bad target or out-of-root path is `422`, and a failed
+desktop-shell spawn is `500`.
 
 ### 4.72 `POST /api/skills/install`
 
@@ -2533,31 +2581,65 @@ name is invalid; `409` means the target exists; `501` means no CLI.
 Rename `SKILL.md` to `SKILL.md.disabled` (disable) or back (enable). `200`
 answers `{"name","enabled","message"}`. Nothing is deleted, and an existing
 destination file is never overwritten: that case is `409`. `404` means no
-enabled skill (disable) or no disabled copy (enable) has that name. The change
-is visible to **new** sessions; a running session keeps the tool list it
-started with.
+enabled skill (disable) or no disabled copy (enable) has that name. A save
+drops the hosting Web runner's resident tool registry on the next turn; a turn
+already running keeps the tools it started with.
 
-`PUT` saves one skill. Body `{"description":"…","body":"…","newName":"new-name"}`;
-`body` may be omitted to keep the current body, and an empty `newName` keeps the
-current name. A name change moves the skill directory and updates the frontmatter
-`name` together, which is the identity rule shared by the scanner and mainstream
-Agent Skills implementations. An existing target directory is `409`; an empty
-name, more than 64 characters, uppercase letters, underscores or another invalid
-character is `422`. Unknown frontmatter fields, the body, the BOM and the
-CRLF/LF style are preserved. A disabled skill is edited in `SKILL.md.disabled` and
-stays disabled. The written file is re-read and re-scanned; if the scanner no
-longer accepts it, the original file and directory are restored and the route
-fails. `404` means no such skill; `501` means no CLI.
+`PUT` saves one skill. Body `{"description":"…","body":"…","newName":"new-name",
+"advanced":{…}}`; `body` may be omitted to keep the current body, an empty
+`newName` keeps the current name, and an omitted `advanced` keeps the existing
+optional frontmatter fields. A supplied `advanced` object replaces the eight
+common fields: an empty string, an empty array or `null` removes the key, while
+an explicit `false` writes a boolean. A name change moves the skill directory
+and updates the frontmatter `name` together, which is the identity rule shared
+by the scanner and mainstream Agent Skills implementations. An existing target
+directory is `409`; an empty name, more than 64 characters, uppercase letters,
+underscores or another invalid character is `422`. Unknown frontmatter fields,
+the body, the BOM and the CRLF/LF style are preserved. A disabled skill is
+edited in `SKILL.md.disabled` and stays disabled. The written file is re-read
+and re-scanned; if the scanner no longer accepts it, the original file and
+directory are restored and the route fails. `404` means no such skill; `501`
+means no CLI. A successful save invalidates resident Web hosts on the next turn.
 
 ### 4.74 `GET /api/mcp`
 
 The configured MCP servers, disabled ones included. `200` answers
 `{"servers":[{"name","transport","command","url","env","headers","timeoutMs",
-"enabled","complete","problem"}]}`. `env` is a list of `K=V` strings; `headers`
-is a string map; `timeoutMs` is `0` when the package default is used. `complete`
-and `problem` come from the config validator; a disabled entry is still
-validated as data and is not reported as a startup problem. A server with no CLI
-answers `501`; an unreadable config is `500`.
+"oauth","enabled","complete","problem"}]}`. `env` is a list of `K=V` strings;
+`headers` is a string map; `timeoutMs` is `0` when the package default is used.
+`oauth:true` only means the entry has an `oauth` section; it does not mean a
+token is stored. `complete` is **configuration completeness** (a command or a
+URL exists), not connection state; `probe` answers the real state. `problem`
+comes from the config validator; a disabled entry is still validated as data
+and is not reported as a startup problem. A server with no CLI answers `501`;
+an unreadable config is `500`.
+
+### 4.74a `POST /api/mcp/{name}/probe`
+
+Really connect once: `dial` → `initialize` → `tools/list` → `close`. An empty
+JSON object is enough. `200` answers `{"name","ok","status","serverName",
+"serverVersion","error","tools":[{"name","description"}],"elapsedMs"}`.
+`status` is `connected`, `disabled`, `unconfigured`, `unauthorized` or `error`;
+only `connected` has `ok:true`, and `tools` is what the server actually
+advertised. A disabled entry starts no process and answers `disabled` directly.
+A failed stdio spawn, a refused HTTP handshake, or an `initialize`/`tools/list`
+error keeps the original `error` text. With `timeoutMs:0` the MCP package
+default of 60 seconds bounds each call. Probing changes no configuration and
+caches nothing. No such entry is `404`; no CLI is `501`.
+
+### 4.74b `GET /api/mcp/{name}/oauth` and OAuth login/logout
+
+`GET` reads the token file, never plaintext in `config.json`. `200` answers
+`{"name","configured","authorized","expiresAt","tokenPath","error"}`.
+`configured:false` means the entry has no `oauth` section; `authorized:true`
+means the token file has a non-empty access token; `expiresAt` is Unix
+seconds, `0` meaning the server did not say. The token itself is never
+returned. `POST /api/mcp/{name}/oauth/login` starts the browser authorization
+flow on a background thread and immediately answers
+`202 {"name","enabled":true,"message"}`; the browser polls the status
+afterwards. `POST /api/mcp/{name}/oauth/logout` deletes the token file and
+answers the same status shape; no token is also `200`. No such server is
+`404`; no `oauth` section is `422`; no CLI is `501`.
 
 ### 4.75 `POST /api/mcp/install`
 

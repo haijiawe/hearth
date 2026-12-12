@@ -7,6 +7,8 @@ import { interact, mount, typeInto, waitFor, type Mounted } from '../../test/ren
 import { CapabilityAdmin, type CapabilityAdminClient } from './CapabilityAdmin';
 import type {
   McpEntry,
+  McpOAuthStatus,
+  McpProbeReply,
   McpReport,
   MutationReply,
   SkillDetail,
@@ -38,6 +40,8 @@ function skills(count: number): SkillsReport {
   return {
     roots: ['D:\\skills'],
     skills: Array.from({ length: count }, (_, index) => skill(index + 1, index % 2 === 0)),
+    warnings: [],
+    skipped: [],
   };
 }
 
@@ -50,6 +54,16 @@ function skillDetail(name: string): SkillDetail {
     dir: `D:\\skills\\${name}`,
     path: `D:\\skills\\${name}\\SKILL.md`,
     enabled: true,
+    advanced: {
+      argumentHint: '',
+      userInvocable: null,
+      disableModelInvocation: null,
+      context: '',
+      paths: [],
+      allowedTools: '',
+      license: '',
+      compatibility: '',
+    },
   };
 }
 
@@ -62,6 +76,7 @@ function mcpServer(name: string, enabled = true): McpEntry {
     env: [],
     headers: {},
     timeoutMs: 0,
+    oauth: false,
     enabled,
     complete: true,
     problem: '',
@@ -85,13 +100,51 @@ function stub(overrides: Partial<CapabilityAdminClient> = {}): CapabilityAdminCl
     updateSkillRoots: vi.fn(async (request: SkillRootsUpdateRequest) => ({
       roots: request.roots,
       skills: skills(2).skills,
+      warnings: [],
+      skipped: [],
     })),
     installSkill: vi.fn(async () => reply('installed', true)),
+    createSkill: vi.fn(async (request) => reply(request.name, true)),
+    deleteSkill: vi.fn(async (name) => reply(name, false)),
+    openSkill: vi.fn(async (name, request) => ({
+      name,
+      target: request.target,
+      path: `D:\\skills\\${name}\\SKILL.md`,
+      opened: true,
+      message: 'opened',
+    })),
     mcpServers: vi.fn(async () => mcp(['alpha', 'beta'])),
     setMcpEnabled: vi.fn(async (name) => reply(name, false)),
     updateMcp: vi.fn(async (name) => reply(name, true)),
     installMcp: vi.fn(async () => reply('installed', true)),
     removeMcp: vi.fn(async (name) => reply(name, false)),
+    probeMcp: vi.fn(async (name): Promise<McpProbeReply> => ({
+      name,
+      ok: true,
+      status: 'connected',
+      serverName: name,
+      serverVersion: '1.0',
+      error: '',
+      tools: [{ name: 'read_file', description: 'Read a file' }],
+      elapsedMs: 12,
+    })),
+    mcpOAuthStatus: vi.fn(async (name): Promise<McpOAuthStatus> => ({
+      name,
+      configured: true,
+      authorized: false,
+      expiresAt: 0,
+      tokenPath: '',
+      error: '',
+    })),
+    startMcpOAuth: vi.fn(async (name) => reply(name, true)),
+    logoutMcpOAuth: vi.fn(async (name): Promise<McpOAuthStatus> => ({
+      name,
+      configured: true,
+      authorized: false,
+      expiresAt: 0,
+      tokenPath: '',
+      error: '',
+    })),
     ...overrides,
   };
 }
@@ -180,6 +233,8 @@ describe('CapabilityAdmin', () => {
     const refreshed = {
       roots: initial.roots,
       skills: [skill(1, false), skill(2, true)],
+      warnings: [],
+      skipped: [],
     };
     const client = stub({
       skills: vi
@@ -414,5 +469,160 @@ describe('CapabilityAdmin', () => {
       'alpha',
       expect.objectContaining({ name: 'alpha-next', newName: 'alpha-next' }),
     );
+  });
+
+  it('creates a skill from the panel and refreshes the list', async () => {
+    const client = stub();
+    live = mount(<CapabilityAdmin client={client} />);
+    await loadSkills(live.container);
+
+    interact(() =>
+      (live!.container.querySelector('[data-testid="settings-skill-create"]') as HTMLElement).click(),
+    );
+    typeInto(
+      live.container.querySelector('[data-testid="settings-skill-create-name"]') as HTMLInputElement,
+      'review-notes',
+    );
+    typeInto(
+      live.container.querySelector('[data-testid="settings-skill-create-description"]') as HTMLTextAreaElement,
+      'Review a change and write notes.',
+    );
+    typeInto(
+      live.container.querySelector('[data-testid="settings-skill-create-body"]') as HTMLTextAreaElement,
+      '# Review notes\n\nRead the diff first.',
+    );
+    interact(() =>
+      (live!.container.querySelector('[data-testid="settings-skill-create-submit"]') as HTMLElement).click(),
+    );
+
+    await waitFor(() => vi.mocked(client.createSkill).mock.calls.length === 1);
+    expect(client.createSkill).toHaveBeenCalledWith({
+      name: 'review-notes',
+      description: 'Review a change and write notes.',
+      body: '# Review notes\n\nRead the diff first.',
+      root: 'D:\\skills',
+    });
+    await waitFor(() => vi.mocked(client.skills).mock.calls.length === 2);
+    await waitFor(() => live!.container.querySelector('[data-testid="settings-skill-create-form"]') === null);
+  });
+
+  it('deletes a skill only after the second click', async () => {
+    const client = stub();
+    live = mount(<CapabilityAdmin client={client} />);
+    await loadSkills(live.container);
+
+    interact(() =>
+      (live!.container.querySelector('[data-testid="settings-skill-delete-open-skill-1"]') as HTMLElement).click(),
+    );
+    expect(client.deleteSkill).not.toHaveBeenCalled();
+    interact(() =>
+      (live!.container.querySelector('[data-testid="settings-skill-delete-skill-1"]') as HTMLElement).click(),
+    );
+    await waitFor(() => vi.mocked(client.deleteSkill).mock.calls.length === 1);
+    expect(client.deleteSkill).toHaveBeenCalledWith('skill-1');
+    await waitFor(() => vi.mocked(client.skills).mock.calls.length === 2);
+  });
+
+  it('opens the skill folder through the server-resolved path', async () => {
+    const client = stub();
+    live = mount(<CapabilityAdmin client={client} />);
+    await loadSkills(live.container);
+
+    interact(() =>
+      (live!.container.querySelector('[data-testid="settings-skill-open-folder-skill-2"]') as HTMLElement).click(),
+    );
+    await waitFor(() => vi.mocked(client.openSkill).mock.calls.length === 1);
+    expect(client.openSkill).toHaveBeenCalledWith('skill-2', { target: 'folder' });
+  });
+
+  it('shows scanner warnings and skipped entries instead of hiding them', async () => {
+    const client = stub({
+      skills: vi.fn(async () => ({
+        ...skills(2),
+        warnings: ['D:\\skills: root does not exist yet'],
+        skipped: ['D:\\skills\\broken: missing description'],
+      })),
+    });
+    live = mount(<CapabilityAdmin client={client} />);
+    await loadSkills(live.container);
+
+    const diagnostics = live.container.querySelector(
+      '[data-testid="settings-skills-diagnostics"]',
+    );
+    expect(diagnostics).not.toBeNull();
+    expect(diagnostics?.textContent).toContain('扫描诊断');
+    expect(diagnostics?.textContent).toContain('root does not exist yet');
+    expect(diagnostics?.textContent).toContain('missing description');
+  });
+
+  it('sends edited advanced frontmatter and leaves it alone when untouched', async () => {
+    const client = stub();
+    live = mount(<CapabilityAdmin client={client} />);
+    await loadSkills(live.container);
+
+    interact(() =>
+      (live!.container.querySelector('[data-testid="settings-skill-edit-skill-1"]') as HTMLElement).click(),
+    );
+    await waitFor(() => vi.mocked(client.skill).mock.calls.length === 1);
+    const hint = live.container.querySelector(
+      '[data-testid="settings-skill-editor-argument-hint"]',
+    ) as HTMLInputElement;
+    await waitFor(() => hint.disabled === false);
+    typeInto(hint, '[path]');
+    interact(() =>
+      (live!.container.querySelector('[data-testid="settings-skill-editor-save"]') as HTMLElement).click(),
+    );
+
+    await waitFor(() => vi.mocked(client.updateSkill).mock.calls.length === 1);
+    expect(client.updateSkill).toHaveBeenCalledWith(
+      'skill-1',
+      expect.objectContaining({
+        advanced: expect.objectContaining({ argumentHint: '[path]' }),
+      }),
+    );
+  });
+
+  it('probes an MCP server and shows the tools it actually returned', async () => {
+    const client = stub();
+    live = mount(<CapabilityAdmin client={client} />);
+    await loadMcp(live.container);
+
+    interact(() =>
+      (live!.container.querySelector('[data-testid="settings-mcp-probe-alpha"]') as HTMLElement).click(),
+    );
+    await waitFor(
+      () => live!.container.querySelector('[data-testid="settings-mcp-probe-result-alpha"]') !== null,
+    );
+    expect(client.probeMcp).toHaveBeenCalledWith('alpha');
+    expect(live.container.textContent).toContain('read_file');
+  });
+
+  it('loads OAuth state on its own and logs out without hiding the card', async () => {
+    const server = { ...mcpServer('alpha'), oauth: true };
+    const client = stub({
+      mcpServers: vi.fn(async () => ({ servers: [server] })),
+      mcpOAuthStatus: vi.fn(async (name) => ({
+        name,
+        configured: true,
+        authorized: true,
+        expiresAt: 1_800_000_000,
+        tokenPath: 'D:\\tokens\\alpha.json',
+        error: '',
+      })),
+    });
+    live = mount(<CapabilityAdmin client={client} />);
+    await loadMcp(live.container);
+
+    await waitFor(() => vi.mocked(client.mcpOAuthStatus).mock.calls.length === 1);
+    await waitFor(() =>
+      live!.container.querySelector('[data-testid="settings-mcp-oauth-alpha"]')?.textContent?.includes('已授权') === true,
+    );
+    const logout = Array.from(
+      live.container.querySelectorAll('[data-testid="settings-mcp-oauth-alpha"] button'),
+    ).find((node) => (node.textContent || '').trim() === '退出');
+    if (logout === undefined) throw new Error('no logout button');
+    interact(() => (logout as HTMLElement).click());
+    await waitFor(() => vi.mocked(client.logoutMcpOAuth).mock.calls.length === 1);
+    expect(client.logoutMcpOAuth).toHaveBeenCalledWith('alpha');
   });
 });

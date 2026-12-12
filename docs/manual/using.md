@@ -294,7 +294,12 @@ workspace 相对路径，用同一棵远端文件面直接打开。`web` 保存�
 
 `market` 是本地 bundle 分发，不接任何账号或在线商店。索引 URL 由操作者提供，安装只写 `<dataDir>/market`。bundle 是 gzip tar；索引发布 SHA-256 与 size，摘要不符、被截断或超过声明大小的包不会进入 `bundles/`。安装不执行包里的脚本；插件只有在 `plugin start` / `plugin call` 时才会作为独立进程启动。
 
-设置页把能力拆成四节：「能力总览」只读汇总，「技能」与「MCP」各自独立，「插件市场」单独一节。技能面板可以启停、从本地目录安装、编辑扫描根和单个技能；编辑器读取 `SKILL.md` 正文，保存 `name`、`description` 与正文，未知 frontmatter 字段、注释、BOM 和换行风格保持原样。改技能名会**同时移动技能目录并更新 frontmatter**，和 VS Code / Claude Code 的 Agent Skills 身份规则一致；目标目录已存在就拒绝。扫描根只接受绝对路径或 `~` 开头的路径，留空回到默认的 `<dataDir>/skills`。停用技能写回 `SKILL.md.disabled`，写完会重新扫描，扫描器不接受就恢复原文件和目录。MCP 面板可以启停、添加、编辑和删除；编辑覆盖 `transport`、`command`、`url`、`env`、`headers`、`timeoutMs`，也可以修改服务器 ID——条目会在冲突检查后迁移键，`disabled` 与 `oauth` 原样保留，删除需要第二次确认。市场面板读自 `<dataDir>/market`，搜索与安装使用同一份由操作者填写的索引 URL，卸载同样拒绝被编辑过的文件。界面走 `/api/skills`、`/api/mcp`、`/api/market` 路由，不另建商店，也不保存账号。
+设置页把能力拆成四节：「能力总览」只读汇总，「技能」与「MCP」各自独立，「插件市场」单独一节。
+
+- **技能面板**：启停、新建、删除、从本地目录安装、编辑扫描根和单个技能；每张卡可以直接在系统里打开 `SKILL.md` 或技能目录。新建会选一个扫描根、写 `SKILL.md` 并立刻重扫。编辑器读取正文，保存 `name`、`description`、正文和可折叠的高级 frontmatter（`argument-hint`、`user-invocable`、`disable-model-invocation`、`context`、`paths`、`allowed-tools`、`license`、`compatibility`）；未知字段、注释、BOM 和换行风格保持原样。改技能名会**同时移动技能目录并更新 frontmatter**，和 VS Code / Claude Code 的 Agent Skills 身份规则一致；目标目录已存在就拒绝。删除只允许根内的真实子目录，前端做二次确认。扫描根只接受绝对路径或 `~` 开头的路径，留空回到默认的 `<dataDir>/skills`。停用技能写回 `SKILL.md.disabled`，写完会重新扫描，扫描器不接受就恢复原文件和目录。名册旁的「扫描诊断」会显示根的告警和被跳过的条目，不会把坏目录藏起来。
+- **MCP 面板**：启停、添加、编辑和删除；编辑覆盖 `transport`、`command`、`url`、`env`、`headers`、`timeoutMs`，也可以修改服务器 ID——条目会在冲突检查后迁移键，`disabled` 与 `oauth` 原样保留。每张卡有「测试连接」，真的执行 `initialize` 与 `tools/list`，显示服务器名、版本、耗时、工具清单和错误原文；配置完整不等于连得上，两者分开显示。有 `oauth` 段的服务器会显示令牌状态，并可「登录 / 退出 / 刷新授权」；登录在后台启动浏览器，完成后刷新状态。
+
+技能或 MCP 配置保存成功后，本进程的 Web 宿主会在**下一回合**重建工具表；正在执行的回合保留旧工具。市场面板读自 `<dataDir>/market`，搜索与安装使用同一份由操作者填写的索引 URL，卸载同样拒绝被编辑过的文件。界面走 `/api/skills`、`/api/mcp`、`/api/market` 路由，不另建商店，也不保存账号。
 
 ```text
 agent-evolution market list
@@ -355,11 +360,14 @@ git 工作树，在工作树里跑一个 `agent-evolution chat` 修复回合，�
   然后运行 `agent-evolution mcp login <server>`（`--no-browser` 只打印 URL；`--manual` 打印
   URL 后释放回环端口，从 stdin 读完整 redirect URL，必须带匹配的 `state`），
   `agent-evolution mcp status <server>` 看是否已登录，`agent-evolution mcp logout <server>` 删 token。
+  设置页的 MCP 卡也提供「登录 / 退出 / 刷新授权」：登录在后台线程起浏览器流程，HTTP 请求
+  立即返回，前端随后查询状态；不用回到终端。
   没有 `clientId` 时走 RFC 7591 动态注册；授权码流用回环回调 + PKCE S256，
   token 写到 `<dataDir>/mcp-oauth/<server>.json`（Unix `0600`，Windows DPAPI），
   过期前自动 refresh；刷新读写持有 `<token>.lock`，并发线程/进程只轮转一次 refresh token。`wiring` 只把 access token 作为 `Authorization: Bearer` 注入，
   token 不写进 `config.json`；发现失败或没有 token 时该 server 会在 notes 里被跳过，
   不会静默变成匿名请求。OAuth 只支持 `http` transport，stdio 配了会在启动校验时报错。
+  授权写入或删除 token 后，本进程的 Web 宿主在下一回合重建连接。
 
   ```json
   {

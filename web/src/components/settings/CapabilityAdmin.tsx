@@ -15,12 +15,17 @@ import { t as ui } from '../../i18n';
 import type {
   McpEntry,
   McpInstallRequest,
+  McpOAuthStatus,
+  McpProbeReply,
   McpReport,
   McpUpdateRequest,
   MutationReply,
+  SkillAdvanced,
+  SkillCreateRequest,
   SkillDetail,
   SkillEntry,
   SkillInstallRequest,
+  SkillOpenReply,
   SkillRootsUpdateRequest,
   SkillUpdateRequest,
   SkillsReport,
@@ -34,11 +39,18 @@ export interface CapabilityAdminClient {
   updateSkill(name: string, request: SkillUpdateRequest): Promise<MutationReply>;
   updateSkillRoots(request: SkillRootsUpdateRequest): Promise<SkillsReport>;
   installSkill(request: SkillInstallRequest): Promise<MutationReply>;
+  createSkill(request: SkillCreateRequest): Promise<MutationReply>;
+  deleteSkill(name: string): Promise<MutationReply>;
+  openSkill(name: string, request: { target: 'file' | 'folder' }): Promise<SkillOpenReply>;
   mcpServers(): Promise<McpReport>;
   setMcpEnabled(name: string, enabled: boolean): Promise<MutationReply>;
   updateMcp(name: string, request: McpUpdateRequest): Promise<MutationReply>;
   installMcp(request: McpInstallRequest): Promise<MutationReply>;
   removeMcp(name: string): Promise<MutationReply>;
+  probeMcp(name: string): Promise<McpProbeReply>;
+  mcpOAuthStatus(name: string): Promise<McpOAuthStatus>;
+  startMcpOAuth(name: string): Promise<MutationReply>;
+  logoutMcpOAuth(name: string): Promise<McpOAuthStatus>;
 }
 
 type SkillDraft = {
@@ -49,8 +61,28 @@ type SkillDraft = {
   path: string;
   root: string;
   enabled: boolean;
+  advanced: SkillAdvanced;
+  advancedDirty: boolean;
   loading: boolean;
   loaded: boolean;
+};
+
+type SkillCreateDraft = {
+  name: string;
+  description: string;
+  body: string;
+  root: string;
+};
+
+const EMPTY_ADVANCED: SkillAdvanced = {
+  argumentHint: '',
+  userInvocable: null,
+  disableModelInvocation: null,
+  context: '',
+  paths: [],
+  allowedTools: '',
+  license: '',
+  compatibility: '',
 };
 
 /** Lists can be long; render a window and say how much is behind it. */
@@ -84,9 +116,14 @@ export function CapabilityAdmin({
   const [skillDir, setSkillDir] = useState('');
   const [skillEditor, setSkillEditor] = useState<SkillDraft | null>(null);
   const [skillError, setSkillError] = useState<string | null>(null);
+  const [skillCreator, setSkillCreator] = useState<SkillCreateDraft | null>(null);
+  const [skillCreateError, setSkillCreateError] = useState<string | null>(null);
+  const [deletingSkill, setDeletingSkill] = useState<string | null>(null);
   const [rootsDraft, setRootsDraft] = useState<string | null>(null);
   const [rootsError, setRootsError] = useState<string | null>(null);
   const [mcpEditor, setMcpEditor] = useState<{ mode: 'add' | 'edit'; entry: McpEntry | null } | null>(null);
+  const [mcpProbes, setMcpProbes] = useState<Record<string, McpProbeReply | null>>({});
+  const [mcpOAuth, setMcpOAuth] = useState<Record<string, McpOAuthStatus | null>>({});
   const [skillQuery, setSkillQuery] = useState('');
   const [mcpQuery, setMcpQuery] = useState('');
   const [skillLimit, setSkillLimit] = useState(PAGE_SIZE);
@@ -115,7 +152,35 @@ export function CapabilityAdmin({
   };
 
   const readMcp = async (): Promise<void> => {
-    setMcp(await client.mcpServers());
+    const report = await client.mcpServers();
+    setMcp(report);
+    setMcpProbes({});
+    setMcpOAuth({});
+    // OAuth state is a separate query because it lives in the token file, not
+    // config.json. Load it for every server with an oauth section so the card
+    // does not open on an ambiguous "unknown" until the operator clicks refresh.
+    const statuses = await Promise.all(
+      report.servers
+        .filter((server) => server.oauth)
+        .map(async (server) => {
+          try {
+            return [server.name, await client.mcpOAuthStatus(server.name)] as const;
+          } catch (cause: unknown) {
+            return [
+              server.name,
+              {
+                name: server.name,
+                configured: true,
+                authorized: false,
+                expiresAt: 0,
+                tokenPath: '',
+                error: messageOf(cause),
+              },
+            ] as const;
+          }
+        }),
+    );
+    if (statuses.length > 0) setMcpOAuth(Object.fromEntries(statuses));
   };
 
   const loadSkills = async (): Promise<void> => {
@@ -132,6 +197,8 @@ export function CapabilityAdmin({
   const loadMcp = async (): Promise<void> => {
     if (!start('mcp')) return;
     setRemovingMcp(null);
+    setMcpProbes({});
+    setMcpOAuth({});
     try {
       await readMcp();
     } catch (cause: unknown) {
@@ -160,6 +227,8 @@ export function CapabilityAdmin({
       path: skill.path,
       root: skill.root,
       enabled: skill.enabled,
+      advanced: EMPTY_ADVANCED,
+      advancedDirty: false,
       loading: true,
       loaded: false,
     });
@@ -178,6 +247,8 @@ export function CapabilityAdmin({
                 path: detail.path,
                 root: detail.root,
                 enabled: detail.enabled,
+                advanced: detail.advanced,
+                advancedDirty: false,
                 loading: false,
                 loaded: true,
               },
@@ -264,6 +335,121 @@ export function CapabilityAdmin({
       finish();
     }
   };
+
+  const openSkillLocation = async (
+    name: string,
+    target: 'file' | 'folder',
+  ): Promise<void> => {
+    if (!start(`skill-open:${name}:${target}`)) return;
+    try {
+      const reply = await client.openSkill(name, { target });
+      setNotice(reply.message || ui('cap.skills.opened', { v1: name }));
+    } catch (cause: unknown) {
+      setError(messageOf(cause));
+    } finally {
+      finish();
+    }
+  };
+
+  const probeMcp = async (name: string): Promise<void> => {
+    if (!start(`mcp-probe:${name}`)) return;
+    try {
+      const reply = await client.probeMcp(name);
+      setMcpProbes((current) => ({ ...current, [name]: reply }));
+      setNotice(
+        reply.ok
+          ? ui('cap.mcp.probe.ok', { v1: name, v2: String(reply.tools.length) })
+          : ui('cap.mcp.probe.failed', { v1: name }),
+      );
+    } catch (cause: unknown) {
+      setError(messageOf(cause));
+    } finally {
+      finish();
+    }
+  };
+
+  const readMcpOAuth = async (name: string): Promise<void> => {
+    if (!start(`mcp-oauth:${name}`)) return;
+    try {
+      const status = await client.mcpOAuthStatus(name);
+      setMcpOAuth((current) => ({ ...current, [name]: status }));
+    } catch (cause: unknown) {
+      setError(messageOf(cause));
+    } finally {
+      finish();
+    }
+  };
+
+  const startMcpOAuth = async (name: string): Promise<void> => {
+    if (!start(`mcp-oauth-login:${name}`)) return;
+    try {
+      const reply = await client.startMcpOAuth(name);
+      setNotice(reply.message || ui('cap.mcp.oauth.started'));
+    } catch (cause: unknown) {
+      setError(messageOf(cause));
+    } finally {
+      finish();
+    }
+  };
+
+  const logoutMcpOAuth = async (name: string): Promise<void> => {
+    if (!start(`mcp-oauth-logout:${name}`)) return;
+    try {
+      const status = await client.logoutMcpOAuth(name);
+      setMcpOAuth((current) => ({ ...current, [name]: status }));
+      setNotice(ui('cap.mcp.oauth.loggedOut', { v1: name }));
+    } catch (cause: unknown) {
+      setError(messageOf(cause));
+    } finally {
+      finish();
+    }
+  };
+
+  const updateAdvanced = (patch: Partial<SkillAdvanced>): void => {
+    setSkillEditor((current) =>
+      current === null
+        ? current
+        : {
+            ...current,
+            advanced: { ...current.advanced, ...patch },
+            advancedDirty: true,
+          },
+    );
+  };
+
+  const submitSkillCreate = async (): Promise<void> => {
+    if (skillCreator === null || !start('skill-create')) return;
+    const name = skillCreator.name.trim();
+    const description = skillCreator.description.replace(/\s+/g, ' ').trim();
+    if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)) {
+      setSkillCreateError(ui('cap.skills.editor.badName'));
+      finish();
+      return;
+    }
+    if (description === '') {
+      setSkillCreateError(ui('cap.skills.editor.needDescription'));
+      finish();
+      return;
+    }
+    setSkillCreateError(null);
+    try {
+      await client.createSkill({
+        name,
+        description,
+        body: skillCreator.body,
+        ...(skillCreator.root === '' ? {} : { root: skillCreator.root }),
+      });
+      setSkillCreator(null);
+      await readSkills();
+      setNotice(ui('cap.skills.created', { v1: name }));
+      onChanged?.();
+    } catch (cause: unknown) {
+      setSkillCreateError(messageOf(cause));
+    } finally {
+      finish();
+    }
+  };
+
 
   const skillRows = useMemo(
     () =>
@@ -397,7 +583,159 @@ export function CapabilityAdmin({
                 >
                   {ui('cap.skills.roots.edit')}
                 </button>
+                <button
+                  type="button"
+                  className="button settings-admin-primary"
+                  data-testid="settings-skill-create"
+                  onClick={() => {
+                    setSkillCreator({
+                      name: '',
+                      description: '',
+                      body: '',
+                      root: skills.roots[0] ?? '',
+                    });
+                    setSkillCreateError(null);
+                  }}
+                  disabled={busy !== null || skillCreator !== null}
+                >
+                  {ui('cap.skills.create')}
+                </button>
               </div>
+
+              {skills.warnings.length === 0 && skills.skipped.length === 0 ? null : (
+                <details className="settings-admin-diagnostics" data-testid="settings-skills-diagnostics">
+                  <summary>
+                    {ui('cap.skills.diagnostics', {
+                      v1: skills.warnings.length + skills.skipped.length,
+                    })}
+                  </summary>
+                  {skills.skipped.length === 0 ? null : (
+                    <div>
+                      <strong>{ui('cap.skills.skipped')}</strong>
+                      <ul>
+                        {skills.skipped.map((line) => (
+                          <li key={line}><code>{line}</code></li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {skills.warnings.length === 0 ? null : (
+                    <div>
+                      <strong>{ui('cap.skills.warnings')}</strong>
+                      <ul>
+                        {skills.warnings.map((line) => (
+                          <li key={line}><code>{line}</code></li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </details>
+              )}
+
+              {skillCreator === null ? null : (
+                <form
+                  className="settings-admin-editor"
+                  data-testid="settings-skill-create-form"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void submitSkillCreate();
+                  }}
+                >
+                  <header className="settings-admin-editor-head">
+                    <div>
+                      <strong>{ui('cap.skills.createTitle')}</strong>
+                      <p>{ui('cap.skills.createHint')}</p>
+                    </div>
+                    <button
+                      type="button"
+                      className="button settings-admin-refresh"
+                      disabled={busy !== null}
+                      onClick={() => {
+                        setSkillCreator(null);
+                        setSkillCreateError(null);
+                      }}
+                    >
+                      {ui('取消')}
+                    </button>
+                  </header>
+                  {skillCreateError === null ? null : (
+                    <p className="banner banner-error" role="alert">{skillCreateError}</p>
+                  )}
+                  <div className="settings-admin-editor-grid">
+                    <label className="settings-admin-field">
+                      <span>{ui('cap.skills.editor.name')}</span>
+                      <input
+                        className="input"
+                        value={skillCreator.name}
+                        data-testid="settings-skill-create-name"
+                        onChange={(event) => {
+                          setSkillCreateError(null);
+                          setSkillCreator((current) =>
+                            current === null ? current : { ...current, name: event.target.value },
+                          );
+                        }}
+                      />
+                    </label>
+                    <label className="settings-admin-field">
+                      <span>{ui('cap.skills.createRoot')}</span>
+                      <select
+                        className="input"
+                        value={skillCreator.root}
+                        data-testid="settings-skill-create-root"
+                        onChange={(event) =>
+                          setSkillCreator((current) =>
+                            current === null ? current : { ...current, root: event.target.value },
+                          )
+                        }
+                      >
+                        {skills.roots.map((root) => (
+                          <option key={root} value={root}>{root}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="settings-admin-field is-wide">
+                      <span>{ui('cap.skills.editor.description')}</span>
+                      <textarea
+                        className="input settings-admin-textarea"
+                        value={skillCreator.description}
+                        data-testid="settings-skill-create-description"
+                        onChange={(event) => {
+                          setSkillCreateError(null);
+                          setSkillCreator((current) =>
+                            current === null
+                              ? current
+                              : { ...current, description: event.target.value },
+                          );
+                        }}
+                      />
+                    </label>
+                    <label className="settings-admin-field is-wide">
+                      <span>{ui('cap.skills.editor.body')}</span>
+                      <textarea
+                        className="input settings-admin-textarea is-body"
+                        value={skillCreator.body}
+                        data-testid="settings-skill-create-body"
+                        placeholder={ui('cap.skills.createBodyPlaceholder')}
+                        onChange={(event) =>
+                          setSkillCreator((current) =>
+                            current === null ? current : { ...current, body: event.target.value },
+                          )
+                        }
+                      />
+                    </label>
+                  </div>
+                  <div className="settings-admin-install-actions">
+                    <button
+                      type="submit"
+                      className="button settings-admin-submit"
+                      data-testid="settings-skill-create-submit"
+                      disabled={busy !== null}
+                    >
+                      {busy === 'skill-create' ? ui('写入中…') : ui('cap.skills.createSubmit')}
+                    </button>
+                  </div>
+                </form>
+              )}
 
               {rootsDraft === null ? null : (
                 <form
@@ -532,6 +870,24 @@ export function CapabilityAdmin({
                             </button>
                             <button
                               type="button"
+                              className="button settings-admin-card-action"
+                              data-testid={`settings-skill-open-file-${skill.name}`}
+                              disabled={busy !== null}
+                              onClick={() => void openSkillLocation(skill.name, 'file')}
+                            >
+                              {ui('cap.skills.openFile')}
+                            </button>
+                            <button
+                              type="button"
+                              className="button settings-admin-card-action"
+                              data-testid={`settings-skill-open-folder-${skill.name}`}
+                              disabled={busy !== null}
+                              onClick={() => void openSkillLocation(skill.name, 'folder')}
+                            >
+                              {ui('cap.skills.openFolder')}
+                            </button>
+                            <button
+                              type="button"
                               className={
                                 skill.enabled
                                   ? 'button settings-admin-card-action'
@@ -553,6 +909,51 @@ export function CapabilityAdmin({
                                   ? ui('停用')
                                   : ui('启用')}
                             </button>
+                            {deletingSkill === skill.name ? (
+                              <div
+                                className="settings-admin-confirm"
+                                role="group"
+                                aria-label={ui('cap.skills.deleteConfirm', { v1: skill.name })}
+                                data-testid={`settings-skill-confirm-${skill.name}`}
+                              >
+                                <span>{ui('cap.skills.deleteConfirm', { v1: skill.name })}</span>
+                                <button
+                                  type="button"
+                                  className="button settings-admin-card-action settings-admin-action-danger"
+                                  data-testid={`settings-skill-delete-${skill.name}`}
+                                  disabled={busy !== null}
+                                  onClick={() => {
+                                    setDeletingSkill(null);
+                                    void perform(
+                                      `skill-delete:${skill.name}`,
+                                      () => client.deleteSkill(skill.name),
+                                      readSkills,
+                                      ui('cap.skills.deleted', { v1: skill.name }),
+                                    );
+                                  }}
+                                >
+                                  {ui('cap.admin.confirmRemove')}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="button settings-admin-card-action"
+                                  disabled={busy !== null}
+                                  onClick={() => setDeletingSkill(null)}
+                                >
+                                  {ui('取消')}
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                className="button settings-admin-card-action settings-admin-action-danger"
+                                data-testid={`settings-skill-delete-open-${skill.name}`}
+                                disabled={busy !== null}
+                                onClick={() => setDeletingSkill(skill.name)}
+                              >
+                                {ui('删除')}
+                              </button>
+                            )}
                           </div>
                         </li>
                       ))}
@@ -642,6 +1043,7 @@ export function CapabilityAdmin({
                     const request: SkillUpdateRequest = {
                       description,
                       body: skillEditor.body,
+                      ...(skillEditor.advancedDirty ? { advanced: skillEditor.advanced } : {}),
                     };
                     if (nextName !== skillEditor.originalName) request.newName = nextName;
                     void perform(
@@ -738,6 +1140,133 @@ export function CapabilityAdmin({
                       />
                     </label>
                   </div>
+                  <details className="settings-admin-advanced">
+                    <summary>{ui('cap.skills.advanced.title')}</summary>
+                    <p className="settings-admin-hint">{ui('cap.skills.advanced.hint')}</p>
+                    <div className="settings-admin-editor-grid">
+                      <label className="settings-admin-field">
+                        <span>{ui('cap.skills.advanced.argumentHint')}</span>
+                        <input
+                          className="input"
+                          value={skillEditor.advanced.argumentHint}
+                          data-testid="settings-skill-editor-argument-hint"
+                          disabled={!skillEditor.loaded || busy !== null}
+                          onChange={(event) => updateAdvanced({ argumentHint: event.target.value })}
+                        />
+                      </label>
+                      <label className="settings-admin-field">
+                        <span>{ui('cap.skills.advanced.context')}</span>
+                        <select
+                          className="input"
+                          value={skillEditor.advanced.context}
+                          data-testid="settings-skill-editor-context"
+                          disabled={!skillEditor.loaded || busy !== null}
+                          onChange={(event) => updateAdvanced({ context: event.target.value })}
+                        >
+                          <option value="">{ui('cap.skills.advanced.unset')}</option>
+                          <option value="inline">inline</option>
+                          <option value="fork">fork</option>
+                        </select>
+                      </label>
+                      <label className="settings-admin-field">
+                        <span>{ui('cap.skills.advanced.userInvocable')}</span>
+                        <select
+                          className="input"
+                          value={
+                            skillEditor.advanced.userInvocable === null
+                              ? ''
+                              : String(skillEditor.advanced.userInvocable)
+                          }
+                          data-testid="settings-skill-editor-user-invocable"
+                          disabled={!skillEditor.loaded || busy !== null}
+                          onChange={(event) =>
+                            updateAdvanced({
+                              userInvocable:
+                                event.target.value === ''
+                                  ? null
+                                  : event.target.value === 'true',
+                            })
+                          }
+                        >
+                          <option value="">{ui('cap.skills.advanced.unset')}</option>
+                          <option value="true">true</option>
+                          <option value="false">false</option>
+                        </select>
+                      </label>
+                      <label className="settings-admin-field">
+                        <span>{ui('cap.skills.advanced.disableModel')}</span>
+                        <select
+                          className="input"
+                          value={
+                            skillEditor.advanced.disableModelInvocation === null
+                              ? ''
+                              : String(skillEditor.advanced.disableModelInvocation)
+                          }
+                          data-testid="settings-skill-editor-disable-model"
+                          disabled={!skillEditor.loaded || busy !== null}
+                          onChange={(event) =>
+                            updateAdvanced({
+                              disableModelInvocation:
+                                event.target.value === ''
+                                  ? null
+                                  : event.target.value === 'true',
+                            })
+                          }
+                        >
+                          <option value="">{ui('cap.skills.advanced.unset')}</option>
+                          <option value="true">true</option>
+                          <option value="false">false</option>
+                        </select>
+                      </label>
+                      <label className="settings-admin-field is-wide">
+                        <span>{ui('cap.skills.advanced.paths')}</span>
+                        <textarea
+                          className="input settings-admin-textarea"
+                          value={skillEditor.advanced.paths.join('\n')}
+                          data-testid="settings-skill-editor-paths"
+                          placeholder="src/**/*.ts"
+                          disabled={!skillEditor.loaded || busy !== null}
+                          onChange={(event) =>
+                            updateAdvanced({
+                              paths: event.target.value
+                                .split('\n')
+                                .map((line) => line.trim())
+                                .filter((line) => line !== ''),
+                            })
+                          }
+                        />
+                      </label>
+                      <label className="settings-admin-field is-wide">
+                        <span>{ui('cap.skills.advanced.allowedTools')}</span>
+                        <input
+                          className="input"
+                          value={skillEditor.advanced.allowedTools}
+                          data-testid="settings-skill-editor-allowed-tools"
+                          placeholder="Read, Grep, Bash(git:*)"
+                          disabled={!skillEditor.loaded || busy !== null}
+                          onChange={(event) => updateAdvanced({ allowedTools: event.target.value })}
+                        />
+                      </label>
+                      <label className="settings-admin-field">
+                        <span>{ui('cap.skills.advanced.license')}</span>
+                        <input
+                          className="input"
+                          value={skillEditor.advanced.license}
+                          disabled={!skillEditor.loaded || busy !== null}
+                          onChange={(event) => updateAdvanced({ license: event.target.value })}
+                        />
+                      </label>
+                      <label className="settings-admin-field">
+                        <span>{ui('cap.skills.advanced.compatibility')}</span>
+                        <input
+                          className="input"
+                          value={skillEditor.advanced.compatibility}
+                          disabled={!skillEditor.loaded || busy !== null}
+                          onChange={(event) => updateAdvanced({ compatibility: event.target.value })}
+                        />
+                      </label>
+                    </div>
+                  </details>
                   <p className="settings-admin-hint">{ui('cap.skills.editor.hint')}</p>
                   <p className="settings-admin-hint">{ui('cap.skills.editor.renameHint')}</p>
                   <div className="settings-admin-install-actions">
@@ -891,10 +1420,121 @@ export function CapabilityAdmin({
                               {server.url || server.command.join(' ')}
                             </code>
                             <span className={server.complete ? 'settings-admin-readiness' : 'settings-admin-readiness is-error'}>
-                              {server.problem || (server.complete ? ui('cap.mcp.ready') : ui('cap.mcp.incomplete'))}
+                              {server.problem || (server.complete ? ui('cap.mcp.configured') : ui('cap.mcp.incomplete'))}
                             </span>
+                            {mcpProbes[server.name] === undefined ||
+                            mcpProbes[server.name] === null ? null : (
+                              <div
+                                className={
+                                  mcpProbes[server.name]?.ok
+                                    ? 'settings-admin-probe is-ok'
+                                    : 'settings-admin-probe is-error'
+                                }
+                                data-testid={`settings-mcp-probe-result-${server.name}`}
+                              >
+                                <div className="settings-admin-probe-head">
+                                  <span>
+                                    {mcpProbes[server.name]?.status === 'connected'
+                                      ? ui('cap.mcp.probe.connected')
+                                      : mcpProbes[server.name]?.status === 'unauthorized'
+                                        ? ui('cap.mcp.probe.unauthorized')
+                                        : mcpProbes[server.name]?.status === 'disabled'
+                                          ? ui('cap.mcp.probe.disabled')
+                                          : ui('cap.mcp.probe.error')}
+                                  </span>
+                                  <small>
+                                    {ui('cap.mcp.probe.elapsed', {
+                                      v1: String(mcpProbes[server.name]?.elapsedMs ?? 0),
+                                    })}
+                                  </small>
+                                </div>
+                                {mcpProbes[server.name]?.serverName ? (
+                                  <p>
+                                    {ui('cap.mcp.probe.identity', {
+                                      v1: mcpProbes[server.name]?.serverName ?? '',
+                                      v2: mcpProbes[server.name]?.serverVersion ?? '',
+                                    })}
+                                  </p>
+                                ) : null}
+                                {mcpProbes[server.name]?.error ? (
+                                  <code className="settings-admin-probe-error">
+                                    {mcpProbes[server.name]?.error}
+                                  </code>
+                                ) : null}
+                                {mcpProbes[server.name]?.tools.length === 0 ? null : (
+                                  <div className="settings-admin-tools">
+                                    <strong>
+                                      {ui('cap.mcp.probe.tools', {
+                                        v1: String(mcpProbes[server.name]?.tools.length ?? 0),
+                                      })}
+                                    </strong>
+                                    <ul>
+                                      {mcpProbes[server.name]?.tools.map((tool) => (
+                                        <li key={tool.name}>
+                                          <code>{tool.name}</code>
+                                          {tool.description ? <span>{tool.description}</span> : null}
+                                        </li>
+                                      ))}
+                                    </ul>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                            {server.oauth ? (
+                              <div className="settings-admin-oauth" data-testid={`settings-mcp-oauth-${server.name}`}>
+                                <span>
+                                  {mcpOAuth[server.name] === undefined ||
+                                  mcpOAuth[server.name] === null
+                                    ? ui('cap.mcp.oauth.unknown')
+                                    : mcpOAuth[server.name]?.authorized
+                                      ? ui('cap.mcp.oauth.authorized')
+                                      : ui('cap.mcp.oauth.unauthorized')}
+                                </span>
+                                {mcpOAuth[server.name]?.error ? (
+                                  <code>{mcpOAuth[server.name]?.error}</code>
+                                ) : null}
+                                <button
+                                  type="button"
+                                  className="button settings-admin-card-action"
+                                  disabled={busy !== null}
+                                  onClick={() => void readMcpOAuth(server.name)}
+                                >
+                                  {ui('cap.mcp.oauth.refresh')}
+                                </button>
+                                {mcpOAuth[server.name]?.authorized ? (
+                                  <button
+                                    type="button"
+                                    className="button settings-admin-card-action"
+                                    disabled={busy !== null}
+                                    onClick={() => void logoutMcpOAuth(server.name)}
+                                  >
+                                    {ui('cap.mcp.oauth.logout')}
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="button settings-admin-card-action is-enable"
+                                    disabled={busy !== null}
+                                    onClick={() => void startMcpOAuth(server.name)}
+                                  >
+                                    {ui('cap.mcp.oauth.login')}
+                                  </button>
+                                )}
+                              </div>
+                            ) : null}
                           </div>
                           <div className="settings-admin-actions">
+                            <button
+                              type="button"
+                              className="button settings-admin-card-action"
+                              data-testid={`settings-mcp-probe-${server.name}`}
+                              disabled={busy !== null}
+                              onClick={() => void probeMcp(server.name)}
+                            >
+                              {busy === `mcp-probe:${server.name}`
+                                ? ui('cap.mcp.probing')
+                                : ui('cap.mcp.probe.action')}
+                            </button>
                             <button
                               type="button"
                               className="button settings-admin-card-action"

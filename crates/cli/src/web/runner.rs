@@ -416,6 +416,11 @@ pub(super) struct ResidentHost {
     /// a host built against the old id merely because its workbench is unchanged.
     pub(super) model: String,
     pub(super) model_epoch: u64,
+    /// The capability level this host was built under. Skills, MCP entries and
+    /// OAuth tokens are read during `wiring::build`; a settings write bumps the
+    /// process counter, and the next turn drops this host rather than answering
+    /// with a tool registry the operator has already changed.
+    pub(super) capability_epoch: u64,
     /// The post-turn extractor, built with the same provider and model as the
     /// turn. `None` means the operator turned automatic extraction off.
     pub(super) memory_extract: Option<crate::memory_extract::MemoryExtractor>,
@@ -610,6 +615,7 @@ impl WebRunner {
         };
         let model = self.current_model();
         let model_epoch = self.model_epoch.load(Ordering::SeqCst);
+        let capability_epoch = crate::capabilities_epoch::current();
         let pack = self.env.workbenches.get(&slug).ok_or_else(|| {
             agent_evolution_core::Error::new(
                 agent_evolution_core::ErrorKind::Invalid,
@@ -642,6 +648,7 @@ impl WebRunner {
                 && host.sandbox == sandbox
                 && host.model == model
                 && host.model_epoch == model_epoch
+                && host.capability_epoch == capability_epoch
             {
                 host.in_flight.fetch_add(1, Ordering::SeqCst);
                 *self
@@ -650,11 +657,12 @@ impl WebRunner {
                     .expect("web: agent_cancel poisoned") = host.cancel.clone();
                 return Ok(HostLease { host });
             }
-            // The pack, approval mode or model changed. A resident host holds
-            // the tool registry, the system prompt and the approver it was
-            // built with, so reusing it would answer with the old decision
-            // while the log claimed the new one. Dropping it here also closes
-            // its MCP clients and plugins, which is what a rebuild means.
+            // The pack, approval mode, model or capability level changed. A
+            // resident host holds the tool registry, the system prompt and the
+            // approver it was built with, so reusing it would answer with the
+            // old decision while the config claimed the new one. Dropping it
+            // here also closes its MCP clients and plugins, which is what a
+            // rebuild means.
             //
             // A switch that arrives while the old host is serving a turn must
             // not open a second writer on the same log. Keep the old host for
@@ -898,6 +906,7 @@ impl WebRunner {
             sandbox,
             model: model.clone(),
             model_epoch,
+            capability_epoch,
             memory_extract: crate::memory_extract::MemoryExtractor::from_config(
                 Arc::clone(&self.provider),
                 model.clone(),

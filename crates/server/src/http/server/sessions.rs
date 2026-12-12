@@ -595,18 +595,23 @@ impl Server {
             return match (segments.len(), request.method.as_str()) {
                 (1, "GET") => self.handle_skills(),
                 (1, "PUT") => self.handle_skill_roots(request),
+                (1, "POST") => self.handle_skill_create(request),
                 (2, "GET") => self.handle_skill_detail(segments[1]),
                 (2, "POST") if segments[1] == "install" => self.handle_skill_install(request),
                 (2, "PUT") => self.handle_skill_update(request, segments[1]),
+                (2, "DELETE") => self.handle_skill_delete(request, segments[1]),
                 (3, "POST") if segments[2] == "enable" => {
                     self.handle_skill_toggle(request, segments[1], true)
                 }
                 (3, "POST") if segments[2] == "disable" => {
                     self.handle_skill_toggle(request, segments[1], false)
                 }
-                (1, _) => Err(method_not_allowed("GET, PUT")),
+                (3, "POST") if segments[2] == "open" => {
+                    self.handle_skill_open(request, segments[1])
+                }
+                (1, _) => Err(method_not_allowed("GET, PUT, POST")),
                 (2, _) if segments[1] == "install" => Err(method_not_allowed("POST")),
-                (2, _) => Err(method_not_allowed("GET, PUT")),
+                (2, _) => Err(method_not_allowed("GET, PUT, DELETE")),
                 (3, _) => Err(method_not_allowed("POST")),
                 _ => Err(ApiFailure::new(404, code::NOT_FOUND, "no such endpoint")),
             };
@@ -625,10 +630,21 @@ impl Server {
                 (3, "POST") if segments[2] == "remove" => {
                     self.handle_mcp_remove(request, segments[1])
                 }
+                (3, "POST") if segments[2] == "probe" => {
+                    self.handle_mcp_probe(request, segments[1])
+                }
+                (3, "GET") if segments[2] == "oauth" => self.handle_mcp_oauth_status(segments[1]),
+                (4, "POST") if segments[2] == "oauth" && segments[3] == "login" => {
+                    self.handle_mcp_oauth_login(request, segments[1])
+                }
+                (4, "POST") if segments[2] == "oauth" && segments[3] == "logout" => {
+                    self.handle_mcp_oauth_logout(request, segments[1])
+                }
                 (1, _) => Err(method_not_allowed("GET")),
                 (2, _) if segments[1] == "install" => Err(method_not_allowed("POST")),
                 (2, _) => Err(method_not_allowed("PUT")),
-                (3, _) => Err(method_not_allowed("POST")),
+                (3, _) => Err(method_not_allowed("POST, GET")),
+                (4, _) => Err(method_not_allowed("POST")),
                 _ => Err(ApiFailure::new(404, code::NOT_FOUND, "no such endpoint")),
             };
         }
@@ -2375,6 +2391,54 @@ impl Server {
         Ok(Response::json(201, &reply))
     }
 
+    pub(super) fn handle_skill_create(&self, request: &Request) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        let body: crate::control_route::SkillCreateRequest =
+            self.parse_json(request)?.ok_or_else(|| {
+                ApiFailure::new(422, code::UNPROCESSABLE, "body must be a JSON object")
+            })?;
+        if body.name.trim().is_empty() || body.description.trim().is_empty() {
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "a skill needs a name and a description",
+            ));
+        }
+        let admin = self.capability_admin()?;
+        let reply = admin.create_skill(&body).map_err(control_failure)?;
+        Ok(Response::json(201, &reply))
+    }
+
+    pub(super) fn handle_skill_delete(&self, request: &Request, name: &str) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        let admin = self.capability_admin()?;
+        let reply = admin.delete_skill(name).map_err(control_failure)?;
+        Ok(Response::json(200, &reply))
+    }
+
+    pub(super) fn handle_skill_open(&self, request: &Request, name: &str) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        let body: crate::control_route::SkillOpenRequest =
+            self.parse_json(request)?.ok_or_else(|| {
+                ApiFailure::new(422, code::UNPROCESSABLE, "body must be a JSON object")
+            })?;
+        let target = if body.target.trim().is_empty() {
+            "file"
+        } else {
+            body.target.trim()
+        };
+        if target != "file" && target != "folder" {
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "a skill target is file or folder",
+            ));
+        }
+        let admin = self.capability_admin()?;
+        let reply = admin.open_skill(name, target).map_err(control_failure)?;
+        Ok(Response::json(200, &reply))
+    }
+
     pub(super) fn handle_mcp(&self) -> ApiResult<Response> {
         let admin = self.capability_admin()?;
         let report = admin.mcp().map_err(control_failure)?;
@@ -2437,6 +2501,41 @@ impl Server {
         let admin = self.capability_admin()?;
         let reply = admin.remove_mcp(name).map_err(control_failure)?;
         Ok(Response::json(200, &reply))
+    }
+
+    pub(super) fn handle_mcp_probe(&self, request: &Request, name: &str) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        let admin = self.capability_admin()?;
+        let reply = admin.probe_mcp(name).map_err(control_failure)?;
+        Ok(Response::json(200, &reply))
+    }
+
+    pub(super) fn handle_mcp_oauth_status(&self, name: &str) -> ApiResult<Response> {
+        let admin = self.capability_admin()?;
+        let status = admin.mcp_oauth_status(name).map_err(control_failure)?;
+        Ok(Response::json(200, &status))
+    }
+
+    pub(super) fn handle_mcp_oauth_login(
+        &self,
+        request: &Request,
+        name: &str,
+    ) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        let admin = self.capability_admin()?;
+        let reply = admin.start_mcp_oauth(name).map_err(control_failure)?;
+        Ok(Response::json(202, &reply))
+    }
+
+    pub(super) fn handle_mcp_oauth_logout(
+        &self,
+        request: &Request,
+        name: &str,
+    ) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        let admin = self.capability_admin()?;
+        let status = admin.logout_mcp_oauth(name).map_err(control_failure)?;
+        Ok(Response::json(200, &status))
     }
 
     pub(super) fn handle_market(&self) -> ApiResult<Response> {

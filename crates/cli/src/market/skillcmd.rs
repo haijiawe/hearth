@@ -740,6 +740,8 @@ pub fn catalog() -> std::result::Result<agent_evolution_server::control_route::S
             .map(|root| root.to_string_lossy().into_owned())
             .collect(),
         skills,
+        warnings: set.warnings.clone(),
+        skipped: set.skipped.clone(),
     })
 }
 
@@ -787,6 +789,7 @@ pub fn detail(name: &str) -> std::result::Result<SkillDetail, String> {
         dir: entry.dir.clone(),
         path: entry.path.clone(),
         enabled: entry.enabled,
+        advanced: advanced_of(&data),
     })
 }
 
@@ -845,6 +848,197 @@ pub fn set_roots(request: &SkillRootsUpdateRequest) -> std::result::Result<Skill
     catalog()
 }
 
+/// Create a new skill from the settings panel. The directory name is the skill
+/// identity, so the caller cannot create `foo` inside an unconfigured path or
+/// reuse an existing directory.
+pub fn create(
+    request: &agent_evolution_server::control_route::SkillCreateRequest,
+) -> std::result::Result<agent_evolution_server::control_route::MutationReply, String> {
+    let name = request.name.trim();
+    validate_new_name(name)?;
+    let description = request
+        .description
+        .replace(['\r', '\n'], " ")
+        .trim()
+        .to_string();
+    if description.is_empty() {
+        return Err("a skill needs a non-empty description".to_string());
+    }
+    let roots = resolve_roots(&Options::default());
+    if roots.is_empty() {
+        return Err("there is no configured skill root".to_string());
+    }
+    let requested_root = request.root.trim();
+    let root = if requested_root.is_empty() {
+        roots[0].clone()
+    } else {
+        roots
+            .iter()
+            .find(|root| root.to_string_lossy() == requested_root)
+            .cloned()
+            .ok_or_else(|| {
+                format!(
+                    "skill root {requested_root:?} is not configured; refresh the skill list first"
+                )
+            })?
+    };
+    let dir = root.join(name);
+    if dir.exists() {
+        return Err(format!(
+            "a skill directory named {name:?} already exists at {}",
+            dir.display()
+        ));
+    }
+    std::fs::create_dir_all(&dir).map_err(|error| format!("create {}: {error}", dir.display()))?;
+
+    let body = normalize_body(&request.body);
+    let default_body = format!("# {name}\n\nDescribe the workflow this skill teaches.\n");
+    let body = if body.is_empty() { default_body } else { body };
+    let markdown = format!(
+        "---\nname: {name}\ndescription: {}\n---\n\n{}\n",
+        yaml_scalar(&description),
+        body
+    );
+    let path = dir.join("SKILL.md");
+    if let Err(error) = atomic_write(&path, markdown.as_bytes()) {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(error);
+    }
+
+    let report = catalog()?;
+    if !report
+        .skills
+        .iter()
+        .any(|skill| skill.name == name && skill.enabled)
+    {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(format!(
+            "the scanner did not accept the new skill {name:?}; the directory was removed"
+        ));
+    }
+    Ok(agent_evolution_server::control_route::MutationReply {
+        name: name.to_string(),
+        enabled: true,
+        message: format!("created {name} at {}", dir.display()),
+    })
+}
+
+/// Delete one skill directory, but only after proving it is a real descendant
+/// of the root the scanner reported. This deliberately refuses to delete a root
+/// itself or a path reached through a symlink outside the root.
+pub fn delete(
+    name: &str,
+) -> std::result::Result<agent_evolution_server::control_route::MutationReply, String> {
+    let report = catalog()?;
+    let entry = report
+        .skills
+        .iter()
+        .find(|skill| skill.name == name)
+        .ok_or_else(|| format!("no skill named {name:?}"))?;
+    let root = std::fs::canonicalize(&entry.root)
+        .map_err(|error| format!("resolve {}: {error}", entry.root))?;
+    let dir = std::fs::canonicalize(&entry.dir)
+        .map_err(|error| format!("resolve {}: {error}", entry.dir))?;
+    if dir == root || !dir.starts_with(&root) {
+        return Err(format!(
+            "refusing to delete {}: it is not a child of skill root {}",
+            dir.display(),
+            root.display()
+        ));
+    }
+    std::fs::remove_dir_all(&dir).map_err(|error| format!("delete {}: {error}", dir.display()))?;
+    Ok(agent_evolution_server::control_route::MutationReply {
+        name: name.to_string(),
+        enabled: false,
+        message: format!("deleted {} from {}", name, dir.display()),
+    })
+}
+
+/// Open the exact file or directory the scanner found. The caller never sends a
+/// path, so a forged name cannot make the desktop shell open an arbitrary file.
+pub fn open(
+    name: &str,
+    target: &str,
+) -> std::result::Result<agent_evolution_server::control_route::SkillOpenReply, String> {
+    let report = catalog()?;
+    let entry = report
+        .skills
+        .iter()
+        .find(|skill| skill.name == name)
+        .ok_or_else(|| format!("no skill named {name:?}"))?;
+    let target = target.trim().to_ascii_lowercase();
+    if target != "file" && target != "folder" {
+        return Err("skill open target must be `file` or `folder`".to_string());
+    }
+    let path = if target == "file" {
+        PathBuf::from(&entry.path)
+    } else {
+        PathBuf::from(&entry.dir)
+    };
+    if !path.exists() {
+        return Err(format!("{} does not exist", path.display()));
+    }
+    // The scanner found this path, but resolve it before handing it to the
+    // desktop shell: a skill directory reached through a symlink must not open
+    // an arbitrary target outside the configured root.
+    let root = std::fs::canonicalize(&entry.root)
+        .map_err(|error| format!("resolve {}: {error}", entry.root))?;
+    let resolved = std::fs::canonicalize(&path)
+        .map_err(|error| format!("resolve {}: {error}", path.display()))?;
+    if resolved != root && !resolved.starts_with(&root) {
+        return Err(format!(
+            "refusing to open {}: it is not inside skill root {}",
+            resolved.display(),
+            root.display()
+        ));
+    }
+    open_in_shell(&resolved, target == "file")?;
+    Ok(agent_evolution_server::control_route::SkillOpenReply {
+        name: name.to_string(),
+        target,
+        path: resolved.to_string_lossy().into_owned(),
+        opened: true,
+        message: "opened in the desktop shell".to_string(),
+    })
+}
+
+fn open_in_shell(path: &Path, select_file: bool) -> std::result::Result<(), String> {
+    #[cfg(windows)]
+    {
+        let mut command = std::process::Command::new("explorer.exe");
+        if select_file {
+            command.arg(format!("/select,{}", path.display()));
+        } else {
+            command.arg(path);
+        }
+        command
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("open {}: {error}", path.display()))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut command = std::process::Command::new("open");
+        if select_file {
+            command.arg("-R");
+        }
+        command
+            .arg(path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("open {}: {error}", path.display()))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = select_file;
+        std::process::Command::new("xdg-open")
+            .arg(path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("open {}: {error}", path.display()))
+    }
+}
+
 /// Save description, body and optionally the name of one skill. A name change is
 /// a directory move plus a frontmatter rewrite, done atomically enough that a
 /// failure restores the original file and directory.
@@ -892,7 +1086,13 @@ pub fn update(
         ));
     }
 
-    let next = rewrite_skill(&original, &description, &body, &final_name)?;
+    let next = rewrite_skill(
+        &original,
+        &description,
+        &body,
+        &final_name,
+        request.advanced.as_ref(),
+    )?;
     atomic_write(&old_path, next.as_bytes())?;
     if moving {
         if let Err(error) = std::fs::rename(&old_dir, &new_dir) {
@@ -910,7 +1110,14 @@ pub fn update(
     } else {
         old_path.clone()
     };
-    let verified = verify_update(entry, &final_name, &description, &body, &path);
+    let verified = verify_update(
+        entry,
+        &final_name,
+        &description,
+        &body,
+        &path,
+        request.advanced.as_ref(),
+    );
     if let Err(message) = verified {
         if moving {
             let _ = std::fs::rename(&new_dir, &old_dir);
@@ -937,6 +1144,7 @@ fn verify_update(
     description: &str,
     body: &str,
     path: &Path,
+    advanced: Option<&agent_evolution_server::control_route::SkillAdvanced>,
 ) -> std::result::Result<(), String> {
     let after = catalog()?;
     let found = after
@@ -960,6 +1168,15 @@ fn verify_update(
             "the body written to {} did not round-trip",
             path.display()
         ));
+    }
+    if let Some(want) = advanced {
+        let got = advanced_of(&data);
+        if &got != want {
+            return Err(format!(
+                "the advanced frontmatter written to {} did not round-trip",
+                path.display()
+            ));
+        }
     }
     Ok(())
 }
@@ -1015,6 +1232,229 @@ fn validate_new_name(name: &str) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// Read the common optional frontmatter fields without turning the whole YAML
+/// document into a typed model. Unknown keys stay untouched on disk; this
+/// helper only needs to round-trip the fields the editor exposes.
+fn advanced_of(data: &str) -> agent_evolution_server::control_route::SkillAdvanced {
+    use agent_evolution_server::control_route::SkillAdvanced;
+    SkillAdvanced {
+        argument_hint: scalar_field(data, "argument-hint").unwrap_or_default(),
+        user_invocable: bool_field(data, "user-invocable"),
+        disable_model_invocation: bool_field(data, "disable-model-invocation"),
+        context: scalar_field(data, "context").unwrap_or_default(),
+        paths: list_field(data, "paths"),
+        allowed_tools: scalar_field(data, "allowed-tools").unwrap_or_default(),
+        license: scalar_field(data, "license").unwrap_or_default(),
+        compatibility: scalar_field(data, "compatibility").unwrap_or_default(),
+    }
+}
+
+fn frontmatter_lines(data: &str) -> Option<Vec<String>> {
+    let normalized = data
+        .strip_prefix('\u{feff}')
+        .unwrap_or(data)
+        .replace("\r\n", "\n");
+    let lines: Vec<&str> = normalized.split('\n').collect();
+    if lines.first().map(|line| line.trim()) != Some("---") {
+        return None;
+    }
+    let close = lines
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find(|(_, line)| line.trim() == "---")
+        .map(|(index, _)| index)?;
+    Some(
+        lines[1..close]
+            .iter()
+            .map(|line| (*line).to_string())
+            .collect(),
+    )
+}
+
+fn top_level_key(line: &str) -> Option<&str> {
+    if line.starts_with(' ') || line.starts_with('\t') {
+        return None;
+    }
+    let key = line.split_once(':')?.0.trim();
+    if key.is_empty() {
+        None
+    } else {
+        Some(key)
+    }
+}
+
+fn scalar_field(data: &str, key: &str) -> Option<String> {
+    let lines = frontmatter_lines(data)?;
+    for (index, line) in lines.iter().enumerate() {
+        if top_level_key(line) != Some(key) {
+            continue;
+        }
+        let value = line
+            .split_once(':')
+            .map(|(_, value)| value.trim())
+            .unwrap_or("");
+        if value.is_empty() || value.starts_with('|') || value.starts_with('>') {
+            let mut block = Vec::new();
+            for next in lines.iter().skip(index + 1) {
+                if top_level_key(next).is_some() {
+                    break;
+                }
+                if !next.trim().is_empty() {
+                    block.push(next.trim().to_string());
+                }
+            }
+            if value.starts_with('|') || value.starts_with('>') {
+                return Some(block.join(" "));
+            }
+            return None;
+        }
+        return Some(unquote_scalar(value));
+    }
+    None
+}
+
+fn bool_field(data: &str, key: &str) -> Option<bool> {
+    let value = scalar_field(data, key)?;
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" | "yes" | "1" => Some(true),
+        "false" | "no" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+fn list_field(data: &str, key: &str) -> Vec<String> {
+    let Some(lines) = frontmatter_lines(data) else {
+        return Vec::new();
+    };
+    for (index, line) in lines.iter().enumerate() {
+        if top_level_key(line) != Some(key) {
+            continue;
+        }
+        let value = line
+            .split_once(':')
+            .map(|(_, value)| value.trim())
+            .unwrap_or("");
+        if value.starts_with('[') && value.ends_with(']') {
+            return value[1..value.len() - 1]
+                .split(',')
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(unquote_scalar)
+                .collect();
+        }
+        let mut out = Vec::new();
+        for next in lines.iter().skip(index + 1) {
+            if top_level_key(next).is_some() {
+                break;
+            }
+            let item = next.trim();
+            if let Some(value) = item.strip_prefix('-') {
+                let value = value.trim();
+                if !value.is_empty() {
+                    out.push(unquote_scalar(value));
+                }
+            }
+        }
+        return out;
+    }
+    Vec::new()
+}
+
+fn unquote_scalar(value: &str) -> String {
+    let value = value.trim();
+    if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
+        if let Ok(parsed) = serde_json::from_str::<String>(value) {
+            return parsed;
+        }
+    }
+    if value.len() >= 2 && value.starts_with('\'') && value.ends_with('\'') {
+        return value[1..value.len() - 1].replace("''", "'");
+    }
+    value.split(" #").next().unwrap_or(value).trim().to_string()
+}
+
+fn yaml_scalar(value: &str) -> String {
+    let value = value.replace(['\r', '\n'], " ");
+    let plain = !value.is_empty()
+        && !value.starts_with([
+            '-', '?', ':', '#', '&', '*', '!', '|', '>', '%', '@', '`', '[',
+        ])
+        && !value.contains(": ")
+        && !value.contains(" #")
+        && !value.ends_with(':');
+    if plain {
+        value
+    } else {
+        serde_json::to_string(&value).unwrap_or_else(|_| "\"\"".to_string())
+    }
+}
+
+fn advanced_fields(advanced: &agent_evolution_server::control_route::SkillAdvanced) -> Vec<String> {
+    let mut fields = Vec::new();
+    if !advanced.argument_hint.trim().is_empty() {
+        fields.push(format!(
+            "argument-hint: {}",
+            yaml_scalar(advanced.argument_hint.trim())
+        ));
+    }
+    if let Some(value) = advanced.user_invocable {
+        fields.push(format!("user-invocable: {value}"));
+    }
+    if let Some(value) = advanced.disable_model_invocation {
+        fields.push(format!("disable-model-invocation: {value}"));
+    }
+    if !advanced.context.trim().is_empty() {
+        fields.push(format!("context: {}", yaml_scalar(advanced.context.trim())));
+    }
+    if !advanced.paths.is_empty() {
+        let paths: Vec<String> = advanced
+            .paths
+            .iter()
+            .map(|path| path.trim())
+            .filter(|path| !path.is_empty())
+            .map(yaml_scalar)
+            .collect();
+        if !paths.is_empty() {
+            fields.push(format!("paths: [{}]", paths.join(", ")));
+        }
+    }
+    if !advanced.allowed_tools.trim().is_empty() {
+        fields.push(format!(
+            "allowed-tools: {}",
+            yaml_scalar(advanced.allowed_tools.trim())
+        ));
+    }
+    if !advanced.license.trim().is_empty() {
+        fields.push(format!("license: {}", yaml_scalar(advanced.license.trim())));
+    }
+    if !advanced.compatibility.trim().is_empty() {
+        fields.push(format!(
+            "compatibility: {}",
+            yaml_scalar(advanced.compatibility.trim())
+        ));
+    }
+    fields
+}
+
+fn is_managed_key(key: &str) -> bool {
+    matches!(key, "name" | "description")
+}
+
+fn is_advanced_key(key: &str) -> bool {
+    matches!(
+        key,
+        "argument-hint"
+            | "user-invocable"
+            | "disable-model-invocation"
+            | "context"
+            | "paths"
+            | "allowed-tools"
+            | "license"
+            | "compatibility"
+    )
+}
+
 /// Rebuild `SKILL.md` with the edited name, description and body. Unknown scalar
 /// fields, comments and the original newline style are preserved; the body is
 /// everything after the closing fence.
@@ -1023,6 +1463,7 @@ fn rewrite_skill(
     description: &str,
     body: &str,
     name: &str,
+    advanced: Option<&agent_evolution_server::control_route::SkillAdvanced>,
 ) -> std::result::Result<String, String> {
     let crlf = data.contains("\r\n");
     let (bom, rest) = match data.strip_prefix('\u{feff}') {
@@ -1036,12 +1477,14 @@ fn rewrite_skill(
         .first()
         .map(|line| line.trim() == "---")
         .unwrap_or(false);
+    let mut fields = vec![
+        format!("name: {name}"),
+        format!("description: {}", yaml_scalar(description)),
+    ];
+    if let Some(advanced) = advanced {
+        fields.extend(advanced_fields(advanced));
+    }
     if !fence {
-        let mut fields = vec![
-            format!("name: {name}"),
-            format!("description: {description}"),
-        ];
-        fields.shrink_to_fit();
         let rebuilt = format!("---\n{}\n---{}", fields.join("\n"), body_block(&body));
         return Ok(prefix_eol(bom, rebuilt, crlf));
     }
@@ -1053,9 +1496,7 @@ fn rewrite_skill(
         .map(|(index, _)| index)
         .ok_or_else(|| "frontmatter is not closed by a second --- line".to_string())?;
 
-    let mut fields: Vec<String> = Vec::new();
-    let mut has_name = false;
-    let mut has_description = false;
+    let mut kept: Vec<String> = Vec::new();
     let mut skipping_continuation = false;
     for line in &lines[1..close] {
         if skipping_continuation {
@@ -1065,27 +1506,34 @@ fn rewrite_skill(
             skipping_continuation = false;
         }
         let trimmed = line.trim_start();
-        if trimmed.starts_with("name:") {
-            fields.push(format!("name: {name}"));
-            has_name = true;
+        let managed = top_level_key(line)
+            .map(|key| is_managed_key(key) || (advanced.is_some() && is_advanced_key(key)))
+            .unwrap_or(false);
+        if managed {
             skipping_continuation = true;
+            if trimmed.starts_with("name:") || trimmed.starts_with("description:") {
+                continue;
+            }
             continue;
         }
-        if trimmed.starts_with("description:") {
-            fields.push(format!("description: {description}"));
-            has_description = true;
-            skipping_continuation = true;
-            continue;
-        }
-        fields.push(line.to_string());
+        kept.push(line.to_string());
     }
-    if !has_name {
-        fields.insert(0, format!("name: {name}"));
+    // Put name and description first, then the optional fields, then every key
+    // this editor does not own. The order is stable for the common case even
+    // though comments attached to a removed key cannot be reconstructed.
+    let mut rebuilt_fields = vec![
+        format!("name: {name}"),
+        format!("description: {}", yaml_scalar(description)),
+    ];
+    if let Some(advanced) = advanced {
+        rebuilt_fields.extend(advanced_fields(advanced));
     }
-    if !has_description {
-        fields.push(format!("description: {description}"));
-    }
-    let rebuilt = format!("---\n{}\n---{}", fields.join("\n"), body_block(&body));
+    rebuilt_fields.extend(kept);
+    let rebuilt = format!(
+        "---\n{}\n---{}",
+        rebuilt_fields.join("\n"),
+        body_block(&body)
+    );
     Ok(prefix_eol(bom, rebuilt, crlf))
 }
 
@@ -1336,8 +1784,8 @@ mod tests {
     #[test]
     fn rewrite_description_keeps_the_body_and_the_line_endings() {
         let original = "---\r\nname: office\r\ndescription: old\r\n---\r\n# Body\r\nkeep me\r\n";
-        let next =
-            rewrite_skill(original, "new words", "# Body\nkeep me", "office").expect("rewrite");
+        let next = rewrite_skill(original, "new words", "# Body\nkeep me", "office", None)
+            .expect("rewrite");
         assert!(next.contains("description: new words"));
         assert!(next.contains("# Body\r\nkeep me\r\n"), "{next:?}");
         assert!(
@@ -1349,7 +1797,7 @@ mod tests {
     #[test]
     fn rewrite_description_replaces_a_folded_value() {
         let original = "---\nname: office\ndescription: old\n  still old\n---\nbody\n";
-        let next = rewrite_skill(original, "new", "body", "office").expect("rewrite");
+        let next = rewrite_skill(original, "new", "body", "office", None).expect("rewrite");
         assert!(next.contains("description: new\n"));
         assert!(!next.contains("still old"), "{next:?}");
         assert!(next.ends_with("---\n\nbody\n"));
@@ -1358,8 +1806,8 @@ mod tests {
     #[test]
     fn rewrite_description_adds_frontmatter_and_keeps_the_bom() {
         let original = "\u{feff}# No frontmatter\nbody\n";
-        let next =
-            rewrite_skill(original, "new", "# No frontmatter\nbody", "office").expect("rewrite");
+        let next = rewrite_skill(original, "new", "# No frontmatter\nbody", "office", None)
+            .expect("rewrite");
         assert!(next.starts_with("\u{feff}---\n"), "{next:?}");
         assert!(next.contains("description: new\n"));
         assert!(next.contains("# No frontmatter\nbody\n"), "{next:?}");
@@ -1368,12 +1816,65 @@ mod tests {
     #[test]
     fn rewrite_skill_changes_the_name_and_keeps_unknown_fields() {
         let original = "---\nname: old\ndescription: old\nallowed-tools: Read\n# note\n---\nbody\n";
-        let next = rewrite_skill(original, "new description", "body", "new-name").expect("rewrite");
+        let next =
+            rewrite_skill(original, "new description", "body", "new-name", None).expect("rewrite");
         assert!(next.contains("name: new-name"));
         assert!(next.contains("description: new description"));
         assert!(next.contains("allowed-tools: Read"));
         assert!(next.contains("# note"));
         assert!(next.ends_with("---\n\nbody\n"));
+    }
+
+    #[test]
+    fn rewrite_skill_replaces_advanced_fields_and_keeps_unmanaged_ones() {
+        use agent_evolution_server::control_route::SkillAdvanced;
+        let original = concat!(
+            "---\n",
+            "name: office\n",
+            "description: old\n",
+            "argument-hint: old hint\n",
+            "user-invocable: false\n",
+            "allowed-tools: Read\n",
+            "owner: platform\n",
+            "---\n",
+            "body\n",
+        );
+        let advanced = SkillAdvanced {
+            argument_hint: "[path]".into(),
+            user_invocable: Some(true),
+            disable_model_invocation: Some(true),
+            context: "fork".into(),
+            paths: vec!["src/**/*.ts".into(), "docs".into()],
+            allowed_tools: "Read, Grep".into(),
+            license: "MIT".into(),
+            compatibility: "claude-code".into(),
+        };
+        let next =
+            rewrite_skill(original, "new", "body", "office", Some(&advanced)).expect("rewrite");
+        assert!(next.contains("argument-hint: \"[path]\""), "{next:?}");
+        assert!(next.contains("user-invocable: true"), "{next:?}");
+        assert!(next.contains("disable-model-invocation: true"), "{next:?}");
+        assert!(next.contains("context: fork"), "{next:?}");
+        assert!(next.contains("paths: [src/**/*.ts, docs]"), "{next:?}");
+        assert!(next.contains("allowed-tools: Read, Grep"), "{next:?}");
+        assert!(
+            next.contains("owner: platform"),
+            "unknown key must stay: {next:?}"
+        );
+        assert_eq!(advanced_of(&next), advanced);
+
+        let cleared = rewrite_skill(
+            &next,
+            "new",
+            "body",
+            "office",
+            Some(&SkillAdvanced::default()),
+        )
+        .expect("clear");
+        assert!(!cleared.contains("argument-hint:"), "{cleared:?}");
+        assert!(!cleared.contains("user-invocable:"), "{cleared:?}");
+        assert!(!cleared.contains("paths:"), "{cleared:?}");
+        assert!(cleared.contains("owner: platform"), "{cleared:?}");
     }
 
     #[test]

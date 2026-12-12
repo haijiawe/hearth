@@ -8,11 +8,12 @@
 
 use agent_evolution_server::api::Options;
 use agent_evolution_server::control_route::{
-    Admin, GithubCredentialStatus, McpEntry, McpInstallRequest, McpReport, McpUpdateRequest,
-    MutationReply, PrPublishReply, PrPublishRequest, Problem, PromptReply, SkillDetail, SkillEntry,
-    SkillInstallRequest, SkillRootsUpdateRequest, SkillUpdateRequest, SkillsReport,
-    SubagentSpawnReply, SubagentSpawnRequest, TeamDispatchReply, TeamDispatchRequest, TeamRoster,
-    TeamRosterEntry, TeamStopReply,
+    Admin, GithubCredentialStatus, McpEntry, McpInstallRequest, McpOAuthStatus, McpProbeReply,
+    McpReport, McpTool, McpUpdateRequest, MutationReply, PrPublishReply, PrPublishRequest, Problem,
+    PromptReply, SkillCreateRequest, SkillDetail, SkillEntry, SkillInstallRequest, SkillOpenReply,
+    SkillRootsUpdateRequest, SkillUpdateRequest, SkillsReport, SubagentSpawnReply,
+    SubagentSpawnRequest, TeamDispatchReply, TeamDispatchRequest, TeamRoster, TeamRosterEntry,
+    TeamStopReply,
 };
 use agent_evolution_server::Server;
 use agent_evolution_subagent::{CatalogEntry, Mode};
@@ -46,10 +47,16 @@ struct FakeAdmin {
     spawns: Mutex<Vec<(String, String, String, SubagentSpawnRequest)>>,
     skill_toggles: Mutex<Vec<(String, bool)>>,
     skill_updates: Mutex<Vec<(String, SkillUpdateRequest)>>,
+    skill_creates: Mutex<Vec<SkillCreateRequest>>,
+    skill_deletes: Mutex<Vec<String>>,
+    skill_opens: Mutex<Vec<(String, String)>>,
     mcp_toggles: Mutex<Vec<(String, bool)>>,
     mcp_installs: Mutex<Vec<McpInstallRequest>>,
     mcp_updates: Mutex<Vec<McpUpdateRequest>>,
     mcp_removes: Mutex<Vec<String>>,
+    mcp_probes: Mutex<Vec<String>>,
+    mcp_oauth_logins: Mutex<Vec<String>>,
+    mcp_oauth_logouts: Mutex<Vec<String>>,
     credential: Mutex<Option<String>>,
     credential_writes: Mutex<Vec<String>>,
 }
@@ -123,6 +130,7 @@ impl Admin for FakeAdmin {
                     enabled: false,
                 },
             ],
+            ..SkillsReport::default()
         })
     }
 
@@ -135,6 +143,7 @@ impl Admin for FakeAdmin {
             dir: format!("C:/skills/{name}"),
             path: format!("C:/skills/{name}/SKILL.md"),
             enabled: true,
+            ..SkillDetail::default()
         })
     }
 
@@ -142,6 +151,7 @@ impl Admin for FakeAdmin {
         Ok(SkillsReport {
             roots: request.roots.clone(),
             skills: self.skills()?.skills,
+            ..SkillsReport::default()
         })
     }
 
@@ -190,6 +200,44 @@ impl Admin for FakeAdmin {
         })
     }
 
+    fn create_skill(&self, request: &SkillCreateRequest) -> Result<MutationReply, Problem> {
+        self.skill_creates
+            .lock()
+            .expect("skill creates")
+            .push(request.clone());
+        Ok(MutationReply {
+            name: request.name.clone(),
+            enabled: true,
+            message: "created".into(),
+        })
+    }
+
+    fn delete_skill(&self, name: &str) -> Result<MutationReply, Problem> {
+        self.skill_deletes
+            .lock()
+            .expect("skill deletes")
+            .push(name.to_string());
+        Ok(MutationReply {
+            name: name.to_string(),
+            enabled: false,
+            message: "deleted".into(),
+        })
+    }
+
+    fn open_skill(&self, name: &str, target: &str) -> Result<SkillOpenReply, Problem> {
+        self.skill_opens
+            .lock()
+            .expect("skill opens")
+            .push((name.to_string(), target.to_string()));
+        Ok(SkillOpenReply {
+            name: name.to_string(),
+            target: target.to_string(),
+            path: format!("C:/skills/{name}/SKILL.md"),
+            opened: true,
+            message: "opened".into(),
+        })
+    }
+
     fn mcp(&self) -> Result<McpReport, Problem> {
         Ok(McpReport {
             servers: vec![McpEntry {
@@ -200,6 +248,7 @@ impl Admin for FakeAdmin {
                 env: Vec::new(),
                 headers: std::collections::BTreeMap::new(),
                 timeout_ms: 0,
+                oauth: false,
                 enabled: true,
                 complete: true,
                 problem: String::new(),
@@ -256,6 +305,64 @@ impl Admin for FakeAdmin {
             name: name.to_string(),
             enabled: false,
             message: "removed".into(),
+        })
+    }
+
+    fn probe_mcp(&self, name: &str) -> Result<McpProbeReply, Problem> {
+        self.mcp_probes
+            .lock()
+            .expect("mcp probes")
+            .push(name.to_string());
+        Ok(McpProbeReply {
+            name: name.to_string(),
+            ok: true,
+            status: "connected".into(),
+            server_name: "fake".into(),
+            server_version: "1.0".into(),
+            tools: vec![McpTool {
+                name: "read_file".into(),
+                description: "Read a file".into(),
+            }],
+            ..McpProbeReply::default()
+        })
+    }
+
+    fn mcp_oauth_status(&self, name: &str) -> Result<McpOAuthStatus, Problem> {
+        Ok(McpOAuthStatus {
+            name: name.to_string(),
+            configured: true,
+            authorized: self
+                .mcp_oauth_logins
+                .lock()
+                .expect("mcp oauth logins")
+                .contains(&name.to_string()),
+            token_path: format!("C:/data/mcp-oauth/{name}.json"),
+            ..McpOAuthStatus::default()
+        })
+    }
+
+    fn start_mcp_oauth(&self, name: &str) -> Result<MutationReply, Problem> {
+        self.mcp_oauth_logins
+            .lock()
+            .expect("mcp oauth logins")
+            .push(name.to_string());
+        Ok(MutationReply {
+            name: name.to_string(),
+            enabled: true,
+            message: "login started".into(),
+        })
+    }
+
+    fn logout_mcp_oauth(&self, name: &str) -> Result<McpOAuthStatus, Problem> {
+        self.mcp_oauth_logouts
+            .lock()
+            .expect("mcp oauth logouts")
+            .push(name.to_string());
+        Ok(McpOAuthStatus {
+            name: name.to_string(),
+            configured: true,
+            authorized: false,
+            ..McpOAuthStatus::default()
         })
     }
 
@@ -825,14 +932,34 @@ fn every_control_post_checks_origin_before_it_starts_anything() {
         ("/api/teams/reviewers-20261203-120000/stop", None),
         ("/api/skills/gate-skill/enable", None),
         ("/api/skills/gate-skill/disable", None),
+        (
+            "/api/skills/gate-skill/open",
+            Some(json!({"target": "file"})),
+        ),
+        (
+            "/api/skills",
+            Some(json!({"name": "gate-skill", "description": "blocked"})),
+        ),
         ("/api/mcp/gate-mcp/enable", None),
         ("/api/mcp/gate-mcp/disable", None),
         ("/api/mcp/gate-mcp/remove", None),
+        ("/api/mcp/gate-mcp/probe", None),
+        ("/api/mcp/gate-mcp/oauth/login", None),
+        ("/api/mcp/gate-mcp/oauth/logout", None),
         (compact.as_str(), None),
     ] {
         let (status, bytes) = fixture.api_without_origin("POST", path, body.as_ref());
         assert_eq!(status, 403, "{path}: {}", String::from_utf8_lossy(&bytes));
     }
+
+    let delete_path = "/api/skills/gate-skill";
+    let (status, bytes) = fixture.api_without_origin("DELETE", delete_path, None);
+    assert_eq!(
+        status,
+        403,
+        "{delete_path}: {}",
+        String::from_utf8_lossy(&bytes)
+    );
 
     for (path, body) in [
         ("/api/skills", Some(json!({"roots": []}))),
@@ -874,6 +1001,42 @@ fn every_control_post_checks_origin_before_it_starts_anything() {
         .mcp_removes
         .lock()
         .expect("mcp removes")
+        .is_empty());
+    assert!(fixture
+        .admin
+        .skill_creates
+        .lock()
+        .expect("skill creates")
+        .is_empty());
+    assert!(fixture
+        .admin
+        .skill_deletes
+        .lock()
+        .expect("skill deletes")
+        .is_empty());
+    assert!(fixture
+        .admin
+        .skill_opens
+        .lock()
+        .expect("skill opens")
+        .is_empty());
+    assert!(fixture
+        .admin
+        .mcp_probes
+        .lock()
+        .expect("mcp probes")
+        .is_empty());
+    assert!(fixture
+        .admin
+        .mcp_oauth_logins
+        .lock()
+        .expect("mcp oauth logins")
+        .is_empty());
+    assert!(fixture
+        .admin
+        .mcp_oauth_logouts
+        .lock()
+        .expect("mcp oauth logouts")
         .is_empty());
     assert!(!fixture
         .data_dir
@@ -1000,6 +1163,91 @@ fn skills_are_listed_and_a_disable_is_a_rename_not_a_delete() {
     );
     let (status, _) = fixture.api("PUT", "/api/skills/review");
     assert_eq!(status, 422, "a PUT without a JSON body is refused");
+}
+
+#[test]
+fn skill_create_delete_open_and_mcp_probe_oauth_reach_the_admin() {
+    let fixture = Fixture::start("new-capability-routes", true);
+
+    let (status, body) = fixture.api_body(
+        "POST",
+        "/api/skills",
+        Some(&json!({
+            "name": "review-notes",
+            "description": "Review changes",
+            "body": "# Notes",
+            "root": "C:/skills"
+        })),
+    );
+    assert_eq!(status, 201, "{}", String::from_utf8_lossy(&body));
+    let replies = fixture.admin.skill_creates.lock().expect("skill creates");
+    assert_eq!(replies[0].name, "review-notes");
+    assert_eq!(replies[0].root, "C:/skills");
+    assert_eq!(replies[0].body, "# Notes");
+
+    let (status, body) = fixture.api("DELETE", "/api/skills/review");
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    assert_eq!(
+        fixture.admin.skill_deletes.lock().expect("skill deletes")[0],
+        "review"
+    );
+
+    let (status, body) = fixture.api_body(
+        "POST",
+        "/api/skills/review/open",
+        Some(&json!({"target": "folder"})),
+    );
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    let opened: Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(opened["target"], "folder");
+    assert_eq!(opened["opened"], true);
+    assert_eq!(
+        fixture.admin.skill_opens.lock().expect("skill opens")[0],
+        ("review".into(), "folder".into())
+    );
+
+    let (status, _) = fixture.api_body(
+        "POST",
+        "/api/skills/review/open",
+        Some(&json!({"target": "desktop"})),
+    );
+    assert_eq!(status, 422, "a target other than file or folder is refused");
+
+    let (status, body) = fixture.api("POST", "/api/mcp/filesystem/probe");
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    let probe: Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(probe["status"], "connected");
+    assert_eq!(probe["tools"][0]["name"], "read_file");
+    assert_eq!(
+        fixture.admin.mcp_probes.lock().expect("mcp probes")[0],
+        "filesystem"
+    );
+
+    let (status, body) = fixture.api("GET", "/api/mcp/filesystem/oauth");
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    let oauth: Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(oauth["configured"], true);
+    assert_eq!(oauth["authorized"], false);
+
+    let (status, _) = fixture.api("POST", "/api/mcp/filesystem/oauth/login");
+    assert_eq!(status, 202);
+    assert_eq!(
+        fixture.admin.mcp_oauth_logins.lock().expect("logins")[0],
+        "filesystem"
+    );
+    let (status, body) = fixture.api("GET", "/api/mcp/filesystem/oauth");
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    let oauth: Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(oauth["authorized"], true, "login reaches the fake status");
+
+    let (status, body) = fixture.api("POST", "/api/mcp/filesystem/oauth/logout");
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    let oauth: Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(oauth["authorized"], false);
+    assert_eq!(
+        fixture.admin.mcp_oauth_logouts.lock().expect("logouts")[0],
+        "filesystem"
+    );
 }
 
 #[test]

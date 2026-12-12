@@ -46,15 +46,22 @@ import {
 import { parseBoards, type TeamBoardReport } from '../collaboration/teams';
 import {
   parseMcp,
+  parseMcpOAuth,
+  parseMcpProbe,
   parseMutation,
   parseSkillDetail,
   parseSkills,
   type McpInstallRequest,
+  type McpOAuthStatus,
+  type McpProbeReply,
   type McpReport,
   type McpUpdateRequest,
   type MutationReply,
+  type SkillCreateRequest,
   type SkillDetail,
   type SkillInstallRequest,
+  type SkillOpenReply,
+  type SkillOpenRequest,
   type SkillRootsUpdateRequest,
   type SkillUpdateRequest,
   type SkillsReport,
@@ -609,12 +616,26 @@ export interface AgentEvolutionApi {
   updateSkillRoots(request: SkillRootsUpdateRequest): Promise<SkillsReport>;
   /** Copy one local directory into the first configured skill root. */
   installSkill(request: SkillInstallRequest): Promise<MutationReply>;
+  /** Create a new skill directory and SKILL.md in a configured root. */
+  createSkill(request: SkillCreateRequest): Promise<MutationReply>;
+  /** Delete one skill directory after the UI confirms. */
+  deleteSkill(name: string): Promise<MutationReply>;
+  /** Open SKILL.md or the skill directory in the desktop shell. */
+  openSkill(name: string, request: SkillOpenRequest): Promise<SkillOpenReply>;
   /** Config.json MCP entries, disabled ones included. */
   mcpServers(): Promise<McpReport>;
   setMcpEnabled(name: string, enabled: boolean): Promise<MutationReply>;
   updateMcp(name: string, request: McpUpdateRequest): Promise<MutationReply>;
   installMcp(request: McpInstallRequest): Promise<MutationReply>;
   removeMcp(name: string): Promise<MutationReply>;
+  /** Dial one server, initialize MCP and list its tools. */
+  probeMcp(name: string): Promise<McpProbeReply>;
+  /** Token presence for an HTTP server with an `oauth` section. */
+  mcpOAuthStatus(name: string): Promise<McpOAuthStatus>;
+  /** Start the browser OAuth flow in the server process. */
+  startMcpOAuth(name: string): Promise<MutationReply>;
+  /** Delete the stored OAuth token. */
+  logoutMcpOAuth(name: string): Promise<McpOAuthStatus>;
   /** Bundles installed under the CLI-owned `<dataDir>/market`. */
   market(): Promise<MarketReport>;
   /** Search an operator-supplied index; the host has no built-in store. */
@@ -1349,6 +1370,50 @@ export class AgentEvolutionClient implements AgentEvolutionApi {
     });
   }
 
+  createSkill(request: SkillCreateRequest): Promise<MutationReply> {
+    return this.request<unknown>('/api/skills', {
+      method: 'POST',
+      body: JSON.stringify(request),
+    }).then((value) => {
+      const reply = parseMutation(value);
+      if (reply === null) {
+        throw new ApiError('bad_skill_create', '服务端没有确认技能已创建', 201);
+      }
+      return reply;
+    });
+  }
+
+  deleteSkill(name: string): Promise<MutationReply> {
+    return this.request<unknown>(`/api/skills/${encodeURIComponent(name)}`, {
+      method: 'DELETE',
+    }).then((value) => {
+      const reply = parseMutation(value);
+      if (reply === null) {
+        throw new ApiError('bad_skill_delete', '服务端没有确认技能已删除', 200);
+      }
+      return reply;
+    });
+  }
+
+  openSkill(name: string, request: SkillOpenRequest): Promise<SkillOpenReply> {
+    return this.request<unknown>(`/api/skills/${encodeURIComponent(name)}/open`, {
+      method: 'POST',
+      body: JSON.stringify(request),
+    }).then((value) => {
+      if (typeof value !== 'object' || value === null) {
+        throw new ApiError('bad_skill_open', '服务端没有返回打开结果', 200);
+      }
+      const row = value as Record<string, unknown>;
+      return {
+        name: typeof row.name === 'string' ? row.name : name,
+        target: typeof row.target === 'string' ? row.target : request.target,
+        path: typeof row.path === 'string' ? row.path : '',
+        opened: row.opened === true,
+        message: typeof row.message === 'string' ? row.message : '',
+      };
+    });
+  }
+
   mcpServers(): Promise<McpReport> {
     return this.request<unknown>('/api/mcp').then(parseMcp);
   }
@@ -1402,6 +1467,52 @@ export class AgentEvolutionClient implements AgentEvolutionApi {
         throw new ApiError('bad_mcp_remove', '服务端没有确认条目已删除', 200);
       }
       return reply;
+    });
+  }
+
+  probeMcp(name: string): Promise<McpProbeReply> {
+    return this.request<unknown>(`/api/mcp/${encodeURIComponent(name)}/probe`, {
+      method: 'POST',
+    }).then((value) => {
+      const reply = parseMcpProbe(value);
+      if (reply === null) {
+        throw new ApiError('bad_mcp_probe', '服务端没有返回探测结果', 200);
+      }
+      return reply;
+    });
+  }
+
+  mcpOAuthStatus(name: string): Promise<McpOAuthStatus> {
+    return this.request<unknown>(`/api/mcp/${encodeURIComponent(name)}/oauth`).then((value) => {
+      const status = parseMcpOAuth(value);
+      if (status === null) {
+        throw new ApiError('bad_mcp_oauth', '服务端没有返回 OAuth 状态', 200);
+      }
+      return status;
+    });
+  }
+
+  startMcpOAuth(name: string): Promise<MutationReply> {
+    return this.request<unknown>(`/api/mcp/${encodeURIComponent(name)}/oauth/login`, {
+      method: 'POST',
+    }).then((value) => {
+      const reply = parseMutation(value);
+      if (reply === null) {
+        throw new ApiError('bad_mcp_oauth_login', '服务端没有确认登录已启动', 202);
+      }
+      return reply;
+    });
+  }
+
+  logoutMcpOAuth(name: string): Promise<McpOAuthStatus> {
+    return this.request<unknown>(`/api/mcp/${encodeURIComponent(name)}/oauth/logout`, {
+      method: 'POST',
+    }).then((value) => {
+      const status = parseMcpOAuth(value);
+      if (status === null) {
+        throw new ApiError('bad_mcp_oauth_logout', '服务端没有返回退出结果', 200);
+      }
+      return status;
     });
   }
 

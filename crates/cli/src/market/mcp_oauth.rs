@@ -164,7 +164,11 @@ fn write_token(path: &Path, token: &McpToken) -> std::result::Result<(), String>
     fs::rename(&temp, path).map_err(|err| {
         let _ = fs::remove_file(&temp);
         format!("replace {}: {err}", path.display())
-    })
+    })?;
+    // An authorization or a refresh changes which MCP calls can succeed. Drop
+    // resident hosts on the next turn so they re-read the token file.
+    crate::capabilities_epoch::bump();
+    Ok(())
 }
 
 fn lock_token(path: &Path) -> std::result::Result<File, String> {
@@ -712,6 +716,55 @@ fn refresh_token(
     }
     let response = post_form(client, endpoint, &fields)?;
     token_payload(&success_body(&response, "token refresh")?)
+}
+
+/// Read a token for a status panel. A missing file is `None`; an unreadable or
+/// corrupt file is an error, because the UI must not report "not logged in"
+/// when the truth is "the token store cannot be opened".
+pub fn read_token(
+    oauth: &MCPOAuthConfig,
+    server: &str,
+    data_dir: &str,
+) -> std::result::Result<Option<McpToken>, String> {
+    let path = token_path(oauth, server, data_dir);
+    let token = load_token(&path)?;
+    if token.access_token.trim().is_empty()
+        && token.refresh_token.trim().is_empty()
+        && token.token_endpoint.trim().is_empty()
+    {
+        return Ok(None);
+    }
+    Ok(Some(token))
+}
+
+/// Delete a token file without failing when it is already absent.
+pub fn remove_token(path: &Path) -> std::result::Result<(), String> {
+    match fs::remove_file(path) {
+        Ok(()) => {
+            crate::capabilities_epoch::bump();
+            Ok(())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("delete {}: {err}", path.display())),
+    }
+}
+
+/// Entry point for the settings page. It opens the browser and waits for the
+/// loopback callback, so callers must run it off the HTTP request thread.
+pub fn login_server(server: &str) -> std::result::Result<(), String> {
+    let path =
+        agent_evolution_config::default_path().map_err(|error| error.message().to_string())?;
+    let cfg =
+        agent_evolution_config::Config::load(&path).map_err(|error| error.message().to_string())?;
+    let entry = cfg
+        .mcp
+        .servers
+        .iter()
+        .find(|entry| entry.name == server)
+        .ok_or_else(|| format!("no MCP server named {server:?}"))?;
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    login(&cfg, entry, false, false, &mut out, &mut err)
 }
 
 /// The token the MCP transport should send, refreshed first when it is about to

@@ -8,15 +8,19 @@
 //! Writes take the same cross-process lock `provideradmin` uses and replace the
 //! file atomically, validating it with the loader the next process will use.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
 
 use agent_evolution_config::MCPServerConfig;
 use serde_json::{json, Value};
 
 use crate::configio::{config_path, patch_root};
 
-use agent_evolution_server::control_route::{McpEntry, McpReport, McpUpdateRequest, MutationReply};
+use agent_evolution_server::control_route::{
+    McpEntry, McpOAuthStatus, McpProbeReply, McpReport, McpTool, McpUpdateRequest, MutationReply,
+};
 
 const EXIT_OK: i32 = 0;
 const EXIT_FAILURE: i32 = 1;
@@ -246,6 +250,7 @@ pub fn catalog() -> std::result::Result<McpReport, String> {
             env: server.env.clone(),
             headers: server.headers.clone(),
             timeout_ms: server.timeout_ms,
+            oauth: server.oauth.is_some(),
             enabled: !server.disabled,
             complete: !server.command.is_empty() || !server.url.trim().is_empty(),
             problem: problems
@@ -256,6 +261,264 @@ pub fn catalog() -> std::result::Result<McpReport, String> {
         })
         .collect();
     Ok(McpReport { servers })
+}
+
+/// Probe one server for real: dial, initialize, tools/list, close. A malformed
+/// command or a refused handshake must be visible as `ok: false`, never as the
+/// static "configuration complete" bit the list uses.
+pub fn probe(name: &str) -> std::result::Result<McpProbeReply, String> {
+    let path = config_path()?;
+    let cfg =
+        agent_evolution_config::Config::load(&path).map_err(|error| error.message().to_string())?;
+    let server = cfg
+        .mcp
+        .servers
+        .iter()
+        .find(|server| server.name == name)
+        .ok_or_else(|| format!("no MCP server named {name:?}"))?;
+    let started = Instant::now();
+    if server.disabled {
+        return Ok(McpProbeReply {
+            name: name.to_string(),
+            ok: false,
+            status: "disabled".to_string(),
+            error: "server is disabled; enable it before probing".to_string(),
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            ..McpProbeReply::default()
+        });
+    }
+    let transport = match server.effective_transport() {
+        "stdio" => agent_evolution_mcp::Transport::Stdio,
+        "http" => agent_evolution_mcp::Transport::Http,
+        _ => {
+            return Ok(McpProbeReply {
+                name: name.to_string(),
+                ok: false,
+                status: "unconfigured".to_string(),
+                error: "set either a command or a URL".to_string(),
+                elapsed_ms: started.elapsed().as_millis() as u64,
+                ..McpProbeReply::default()
+            })
+        }
+    };
+    let mut headers: Vec<String> = server
+        .headers
+        .iter()
+        .map(|(key, value)| format!("{key}: {value}"))
+        .collect();
+    if let Some(oauth) = server.oauth.as_ref() {
+        match super::mcp_oauth::access_token(
+            oauth,
+            &server.name,
+            &cfg.data_dir,
+            cfg.ca_file.as_deref(),
+        ) {
+            Ok(token) => {
+                headers.retain(|header| !header.to_ascii_lowercase().starts_with("authorization:"));
+                headers.push(format!("Authorization: Bearer {token}"));
+            }
+            Err(error) => {
+                return Ok(McpProbeReply {
+                    name: name.to_string(),
+                    ok: false,
+                    status: "unauthorized".to_string(),
+                    error,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                    ..McpProbeReply::default()
+                })
+            }
+        }
+    }
+    let spec = agent_evolution_mcp::Server {
+        name: server.name.clone(),
+        transport,
+        command: server.command.clone(),
+        env: server.env.clone(),
+        url: server.url.clone(),
+        headers,
+        timeout_ms: if server.timeout_ms > 0 {
+            server.timeout_ms as u64
+        } else {
+            0
+        },
+    };
+    let mut client =
+        match agent_evolution_mcp::dial(&spec, Arc::new(agent_evolution_mcp::NoopLogger)) {
+            Ok(client) => client,
+            Err(error) => {
+                return Ok(McpProbeReply {
+                    name: name.to_string(),
+                    ok: false,
+                    status: "error".to_string(),
+                    error: error.to_string(),
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                    ..McpProbeReply::default()
+                })
+            }
+        };
+    let info = match client.initialize() {
+        Ok(info) => info,
+        Err(error) => {
+            let _ = client.close();
+            return Ok(McpProbeReply {
+                name: name.to_string(),
+                ok: false,
+                status: "error".to_string(),
+                error: format!("initialize: {error}"),
+                elapsed_ms: started.elapsed().as_millis() as u64,
+                ..McpProbeReply::default()
+            });
+        }
+    };
+    let tools = match client.tools() {
+        Ok(tools) => tools,
+        Err(error) => {
+            let _ = client.close();
+            return Ok(McpProbeReply {
+                name: name.to_string(),
+                ok: false,
+                status: "error".to_string(),
+                server_name: info.name,
+                server_version: info.version,
+                error: format!("tools/list: {error}"),
+                elapsed_ms: started.elapsed().as_millis() as u64,
+                ..McpProbeReply::default()
+            });
+        }
+    };
+    let _ = client.close();
+    Ok(McpProbeReply {
+        name: name.to_string(),
+        ok: true,
+        status: "connected".to_string(),
+        server_name: info.name,
+        server_version: info.version,
+        error: String::new(),
+        tools: tools
+            .into_iter()
+            .map(|tool| McpTool {
+                name: tool.name,
+                description: tool.description,
+            })
+            .collect(),
+        elapsed_ms: started.elapsed().as_millis() as u64,
+    })
+}
+
+fn server_with_oauth(
+    name: &str,
+) -> std::result::Result<(agent_evolution_config::Config, MCPServerConfig), String> {
+    let path = config_path()?;
+    let cfg =
+        agent_evolution_config::Config::load(&path).map_err(|error| error.message().to_string())?;
+    let server = cfg
+        .mcp
+        .servers
+        .iter()
+        .find(|server| server.name == name)
+        .cloned()
+        .ok_or_else(|| format!("no MCP server named {name:?}"))?;
+    Ok((cfg, server))
+}
+
+/// Whether the optional OAuth section has a stored token and when it expires.
+/// This reads the token file, not `config.json`, so it works after a CLI login
+/// and after a browser login started from the settings page.
+pub fn oauth_status(name: &str) -> std::result::Result<McpOAuthStatus, String> {
+    let (cfg, server) = server_with_oauth(name)?;
+    let Some(oauth) = server.oauth.as_ref() else {
+        return Ok(McpOAuthStatus {
+            name: name.to_string(),
+            configured: false,
+            ..McpOAuthStatus::default()
+        });
+    };
+    let token_path = super::mcp_oauth::token_path(oauth, name, &cfg.data_dir);
+    let status = match super::mcp_oauth::read_token(oauth, name, &cfg.data_dir) {
+        Ok(Some(token)) => McpOAuthStatus {
+            name: name.to_string(),
+            configured: true,
+            authorized: !token.access_token.trim().is_empty(),
+            expires_at: token.expires_at,
+            token_path: token_path.to_string_lossy().into_owned(),
+            error: String::new(),
+        },
+        Ok(None) => McpOAuthStatus {
+            name: name.to_string(),
+            configured: true,
+            token_path: token_path.to_string_lossy().into_owned(),
+            ..McpOAuthStatus::default()
+        },
+        Err(error) => McpOAuthStatus {
+            name: name.to_string(),
+            configured: true,
+            token_path: token_path.to_string_lossy().into_owned(),
+            error,
+            ..McpOAuthStatus::default()
+        },
+    };
+    Ok(status)
+}
+
+/// Start `mcp login` without blocking the HTTP request. The browser opens from
+/// the worker thread and the settings page polls `oauth_status` afterwards.
+///
+/// Two logins for one server would race for the same loopback callback port and
+/// write the same token file. The second click is refused while the first
+/// thread is alive; the set is process-local, which is the same lifetime as
+/// the browser flow it guards.
+pub fn start_oauth(name: &str) -> std::result::Result<MutationReply, String> {
+    let (_, server) = server_with_oauth(name)?;
+    if server.oauth.is_none() {
+        return Err("this server has no oauth section; add one in config.json first".to_string());
+    }
+    let logins = OAUTH_LOGINS.get_or_init(|| Mutex::new(BTreeSet::new()));
+    {
+        let mut set = logins
+            .lock()
+            .map_err(|_| "OAuth login registry is poisoned")?;
+        if !set.insert(name.to_string()) {
+            return Err(format!(
+                "an OAuth login is already running for {name}; finish it or wait for it to expire"
+            ));
+        }
+    }
+    let thread_name = name.to_string();
+    let spawned = std::thread::Builder::new()
+        .name("agent-evolution-mcp-oauth".to_string())
+        .spawn(move || {
+            let _ = super::mcp_oauth::login_server(&thread_name);
+            if let Some(logins) = OAUTH_LOGINS.get() {
+                if let Ok(mut set) = logins.lock() {
+                    set.remove(&thread_name);
+                }
+            }
+        });
+    if let Err(error) = spawned {
+        if let Some(logins) = OAUTH_LOGINS.get() {
+            if let Ok(mut set) = logins.lock() {
+                set.remove(name);
+            }
+        }
+        return Err(format!("could not start the OAuth worker: {error}"));
+    }
+    Ok(MutationReply {
+        name: name.to_string(),
+        enabled: true,
+        message: "browser login started; finish authorization, then refresh the status".to_string(),
+    })
+}
+
+static OAUTH_LOGINS: OnceLock<Mutex<BTreeSet<String>>> = OnceLock::new();
+
+pub fn logout_oauth(name: &str) -> std::result::Result<McpOAuthStatus, String> {
+    let (cfg, server) = server_with_oauth(name)?;
+    let Some(oauth) = server.oauth.as_ref() else {
+        return Err("this server has no oauth section".to_string());
+    };
+    let token_path = super::mcp_oauth::token_path(oauth, name, &cfg.data_dir);
+    super::mcp_oauth::remove_token(&token_path)?;
+    oauth_status(name)
 }
 
 fn set_enabled(

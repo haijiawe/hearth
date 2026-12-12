@@ -1587,6 +1587,74 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A settings write must invalidate the resident host even when the session
+    /// log, pack, model and sandbox are unchanged. The next turn rebuilds the
+    /// tool registry from the files the operator just edited.
+    #[test]
+    fn a_capability_epoch_change_rebuilds_the_next_host() {
+        let dir = std::env::temp_dir().join(format!(
+            "agent-evolution-web-capability-epoch-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+
+        let server = Arc::new(
+            agent_evolution_server::Server::new(ServerOptions {
+                addr: "127.0.0.1:0".to_string(),
+                data_dir: dir.clone(),
+                version: "test".to_string(),
+                token: "test-token".to_string(),
+                ..ServerOptions::default()
+            })
+            .expect("server"),
+        );
+        let session = "web_capability_epoch";
+        server
+            .append_event(
+                session,
+                &Event::new(session, EventType::SESSION_START, Some(json!({}))),
+            )
+            .expect("session/start");
+
+        let mut cfg = Config::defaults();
+        cfg.web.max_resident_sessions = 4;
+        cfg.web.resident_idle_secs = 3600;
+        let runner = WebRunner::new(
+            Arc::clone(&server),
+            Arc::new(FixedProvider("answer".to_string())),
+            String::new(),
+            "fixed-model".to_string(),
+            dir.to_string_lossy().to_string(),
+            SandboxMode::ReadOnly,
+            WebApproveMode::Never,
+            TurnEnv {
+                cfg: Arc::new(cfg),
+                data_dir: dir.clone(),
+                system: String::new(),
+                workbenches: Arc::new(
+                    agent_evolution_workbench::builtin().expect("built-in packs parse"),
+                ),
+                selected: crate::workbenches::DEFAULT_SLUG.to_string(),
+            },
+        );
+
+        drop(runner.host_for(session).expect("first host"));
+        assert_eq!(
+            runner.host_builds.load(Ordering::SeqCst),
+            1,
+            "one build for one session"
+        );
+
+        crate::capabilities_epoch::bump();
+        drop(runner.host_for(session).expect("second host"));
+        assert_eq!(
+            runner.host_builds.load(Ordering::SeqCst),
+            2,
+            "the epoch change must force a rebuild instead of reusing the old tools"
+        );
+    }
+
     /// A bounded cache must evict and rebuild without losing the log.
     ///
     /// The second session pushes the first over `maxResidentSessions`; the

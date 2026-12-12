@@ -229,6 +229,14 @@ pub struct SkillEntry {
 pub struct SkillsReport {
     pub roots: Vec<String>,
     pub skills: Vec<SkillEntry>,
+    /// Scanner warnings for the whole root set. They are data, not a failed
+    /// request: a root that does not exist yet and one bad SKILL.md must stay
+    /// visible without hiding the skills that did load.
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    /// Entries the scanner refused to load, with its own reason.
+    #[serde(default)]
+    pub skipped: Vec<String>,
 }
 
 /// One skill loaded for the inline editor. `body` excludes the frontmatter but
@@ -244,6 +252,126 @@ pub struct SkillDetail {
     pub dir: String,
     pub path: String,
     pub enabled: bool,
+    /// Optional frontmatter fields the editor exposes. Unknown fields are still
+    /// preserved on disk; this is only the editable common subset.
+    #[serde(default)]
+    pub advanced: SkillAdvanced,
+}
+
+/// Optional Agent Skills frontmatter fields. `None` means the key was absent,
+/// which is different from `Some(false)`: clearing a field removes the line,
+/// while setting it false writes an explicit false.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillAdvanced {
+    #[serde(default)]
+    pub argument_hint: String,
+    #[serde(default)]
+    pub user_invocable: Option<bool>,
+    #[serde(default)]
+    pub disable_model_invocation: Option<bool>,
+    #[serde(default)]
+    pub context: String,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub allowed_tools: String,
+    #[serde(default)]
+    pub license: String,
+    #[serde(default)]
+    pub compatibility: String,
+}
+
+/// Create a new skill directory in one configured scan root. A missing root
+/// means the first root; an explicit root must already be in `skills.roots`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillCreateRequest {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub root: String,
+}
+
+/// Delete one skill directory after validating that it really is a child of a
+/// configured root. The UI confirms first; this type has no `force` switch.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillDeleteRequest {
+    #[serde(default)]
+    pub name: String,
+}
+
+/// Open a skill in the desktop editor or file manager. `target` is `file` or
+/// `folder`; the server resolves the path itself and never accepts a caller
+/// supplied path.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillOpenRequest {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub target: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillOpenReply {
+    pub name: String,
+    pub target: String,
+    pub path: String,
+    pub opened: bool,
+    pub message: String,
+}
+
+/// One tool advertised by a probed MCP server.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpTool {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+/// A real initialize + tools/list probe. `ok` is false for a disabled server,
+/// a transport error, a timeout or a refused handshake; it is never inferred
+/// from whether the config merely has a command or a URL.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpProbeReply {
+    pub name: String,
+    pub ok: bool,
+    pub status: String,
+    #[serde(default)]
+    pub server_name: String,
+    #[serde(default)]
+    pub server_version: String,
+    #[serde(default)]
+    pub error: String,
+    #[serde(default)]
+    pub tools: Vec<McpTool>,
+    #[serde(default)]
+    pub elapsed_ms: u64,
+}
+
+/// Whether one HTTP server has a usable OAuth token. The token itself is never
+/// returned; `expiresAt` is Unix seconds and zero means the server did not say.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpOAuthStatus {
+    pub name: String,
+    pub configured: bool,
+    pub authorized: bool,
+    #[serde(default)]
+    pub expires_at: i64,
+    #[serde(default)]
+    pub token_path: String,
+    #[serde(default)]
+    pub error: String,
 }
 
 /// One configured MCP server. `problem` is the config validator's own line when
@@ -261,6 +389,10 @@ pub struct McpEntry {
     pub headers: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub timeout_ms: i32,
+    /// True when this entry has an `oauth` section. The token state is a
+    /// separate query; a configured server can still be unauthenticated.
+    #[serde(default)]
+    pub oauth: bool,
     pub enabled: bool,
     pub complete: bool,
     pub problem: String,
@@ -347,6 +479,10 @@ pub struct SkillUpdateRequest {
     pub body: Option<String>,
     #[serde(default)]
     pub new_name: String,
+    /// Omitted leaves the optional frontmatter fields alone; present replaces
+    /// the common subset while keeping every unknown field on disk.
+    #[serde(default)]
+    pub advanced: Option<SkillAdvanced>,
 }
 
 /// Replace the ordered set of directories the skill scanner walks. Empty means
@@ -522,6 +658,27 @@ pub trait Admin: Send + Sync {
     /// Copy one local directory into the first configured skill root.
     fn install_skill(&self, request: &SkillInstallRequest) -> Result<MutationReply, Problem>;
 
+    /// Create a new `SKILL.md` directory in a configured root.
+    fn create_skill(&self, _request: &SkillCreateRequest) -> Result<MutationReply, Problem> {
+        Err(Problem::Io(
+            "skill creation is not available in this process".to_string(),
+        ))
+    }
+
+    /// Delete one skill directory within a configured root.
+    fn delete_skill(&self, _name: &str) -> Result<MutationReply, Problem> {
+        Err(Problem::Io(
+            "skill deletion is not available in this process".to_string(),
+        ))
+    }
+
+    /// Open `SKILL.md` or the skill directory in the desktop shell.
+    fn open_skill(&self, _name: &str, _target: &str) -> Result<SkillOpenReply, Problem> {
+        Err(Problem::Io(
+            "opening a skill is not available in this process".to_string(),
+        ))
+    }
+
     /// Configured MCP servers, disabled ones included.
     fn mcp(&self) -> Result<McpReport, Problem>;
 
@@ -541,6 +698,35 @@ pub trait Admin: Send + Sync {
 
     /// Delete one server entry.
     fn remove_mcp(&self, name: &str) -> Result<MutationReply, Problem>;
+
+    /// Dial the server, initialize MCP and list its tools. This is a real
+    /// probe, not a check of whether the config fields are non-empty.
+    fn probe_mcp(&self, _name: &str) -> Result<McpProbeReply, Problem> {
+        Err(Problem::Io(
+            "MCP probing is not available in this process".to_string(),
+        ))
+    }
+
+    /// Whether the optional OAuth section has a stored token.
+    fn mcp_oauth_status(&self, _name: &str) -> Result<McpOAuthStatus, Problem> {
+        Err(Problem::Io(
+            "MCP OAuth is not available in this process".to_string(),
+        ))
+    }
+
+    /// Start the browser OAuth flow in the background.
+    fn start_mcp_oauth(&self, _name: &str) -> Result<MutationReply, Problem> {
+        Err(Problem::Io(
+            "MCP OAuth is not available in this process".to_string(),
+        ))
+    }
+
+    /// Delete the stored OAuth token.
+    fn logout_mcp_oauth(&self, _name: &str) -> Result<McpOAuthStatus, Problem> {
+        Err(Problem::Io(
+            "MCP OAuth is not available in this process".to_string(),
+        ))
+    }
 
     /// Bundles installed under `<dataDir>/market`.
     fn market(&self) -> Result<MarketReport, Problem> {

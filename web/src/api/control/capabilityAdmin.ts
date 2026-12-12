@@ -14,6 +14,19 @@ export interface SkillEntry {
 export interface SkillsReport {
   roots: string[];
   skills: SkillEntry[];
+  warnings: string[];
+  skipped: string[];
+}
+
+export interface SkillAdvanced {
+  argumentHint: string;
+  userInvocable: boolean | null;
+  disableModelInvocation: boolean | null;
+  context: string;
+  paths: string[];
+  allowedTools: string;
+  license: string;
+  compatibility: string;
 }
 
 export interface SkillDetail {
@@ -24,6 +37,7 @@ export interface SkillDetail {
   dir: string;
   path: string;
   enabled: boolean;
+  advanced: SkillAdvanced;
 }
 
 export interface McpEntry {
@@ -34,6 +48,7 @@ export interface McpEntry {
   env: string[];
   headers: Record<string, string>;
   timeoutMs: number;
+  oauth: boolean;
   enabled: boolean;
   complete: boolean;
   problem: string;
@@ -41,6 +56,31 @@ export interface McpEntry {
 
 export interface McpReport {
   servers: McpEntry[];
+}
+
+export interface McpTool {
+  name: string;
+  description: string;
+}
+
+export interface McpProbeReply {
+  name: string;
+  ok: boolean;
+  status: string;
+  serverName: string;
+  serverVersion: string;
+  error: string;
+  tools: McpTool[];
+  elapsedMs: number;
+}
+
+export interface McpOAuthStatus {
+  name: string;
+  configured: boolean;
+  authorized: boolean;
+  expiresAt: number;
+  tokenPath: string;
+  error: string;
 }
 
 export interface MutationReply {
@@ -55,12 +95,33 @@ export interface SkillInstallRequest {
   force?: boolean;
 }
 
+export interface SkillCreateRequest {
+  name: string;
+  description: string;
+  body?: string;
+  root?: string;
+}
+
+export interface SkillOpenRequest {
+  target: 'file' | 'folder';
+}
+
+export interface SkillOpenReply {
+  name: string;
+  target: string;
+  path: string;
+  opened: boolean;
+  message: string;
+}
+
 export interface SkillUpdateRequest {
   description: string;
   /** The markdown after the frontmatter; omitted leaves the body alone. */
   body?: string;
   /** Non-empty moves the directory and frontmatter name together. */
   newName?: string;
+  /** Omitted leaves optional frontmatter fields alone. */
+  advanced?: SkillAdvanced;
 }
 
 export interface SkillRootsUpdateRequest {
@@ -112,6 +173,24 @@ function count(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, value) : 0;
 }
 
+function optionalBool(value: unknown): boolean | null {
+  return typeof value === 'boolean' ? value : null;
+}
+
+function parseAdvanced(value: unknown): SkillAdvanced {
+  const row = typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+  return {
+    argumentHint: text(row.argumentHint),
+    userInvocable: optionalBool(row.userInvocable),
+    disableModelInvocation: optionalBool(row.disableModelInvocation),
+    context: text(row.context),
+    paths: strings(row.paths),
+    allowedTools: text(row.allowedTools),
+    license: text(row.license),
+    compatibility: text(row.compatibility),
+  };
+}
+
 export function parseSkills(value: unknown): SkillsReport {
   const body = typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
   const skills: SkillEntry[] = [];
@@ -129,7 +208,12 @@ export function parseSkills(value: unknown): SkillsReport {
       enabled: row.enabled !== false,
     });
   }
-  return { roots: strings(body.roots), skills };
+  return {
+    roots: strings(body.roots),
+    skills,
+    warnings: strings(body.warnings),
+    skipped: strings(body.skipped),
+  };
 }
 
 export function parseSkillDetail(value: unknown): SkillDetail | null {
@@ -145,6 +229,7 @@ export function parseSkillDetail(value: unknown): SkillDetail | null {
     dir: text(row.dir),
     path: text(row.path),
     enabled: row.enabled !== false,
+    advanced: parseAdvanced(row.advanced),
   };
 }
 
@@ -164,12 +249,53 @@ export function parseMcp(value: unknown): McpReport {
       env: strings(row.env),
       headers: pairs(row.headers),
       timeoutMs: count(row.timeoutMs),
+      oauth: row.oauth === true,
       enabled: row.enabled !== false,
       complete: row.complete === true,
       problem: text(row.problem),
     });
   }
   return { servers };
+}
+
+export function parseMcpProbe(value: unknown): McpProbeReply | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const row = value as Record<string, unknown>;
+  const name = text(row.name);
+  if (name === '') return null;
+  const tools: McpTool[] = [];
+  for (const raw of Array.isArray(row.tools) ? row.tools : []) {
+    if (typeof raw !== 'object' || raw === null) continue;
+    const tool = raw as Record<string, unknown>;
+    const toolName = text(tool.name);
+    if (toolName === '') continue;
+    tools.push({ name: toolName, description: text(tool.description) });
+  }
+  return {
+    name,
+    ok: row.ok === true,
+    status: text(row.status),
+    serverName: text(row.serverName),
+    serverVersion: text(row.serverVersion),
+    error: text(row.error),
+    tools,
+    elapsedMs: count(row.elapsedMs),
+  };
+}
+
+export function parseMcpOAuth(value: unknown): McpOAuthStatus | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const row = value as Record<string, unknown>;
+  const name = text(row.name);
+  if (name === '') return null;
+  return {
+    name,
+    configured: row.configured === true,
+    authorized: row.authorized === true,
+    expiresAt: count(row.expiresAt),
+    tokenPath: text(row.tokenPath),
+    error: text(row.error),
+  };
 }
 
 export function parseMutation(value: unknown): MutationReply | null {

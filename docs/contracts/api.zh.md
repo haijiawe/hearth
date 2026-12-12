@@ -226,6 +226,12 @@ the Rust signatures live in the crates' README.md files.
 | 97 | `POST` | `/api/market/search` | 按操作者给的索引搜索；没有内置商店 | `200` |
 | 98 | `POST` | `/api/market/install` | 校验索引摘要后安装 bundle；不执行它 | `201` |
 | 99 | `POST` | `/api/market/remove` | 卸载 bundle；安装后被编辑的文件会让卸载失败 | `200` |
+| 100 | `POST` | `/api/skills` | 在一个已配置根下新建技能目录与 `SKILL.md` | `201` |
+| 101 | `DELETE` | `/api/skills/{name}` | 删除一个技能目录；只允许根内真实子目录 | `200` |
+| 102 | `POST` | `/api/skills/{name}/open` | 用桌面 shell 打开 `SKILL.md` 或技能目录 | `200` |
+| 103 | `POST` | `/api/mcp/{name}/probe` | 真实连接、初始化并列工具，报告连接状态 | `200` |
+| 104 | `GET` | `/api/mcp/{name}/oauth` | 查询令牌是否存在、是否有效及其过期时间 | `200` |
+| 105 | `POST` | `/api/mcp/{name}/oauth/login` `/logout` | 后台启动浏览器授权；或删除令牌 | `202` / `200` |
 
 ### 4.1 `GET /healthz`
 
@@ -2126,20 +2132,51 @@ spawn 之后的失败属于日志。`404` 表示会话未知，`422` 表示必�
 ### 4.71 `GET /api/skills`、`GET /api/skills/{name}` 与 `PUT /api/skills`
 
 CLI 扫描器与停用文件扫描能看到的技能。`GET /api/skills` 回
-`{"roots":[…],"skills":[{"name","description","root","dir","path","enabled"}]}`。
+`{"roots":[…],"skills":[{"name","description","root","dir","path","enabled"}],
+"warnings":[…],"skipped":[…]}`。`warnings` 是整个根集合的扫描器诊断（例如根尚不存在），
+`skipped` 是被拒绝加载的条目及原因。两者都是数据：一个坏目录不会让整个名册变成失败。
 启用技能的 `path` 是 `SKILL.md`；停用的是 `SKILL.md.disabled`。`description`
 从实际承载条目的那个文件读 frontmatter，因此停用的技能也会显示描述。
 
 `GET /api/skills/{name}` 只读取一个技能的正文，供内联编辑器使用，回
-`{"name","description","body","root","dir","path","enabled"}`；`body` 是
-frontmatter 之后的 Markdown，不含围栏。列表接口不携带正文，避免一次读取把
-所有脚本塞进响应。
+`{"name","description","body","root","dir","path","enabled","advanced"}`；`body` 是
+frontmatter 之后的 Markdown，不含围栏。`advanced` 是编辑器暴露的可选字段：
+`argumentHint`、`userInvocable`、`disableModelInvocation`、`context`、`paths`、
+`allowedTools`、`license`、`compatibility`；未出现的键用空字符串、空数组或 `null`
+表示，`null` 与显式 `false` 不同。未知 frontmatter 字段不在这个对象里，但保存时原样保留。
+列表接口不携带正文，避免一次读取把所有脚本塞进响应。
 
 `PUT /api/skills` 替换扫描根。请求体 `{"roots":["D:\\skills","~/shared-skills"]}`；
 只接受绝对路径或 `~` 开头的路径，禁止空项、控制字符和重复项。空数组会移除
 `skills.roots`，回到默认的 `<dataDir>/skills`。`200` 回与 `GET` 相同的名册，
 即已经用新根重扫过；`422` 表示路径不合法。没有 CLI 的服务端回
 `501 not_implemented`；扫描失败是 `500`，不是空名册。
+
+### 4.71a `POST /api/skills`
+
+在一个已配置的扫描根下创建技能目录并写入 `SKILL.md`。请求体：
+`{"name":"review-notes","description":"Review changes","body":"# Notes","root":"D:\\skills"}`。
+`name` 必须是小写字母、数字和连字符，最长 64 字符；`description` 必填；`body` 可省略，
+省略时写入一段最小占位正文；`root` 省略时用第一个扫描根，显式给出时必须与当前根完全一致。
+`201` 回 `{"name","enabled":true,"message"}`。
+
+目录名就是技能身份；同名目录已存在是 `409`。写完后重新扫描，扫描器不接受这个新技能时
+删除目录并失败（通常是 frontmatter 不合法），不会留下半个条目。没有配置根或没有 CLI
+分别是 `422` 与 `501`。
+
+### 4.71b `DELETE /api/skills/{name}` 与 `POST /api/skills/{name}/open`
+
+`DELETE` 删除一个技能的整个目录，包括其中的脚本和资源文件。服务端先从扫描结果找到
+`dir` 和 `root`，对两者做 `canonicalize`，只有 `dir` 是 `root` 的真实子目录才删除；
+根目录本身、越界路径和通过符号链接指向根外的目录都会被拒绝。`200` 回
+`{"name","enabled":false,"message"}`；`404` 表示没有该技能；拒绝越界是 `422`。
+这是本地文件删除，没有撤销，前端必须先做二次确认。
+
+`POST /api/skills/{name}/open` 让桌面文件管理器打开技能。请求体
+`{"target":"file"}` 或 `{"target":"folder"}`；服务端只接受这两个值，路径由扫描结果解析，
+调用方不能传路径。文件用系统编辑器/默认程序打开，目录用文件管理器打开。`200` 回
+`{"name","target","path","opened":true,"message"}`；技能不存在是 `404`，目标非法或路径
+越界是 `422`，桌面 shell 启动失败是 `500`。
 
 ### 4.72 `POST /api/skills/install`
 
@@ -2160,23 +2197,50 @@ frontmatter 之后的 Markdown，不含围栏。列表接口不携带正文，�
 变化对**新**会话可见；运行中的会话保留它启动时的工具列表。
 
 `PUT` 保存一个技能。请求体
-`{"description":"…","body":"…","newName":"new-name"}`；`body` 可省略，省略时
-正文保持原样；`newName` 为空表示不改名。名称改变时同时移动技能目录并更新
+`{"description":"…","body":"…","newName":"new-name","advanced":{…}}`；`body` 可省略，
+省略时正文保持原样；`newName` 为空表示不改名；`advanced` 可省略，省略时磁盘上的
+高级字段保持原样。`advanced` 给出的对象会替换这八个常用字段：空字符串、空数组或
+`null` 表示删除该键，显式 `false` 也会写成布尔值而不是删除。名称改变时同时移动技能目录并更新
 frontmatter 的 `name`，这是扫描器与主流 Agent Skills 实现共同的身份规则。
 目标目录已存在时是 `409`；名称为空、超过 64 字符、含大写或下划线等非法字符是
 `422`。正文与未知 frontmatter 字段保留，文件保留自己的 BOM 和 CRLF/LF 风格。
 停用技能改的是 `SKILL.md.disabled`，改完仍然停用。写回后会重新读取并重新扫描；
 扫描器不再接受它时恢复原始文件和目录并让路由失败。`404` 表示没有该技能；
-`501` 表示没有 CLI。
+`501` 表示没有 CLI。成功保存会让本进程的 Web 宿主在下一回合重建工具；正在执行的
+回合保留旧工具。
 
 ### 4.74 `GET /api/mcp`
 
 已配置的 MCP 服务器，含停用条目。`200` 回
 `{"servers":[{"name","transport","command","url","env","headers","timeoutMs",
-"enabled","complete","problem"}]}`。`env` 是 `K=V` 字符串列表，`headers` 是
-字符串映射，`timeoutMs` 为 `0` 表示用包默认值。`complete` 与 `problem` 来自
-配置校验器；停用条目仍作为数据被校验，但不会报成启动问题。没有 CLI 的服务端回
+"oauth","enabled","complete","problem"}]}`。`env` 是 `K=V` 字符串列表，`headers` 是
+字符串映射，`timeoutMs` 为 `0` 表示用包默认值。`oauth:true` 只表示条目里有
+`oauth` 段；它不代表已经拿到令牌，令牌状态是单独查询。`complete` 是**配置完整性**
+（命令或 URL 至少有一个），不是连接状态；真实连接由 `probe` 回答。`problem` 是
+配置校验器的原话。停用条目仍作为数据被校验，但不会报成启动问题。没有 CLI 的服务端回
 `501`；配置读不了是 `500`。
+
+### 4.74a `POST /api/mcp/{name}/probe`
+
+真的连一次 MCP 服务器：`dial` → `initialize` → `tools/list` → `close`。请求体为空
+对象即可。`200` 回
+`{"name","ok","status","serverName","serverVersion","error","tools":[{"name","description"}],
+"elapsedMs"}`。`status` 是 `connected`、`disabled`、`unconfigured`、`unauthorized`
+或 `error`；只有 `connected` 时 `ok:true`，`tools` 是服务器实际宣告的工具。
+停用条目不启动进程，直接回 `disabled`。stdio 启动失败、HTTP 拒绝握手、`initialize`
+或 `tools/list` 报错都会保留 `error` 原文；`timeoutMs` 为 `0` 时单次调用上限是 MCP 包
+默认的 60 秒。探测不改变配置，也不缓存结果。没有该条目是 `404`；没有 CLI 是 `501`。
+
+### 4.74b `GET /api/mcp/{name}/oauth` 与 OAuth 登录/登出
+
+`GET` 读令牌文件，不读 `config.json` 的明文。`200` 回
+`{"name","configured","authorized","expiresAt","tokenPath","error"}`。`configured:false`
+表示条目没有 `oauth` 段；`authorized:true` 表示令牌文件里有非空 access token；
+`expiresAt` 是 Unix 秒，`0` 表示服务器没给过期时间。令牌本身永远不回传。
+`POST /api/mcp/{name}/oauth/login` 在后台线程启动浏览器授权流程，HTTP 请求立即
+回 `202 {"name","enabled":true,"message"}`；完成后前端重新查询状态。`POST
+/api/mcp/{name}/oauth/logout` 删除令牌文件并回删除后的同一状态形状；没有令牌时也
+是 `200`。`404` 表示没有该服务器；没有 `oauth` 段是 `422`；没有 CLI 是 `501`。
 
 ### 4.75 `POST /api/mcp/install`
 
