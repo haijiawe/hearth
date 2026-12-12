@@ -483,6 +483,41 @@ fn windows_existing_files_are_writable() {
 
 #[cfg(windows)]
 #[test]
+fn windows_network_is_denied_without_allow_net() {
+    // AppContainer has no outbound socket capability unless `allow_net` adds
+    // `internetClient`. A process that can otherwise start must still fail to
+    // connect; that is the network half of the Windows boundary.
+    if !agent_evolution_sandbox::appcontainer_available() {
+        return;
+    }
+    let workspace = scratch("net-deny");
+    let marker = marker(&workspace, "net-deny");
+    let enforcer = new(spec_in(Mode::WorkspaceWrite, &workspace), None).expect("install");
+    let mut command = std::process::Command::new(contained_helper(&workspace));
+    command.args([
+        "connect",
+        "8.8.8.8:53",
+        marker.to_str().expect("marker path"),
+    ]);
+    enforcer.apply(&mut command).expect("apply");
+    let mut child = command.spawn().expect("spawn");
+    enforcer.after_start(child.id()).expect("adopt");
+    assert!(
+        wait_for(&marker, Duration::from_secs(10)),
+        "the contained child never reported a network result"
+    );
+    let outcome = std::fs::read_to_string(&marker).expect("read marker");
+    assert!(
+        outcome.starts_with("refused:"),
+        "an AppContainer without internetClient must not connect: {outcome}"
+    );
+    let _ = enforcer.close();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(windows)]
+#[test]
 fn windows_temp_is_private_and_writable() {
     // The child's TMP/TEMP point at a private directory, never the ambient
     // `%TEMP%`. AppContainer uses its package's own `AC\Temp`; the restricted-token
