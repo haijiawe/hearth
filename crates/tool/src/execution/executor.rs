@@ -262,7 +262,7 @@ impl Executor {
         // tool that is correctly strict about its approval proof would refuse
         // the call after the operator said yes.
         if call.name == "shell"
-            && call.requests_escalation()
+            && call.requests_sandbox_relief()
             && self
                 .options
                 .policy
@@ -271,6 +271,7 @@ impl Executor {
         {
             if let serde_json::Value::Object(args) = &mut call.args {
                 args.remove("escalate");
+                args.remove("extraWrite");
             }
         }
         let mut result = self.admit_and_run(&call, limits, &mut policy_ran, &mut policy_reason);
@@ -454,7 +455,7 @@ impl Executor {
                     reason: policy_reason.clone(),
                 };
                 match approver.approve(request) {
-                    Ok(true) => escalation_approved = call.requests_escalation(),
+                    Ok(true) => escalation_approved = call.requests_sandbox_relief(),
                     Ok(false) => {
                         return Result::error(
                             CODE_DENIED_REFUSED,

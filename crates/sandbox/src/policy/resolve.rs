@@ -11,7 +11,7 @@ use crate::{canonical_path, is_filesystem_root, Mode, Spec};
 /// Validate a spec and return the canonical paths the platform implementations
 /// must use. `full-access` ignores workspace and extra paths on purpose: it is
 /// the one mode that is always available, and requiring paths would reject it.
-pub(crate) fn resolve_spec(spec: Spec) -> CoreResult<Spec> {
+pub(crate) fn resolve_spec(mut spec: Spec) -> CoreResult<Spec> {
     if !spec.mode.valid() {
         return Err(invalid(format!(
             "unknown mode {:?} (want {:?}, {:?} or {:?})",
@@ -24,6 +24,24 @@ pub(crate) fn resolve_spec(spec: Spec) -> CoreResult<Spec> {
     if spec.mode == Mode::FullAccess {
         return Ok(spec);
     }
+    if !spec.net_allowlist.is_empty() && !spec.allow_net {
+        return Err(invalid(
+            "net_allowlist names hosts but allow_net is false; an allowlist is only meaningful when the network is on".to_string(),
+        ));
+    }
+    let mut normalized = Vec::with_capacity(spec.net_allowlist.len());
+    for host in &spec.net_allowlist {
+        let host = host.trim().to_ascii_lowercase();
+        if host.is_empty() || host.chars().any(char::is_whitespace) {
+            return Err(invalid(format!(
+                "invalid net_allowlist entry {host:?}: use an exact host or *.suffix"
+            )));
+        }
+        if !normalized.iter().any(|existing| existing == &host) {
+            normalized.push(host);
+        }
+    }
+    spec.net_allowlist = normalized;
 
     let workspace = resolve_path("workspace", &spec.workspace)?;
     let metadata = std::fs::metadata(&workspace).map_err(|error| {
@@ -78,6 +96,8 @@ pub(crate) fn resolve_spec(spec: Spec) -> CoreResult<Spec> {
         allow_net: spec.allow_net,
         extra_write: extra,
         extra_read: reads,
+        resources: spec.resources.clone(),
+        net_allowlist: spec.net_allowlist.clone(),
         wrapper: spec.wrapper.clone(),
     })
 }

@@ -506,6 +506,77 @@ fn an_explicitly_empty_sandbox_access_object_keeps_the_other_members_alone() {
 }
 
 // ---------------------------------------------------------------------------
+// sandboxAccess resource ceilings and network allowlist
+// ---------------------------------------------------------------------------
+
+#[test]
+fn sandbox_resource_ceilings_default_to_absent_and_round_trip() {
+    let dir = TempDir::new("resource-defaults");
+    let config = load(&dir.file("config.json", r#"{"sandboxAccess": {}}"#));
+    assert!(config.sandbox_access.memory_max_mb.is_none());
+    assert!(config.sandbox_access.pids_max.is_none());
+    assert!(config.sandbox_access.cpu_max.is_none());
+    assert!(config.sandbox_access.net_allowlist.is_none());
+
+    let config = load(&dir.file(
+        "limits.json",
+        r#"{"sandboxAccess": {"memoryMaxMb": 2048, "pidsMax": 128, "cpuMax": "50000 100000", "network": true, "netAllowlist": ["api.example.com", "*.trusted.test"]}}"#,
+    ));
+    assert_eq!(config.sandbox_access.memory_max_mb, Some(2048));
+    assert_eq!(config.sandbox_access.pids_max, Some(128));
+    assert_eq!(
+        config.sandbox_access.cpu_max.as_deref(),
+        Some("50000 100000")
+    );
+    assert_eq!(
+        config.sandbox_access.net_allowlist.as_deref(),
+        Some(["api.example.com".to_string(), "*.trusted.test".to_string()].as_slice())
+    );
+    assert!(config.validate().is_ok());
+    let value = serde_json::to_value(&config).expect("config serializes");
+    assert_eq!(value["sandboxAccess"]["memoryMaxMb"], 2048);
+    assert_eq!(value["sandboxAccess"]["pidsMax"], 128);
+    assert_eq!(value["sandboxAccess"]["cpuMax"], "50000 100000");
+    assert_eq!(value["sandboxAccess"]["netAllowlist"][0], "api.example.com");
+}
+
+#[test]
+fn zero_is_an_explicit_uncapped_ceiling_not_absent() {
+    // The merge rule distinguishes "unset" (`None`, keep the default) from an
+    // explicit zero, which `grants::apply_to_spec` translates into "no limit".
+    let dir = TempDir::new("resource-zero");
+    let config = load(&dir.file(
+        "config.json",
+        r#"{"sandboxAccess": {"memoryMaxMb": 0, "pidsMax": 0, "cpuMax": "max"}}"#,
+    ));
+    assert_eq!(config.sandbox_access.memory_max_mb, Some(0));
+    assert_eq!(config.sandbox_access.pids_max, Some(0));
+    assert_eq!(config.sandbox_access.cpu_max.as_deref(), Some("max"));
+    assert!(config.validate().is_ok());
+}
+
+#[test]
+fn a_net_allowlist_without_the_network_switch_is_refused() {
+    let dir = TempDir::new("allowlist-without-network");
+    let config = load(&dir.file(
+        "config.json",
+        r#"{"sandboxAccess": {"netAllowlist": ["api.example.com"]}}"#,
+    ));
+    let error = config.validate().expect_err("contradictory config");
+    assert_eq!(error.kind(), ErrorKind::Invalid);
+    assert!(
+        error.message().contains("netAllowlist") && error.message().contains("network: true"),
+        "unexpected error: {}",
+        error.message()
+    );
+
+    // An empty list is harmless: it means "no allowlist", not "an allowlist
+    // that cannot be used".
+    let config = load(&dir.file("empty.json", r#"{"sandboxAccess": {"netAllowlist": []}}"#));
+    assert!(config.validate().is_ok());
+}
+
+// ---------------------------------------------------------------------------
 // subagent.maxActive
 // ---------------------------------------------------------------------------
 

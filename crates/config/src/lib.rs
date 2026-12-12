@@ -325,6 +325,23 @@ pub struct SandboxAccessConfig {
     /// the same answer today but not the same answer as a written default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub network: Option<bool>,
+    /// Linux cgroup v2 `memory.max` in MB. `None` keeps the built-in ceiling;
+    /// `Some(0)` removes the ceiling explicitly.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_max_mb: Option<u64>,
+    /// Linux cgroup v2 `pids.max`. `None` keeps the built-in ceiling;
+    /// `Some(0)` removes it explicitly.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pids_max: Option<u32>,
+    /// Linux cgroup v2 `cpu.max`, in `"quota period"` form. `None` leaves CPU
+    /// uncapped; `Some("max")` also leaves it uncapped.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_max: Option<String>,
+    /// Host allowlist for network access. Empty with `network: true` means the
+    /// whole network; a non-empty list runs through the sandbox proxy and only
+    /// those hosts (exact or `*.suffix`) are reachable. Requires network on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub net_allowlist: Option<Vec<String>>,
 }
 
 /// The `"plugins"` object: which plugins in `<dataDir>/plugins` a session may
@@ -1345,6 +1362,18 @@ impl Config {
             if access.network.is_some() {
                 self.sandbox_access.network = access.network;
             }
+            if access.memory_max_mb.is_some() {
+                self.sandbox_access.memory_max_mb = access.memory_max_mb;
+            }
+            if access.pids_max.is_some() {
+                self.sandbox_access.pids_max = access.pids_max;
+            }
+            if access.cpu_max.is_some() {
+                self.sandbox_access.cpu_max = access.cpu_max;
+            }
+            if access.net_allowlist.is_some() {
+                self.sandbox_access.net_allowlist = access.net_allowlist;
+            }
         }
         if let Some(mut search) = raw.search {
             // An explicitly present but empty `"search": {}` means "use the
@@ -1442,6 +1471,22 @@ impl Config {
         }
         if self.data_dir.is_empty() {
             return Err(Error::new(ErrorKind::Invalid, "config: dataDir is empty"));
+        }
+        if self
+            .sandbox_access
+            .net_allowlist
+            .as_ref()
+            .is_some_and(|hosts| !hosts.is_empty())
+            && !self.sandbox_allow_net()
+        {
+            // A host allowlist without the network switch is contradictory: the
+            // sandbox would be built with `allow_net = false`, and every listed
+            // host would be dead on arrival. Refuse the file instead of letting
+            // the first command discover it.
+            return Err(Error::new(
+                ErrorKind::Invalid,
+                "config: sandboxAccess.netAllowlist requires sandboxAccess.network: true",
+            ));
         }
         match self.store.fsync.as_str() {
             FSYNC_TURN | FSYNC_EVERY => {}
@@ -2624,6 +2669,10 @@ struct RawSandboxAccessConfig {
     /// this type is that the two are distinguishable, so this must not be a bare
     /// `bool` with `#[serde(default)]`.
     network: Option<bool>,
+    memory_max_mb: Option<u64>,
+    pids_max: Option<u32>,
+    cpu_max: Option<String>,
+    net_allowlist: Option<Vec<String>>,
 }
 
 #[derive(Debug, Default, Deserialize)]

@@ -66,13 +66,18 @@ true，因为 PID 命名空间加 `--die-with-parent` 会在 runner 退出时收
 - `Mode`：`ReadOnly` / `WorkspaceWrite` / `FullAccess`；`as_str()` 返回配置拼写
   `"read-only"` / `"workspace-write"` / `"full-access"`；`mode_from_str()` 只认
   这三个拼写。
-- `Spec { mode, workspace, allow_net, extra_write, extra_read, wrapper }`：workspace 必须是绝对
+- `Spec { mode, workspace, allow_net, extra_write, extra_read, wrapper, resources, net_allowlist }`：workspace 必须是绝对
   路径、存在且是目录；文件系统根被拒绝（那等于 full-access）。`allow_net` 缺省为
   `false`，唯一来源是配置里的 `sandboxAccess.network`。在 Linux/macOS 上它是真的
   开关；**Windows 的受限令牌不限制网络**，所以这个字段在 Windows 上被忽略，
   `Support.network` 固定为 `false`。`wrapper` 是“`main` 第一句调用
   `maybe_exec_helper` 的可执行文件”，默认 `None` 表示本进程（`agent-evolution`
   自己）；把本 crate 当库嵌进别的宿主才需要设置它。
+  `resources` 是 Linux cgroup v2 的 `memory.max` / `pids.max` / `cpu.max` 上限，
+  默认 4 GiB / 512 pids / 不设 CPU；控制组不可委派时不会阻止文件或网络沙箱启动，
+  原因写进 `Support.detail`。`net_allowlist` 只在 `allow_net = true` 时合法，非空时
+  Linux 启动一个只监听回环的 CONNECT 代理，并让 Landlock 只允许连接该代理端口；
+  它按主机名（精确名或 `*.suffix`）放行，UDP 和直连 DNS 不在约束内。
   `extra_read` 是“workspace 之外仍可读”的路径；Linux 的 bwrap 对主机根做只读挂载、
   Landlock 策略只管写，macOS 的 profile 已经 `allow file-read*`，Windows 的写受限令牌
   不限制读，所以这三个平台上它都是空操作。不存在的读路径会被跳过而不是拒绝：这份清单
@@ -110,6 +115,14 @@ true，因为 PID 命名空间加 `--die-with-parent` 会在 runner 退出时收
   `sandbox: landlock helper:`、`sandbox-exec:`、`agent-evolution: sandbox:`）。`shell` 工具用它们把一个非零退出
   区分为“真命令失败”“沙箱拒绝了这次文件效果”“runner 根本没把命令跑起来”，
   后者优先；未经后端签名匹配的非零退出仍然只是命令数据。
+  `enforcement()` 是正式字段（`full` / `partial` / `none`），不再让宿主从
+  `Support.enforced` 猜；`runner_failure_exit_codes()` 给出“runner 失败时只可能是
+  哪些退出码”（Windows 包装器 `1`、Landlock helper `126`、no-op 与 full-access
+  为空表示任意非零），`runner_failure_informational_lines()` 排除
+  `bwrap: No permissions to create new namespace` 这类已知提示行，避免把可理解的
+  降级提示误报成 runner 崩溃。两者都由 `shell` 的 `classify_sandbox_outcome`
+  在匹配签名之前使用。`for_policy()` 不在这里：一次性授权由 `agent-evolution-exec`
+  的 `Sandbox` 重新 `new` 一个 enforcer，crate 本身不保存跨调用状态。
 - `new(spec, logger) -> Result<Box<dyn Enforcer>>`：唯一安装入口。失败语义：
   非法 spec → `ErrorKind::Invalid`；本机不支持或安装后无法执行 → `ErrorKind::Refused`；
   enforcer 已关闭 → `ErrorKind::Conflict`。

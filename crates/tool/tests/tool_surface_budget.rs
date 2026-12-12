@@ -49,6 +49,9 @@ use agent_evolution_tool::{AskRequest, Asker, Tool};
 /// - 2026-12-12: `ask_user_question` gains fixed `options`/`multiSelect` so the
 ///   browser can offer real answer buttons (7834 estimated over 28 tools). The
 ///   schema is a capability, not prose; the ceiling moves to 7900.
+/// - 2026-12-12: `shell` gains `extraWrite` for the approved one-call writable
+///   roots (7939 estimated over 28 tools). The parameter is a capability and
+///   the per-tool ceiling below moves with it; the surface ceiling moves to 8000.
 ///
 /// The estimator ran within 0.5% of the provider's own count on the same
 /// surface, which is why it can stand in for a live endpoint.
@@ -56,14 +59,15 @@ use agent_evolution_tool::{AskRequest, Asker, Tool};
 /// Next target, not yet enforced: deferred exposure (a core set by default, the
 /// rest behind a search tool) would remove roughly half of what remains. That is
 /// a product change, so it gets its own commit and its own ceiling.
-const SURFACE_TOKEN_CEILING: usize = 7_900;
+const SURFACE_TOKEN_CEILING: usize = 8_000;
 
 /// Ceiling for one tool's name + description + schema.
 ///
 /// `shell` pays for the escalation and containment contract, which is
-/// safety-critical text and should not be cut to win a benchmark; 550 lets it
-/// keep that contract while stopping a second tool from growing into a manual.
-const ONE_TOOL_TOKEN_CEILING: usize = 550;
+/// safety-critical text and should not be cut to win a benchmark; 650 lets it
+/// keep that contract plus the `extraWrite` parameter while stopping a second
+/// tool from growing into a manual.
+const ONE_TOOL_TOKEN_CEILING: usize = 650;
 
 /// Deterministic, offline estimate of how many prompt tokens a spec costs.
 ///

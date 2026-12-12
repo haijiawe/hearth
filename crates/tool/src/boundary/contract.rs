@@ -80,6 +80,31 @@ impl Call {
             .unwrap_or(false)
     }
 
+    /// Absolute roots the model asked to add for this one shell call. This is a
+    /// request, not a grant: the executor must approve it, and the shell tool
+    /// turns it into a per-call sandbox policy only after that proof.
+    pub fn requested_extra_write(&self) -> Vec<String> {
+        self.args
+            .get("extraWrite")
+            .and_then(Value::as_array)
+            .map(|paths| {
+                paths
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|path| !path.is_empty())
+                    .map(ToOwned::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Either form of boundary relief: leave the sandbox entirely, or widen it
+    /// with approved roots for this call. Both need one operator decision.
+    pub fn requests_sandbox_relief(&self) -> bool {
+        self.requests_escalation() || !self.requested_extra_write().is_empty()
+    }
+
     /// Adapt a frozen provider `ToolCall` without changing its shape.
     pub fn from_tool_call(call: &ToolCall, workspace: impl Into<String>) -> Self {
         Self {

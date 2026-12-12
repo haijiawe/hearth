@@ -26,12 +26,18 @@ MCP 条目的错误不会让整份配置加载失败：坏条目被跳过并记�
 - `MCPServerConfig` / `MCPOAuthConfig` / `MCPConfig` / `SkillsConfig` / `SubagentConfig`：与 Go 配置相同的
   JSON 形状（`servers`, `roots`, `maxDepth`, `timeoutMs` 等）。`MCPOAuthConfig` 的
   `oauth` 为空对象时表示让 CLI 做发现；它只放端点、client 和 scope，token 不在配置里。
-- `SandboxAccessConfig`：`sandboxAccess` 对象，三个成员 `read`、`write`、`network`。
+- `SandboxAccessConfig`：`sandboxAccess` 对象，成员 `read`、`write`、`network`、
+  `memoryMaxMb`、`pidsMax`、`cpuMax`、`netAllowlist`。
   `read`/`write` 是对沙箱默认授权的整体替换（显式空列表表示“什么都不额外授权”）；
   `network` 是布尔值，决定沙箱子进程能不能用网络，缺省即 `false`。
-  三个成员都是 `Option`，因为“没写”和“写了 false/空列表”必须可区分：
-  前者落到默认值，后者是操作者的明确决定。`sandbox_allow_net()` 是读 `network` 的
-  唯一入口——它把“缺省”和“显式 false”收敛成同一个有效答案 `false`。
+  `memoryMaxMb`/`pidsMax` 是 Linux cgroup v2 的字节与进程数上限；`cpuMax` 原样
+  写入 `cpu.max`（`"max"` 或空表示不限）；`netAllowlist` 是精确主机名或
+  `*.suffix` 的通配主机清单，只允许在 `network: true` 时使用，否则
+  `validate()` 直接拒绝，避免一份自相矛盾的配置拖到第一条命令才失败。
+  所有成员都是 `Option`，因为“没写”和“写了 false/空列表/0”必须可区分：
+  前者落到默认值，后者是操作者的明确决定——尤其 `0` 是显式的“不设上限”，
+  不是“没有配置”。`sandbox_allow_net()` 是读 `network` 的唯一入口——它把“缺省”
+  和“显式 false”收敛成同一个有效答案 `false`。
 - `CacheConfig` / `CacheProviderConfig` / `PruneConfig`：`cache` 段。前者是
   `providers`（按 host 覆盖内置缓存表）加 `prune`（请求级工具结果修剪，默认关）。
   这里只做**解析与校验**：`mode`/`scope` 只接受文档里的拼写，同一 host 不许声明两次，

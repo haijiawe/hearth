@@ -411,15 +411,13 @@ fn build_shell(
     let mut spec = SandboxSpec::new(mode);
     spec.workspace = workspace.to_string();
     let grants = crate::grants::effective(cfg);
-    spec.extra_read = grants.read;
-    spec.extra_write = grants.write;
-    spec.allow_net = grants.allow_net;
+    crate::grants::apply_to_spec(&mut spec, &grants);
     let enforcer: Arc<dyn agent_evolution_sandbox::Enforcer> = Arc::from(
-        agent_evolution_sandbox::new(spec, None)
+        agent_evolution_sandbox::new(spec.clone(), None)
             .map_err(|err| format!("sandbox: {}", err.message()))?,
     );
-    let mut shell =
-        ShellTool::new(DefaultLimits).with_sandbox(crate::exec_sandbox::tool_sandbox(enforcer));
+    let mut shell = ShellTool::new(DefaultLimits)
+        .with_sandbox(crate::exec_sandbox::tool_sandbox_with_spec(enforcer, spec));
     if let Some(remote) = remote {
         shell = shell.with_remote(remote.clone());
     }

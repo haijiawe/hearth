@@ -117,7 +117,7 @@ func Available() Support
 | 平台 | 文件 | 手段 | 状态 |
 | --- | --- | --- | --- |
 | Windows | `windows.go` | 两层环：Job Object（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`、`JOB_OBJECT_LIMIT_PROCESS_MEMORY`、`JOB_OBJECT_LIMIT_ACTIVE_PROCESS`、`JOB_OBJECT_LIMIT_JOB_MEMORY`；`AssignProcessToJobObject` 在 `cmd.Start` 之后由 `exec` 回调）+ AppContainer（`CreateAppContainerProfile` 得到 package SID，给它一条继承式 ACE 授予 workspace 写权限，用 `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` 在容器里起进程；`allow_net` 才追加 `internetClient` 能力）；因为 `CreateProcessW` 的 attribute list 无法由 `std::process::Command` 表达，`Apply` 把命令改写成 `agent-evolution <program> <args…>`，wrapper 在 `main` 第一句回答 `maybe_exec_helper()` | **本机实测**（写工作区成功、写同级目录被 OS 拒绝、无能力时 loopback 连接被拒） |
-| Linux | `linux.go` | `landlock_create_ruleset` + `landlock_add_rule` + `landlock_restrict_self`（原始 syscall，`x/sys/unix` 若已提供则用包），ABI ≥ 1 限制文件系统，ABI ≥ 4 限制网络 | **运行时验证**（Ubuntu CI runner 每次 push 跑 `crates/sandbox/tests/linux.rs` 五个用例：workspace 内写成功、外被拒、read-only 拒写、`extra_write` 按名授权、无 `allow_net` 时 connect 被内核拒绝且 `allow_net` 时连通） |
+| Linux | `linux.go` | `landlock_create_ruleset` + `landlock_add_rule` + `landlock_restrict_self`（原始 syscall，`x/sys/unix` 若已提供则用包），ABI ≥ 1 限制文件系统，ABI ≥ 4 限制网络；bwrap 优先，`Spec.net_allowlist` 非空时启动回环 CONNECT 代理并只放行该端口 | **运行时验证**（Ubuntu CI runner 每次 push 跑 `crates/sandbox/tests/linux.rs` 六个用例：workspace 内写成功、外被拒、read-only 拒写、`extra_write` 按名授权、无 `allow_net` 时 connect 被内核拒绝且 `allow_net` 时连通、allowlist 下直连非代理端口被拒） |
 | macOS | `darwin.go` | 生成 `sandbox-exec` profile：`(deny default)` + 放行工作区读写 + `(deny network*)` | **运行时验证**（`sandbox macos-latest` job 每次 push 跑 `crates/sandbox/tests/macos.rs` 五个用例：模式矩阵、workspace 内写成功/外被拒、read-only 拒写、`extra_write` 按名授权、`allow_net` 两向） |
 | 其它/不支持 | `unsupported.go` | `New` 在要求限制时返回错误 | — |
 
@@ -279,7 +279,9 @@ bin/agent-evolution.exe chat --sandbox=read-only "写一个文件到 /tmp"   # �
   （`windows_reads_are_granted_only_where_asked`）；用真实 `git config --global --get user.name`
   端到端验证过，输出即配置里的名字。
   网络是第三个开关，同样是 `sandboxAccess` 的成员：`sandboxAccess.network: true` 才给
-  `internetClient` 能力，缺省（以及显式 `false`）是没有 socket 的容器。本机实测
+  `internetClient` 能力，缺省（以及显式 `false`）是没有 socket 的容器。同一段还接受
+  `memoryMaxMb` / `pidsMax` / `cpuMax` / `netAllowlist`：前三者只在 Linux cgroup v2
+  可用时生效，`netAllowlist` 必须与 `network: true` 同时出现，否则配置校验直接拒绝。本机实测
   （`windows_network_follows_the_spec_switch`，连跑 8 次稳定）：关掉时对 `8.8.8.8:53`、
   `1.1.1.1:53`、`114.114.114.114:53`、`192.168.1.1:80` 全部 `refused: permission denied`，
   打开时全部 `connected`。loopback 不做正向用例：AppContainer 要连回环还得

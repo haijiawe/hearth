@@ -206,25 +206,27 @@ impl Policy for Rules {
         // denied; a tool it allows becomes one question whose answer applies to
         // this call only. The executor sets `approved_escalation` after the
         // answer; the tool refuses the argument without that proof.
-        if call.name != "shell" || !call.requests_escalation() {
+        if call.name != "shell" || !call.requests_sandbox_relief() {
             return (decision, reason);
         }
         if self.escalation_is_redundant() {
             return (
                 decision,
-                format!("{reason}; escalation requested, but this mode already runs commands without a sandbox"),
+                format!("{reason}; sandbox relief requested, but this mode already runs commands without a sandbox"),
             );
         }
+        let relief = if call.requests_escalation() {
+            "escalation requested: approving runs this one command outside the sandbox with the operator's privileges"
+        } else {
+            "extraWrite requested: approving adds these writable roots to this one command's sandbox; it stays confined"
+        };
         match decision {
-            Decision::Allow | Decision::Ask => (
-                Decision::Ask,
-                format!(
-                    "{reason}; escalation requested: approving runs this one command outside the sandbox with the operator's privileges"
-                ),
-            ),
+            Decision::Allow | Decision::Ask => (Decision::Ask, format!("{reason}; {relief}")),
             Decision::Deny => (
                 Decision::Deny,
-                format!("{reason}; escalation requested, but this mode does not allow the tool"),
+                format!(
+                    "{reason}; sandbox relief requested, but this mode does not allow the tool"
+                ),
             ),
         }
     }

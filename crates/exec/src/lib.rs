@@ -319,6 +319,36 @@ impl Pipe {
     }
 }
 
+/// Completeness of the restriction installed on one process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Enforcement {
+    Full,
+    Partial,
+    None,
+}
+
+impl Enforcement {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Partial => "partial",
+            Self::None => "none",
+        }
+    }
+}
+
+/// One call's confinement request. This is the Rust equivalent of DSH's
+/// per-call `SandboxPolicy`: a command does not inherit a process-wide mode
+/// forever, it carries the policy it was admitted under, including the
+/// additional writable roots an operator approved for this exact call.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SandboxPolicy {
+    pub mode: String,
+    pub workspace: String,
+    pub extra_write: Vec<String>,
+    pub allow_net: bool,
+}
+
 /// A per-process restriction installed before the child exists.
 ///
 /// Rust has no optional interfaces. The two hooks that Go expressed as separate
@@ -334,6 +364,25 @@ impl Pipe {
 pub trait Sandbox: Send + Sync {
     /// Stable name used in error messages and `doctor` output.
     fn name(&self) -> &str;
+    /// How completely this restriction covers the mode it was installed for.
+    fn enforcement(&self) -> Enforcement {
+        Enforcement::Full
+    }
+    /// The policy this sandbox was built from. Used by the tool layer as the
+    /// base for a per-call override; the default is empty because test and
+    /// third-party sandboxes may not have a policy at all.
+    fn policy(&self) -> SandboxPolicy {
+        SandboxPolicy::default()
+    }
+
+    /// Build a one-call sandbox for `policy`, or `None` when this backend
+    /// cannot vary its policy and the base handle already represents it.
+    /// The caller owns the returned handle and must give it the same
+    /// `apply`/`abort_apply`/`after_start` lifecycle as the base.
+    fn for_policy(&self, _policy: &SandboxPolicy) -> CoreResult<Option<Arc<dyn Sandbox>>> {
+        Ok(None)
+    }
+
     /// Install restrictions. Returning `Err` means nothing may be started.
     fn apply(&self, command: &mut std::process::Command) -> CoreResult<()>;
     /// Called exactly once when `apply` succeeded but `spawn` failed, so a
@@ -358,6 +407,17 @@ pub trait Sandbox: Send + Sync {
     /// Lowercase stderr signatures that identify the runner failing before the
     /// wrapped command executed. This is not a denial: the command never ran.
     fn runner_failure_signatures(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Exit codes that a runner-failure signature may match. Empty means any
+    /// nonzero exit; a backend whose wrapper reserves one code narrows this.
+    fn runner_failure_exit_codes(&self) -> &'static [i32] {
+        &[]
+    }
+
+    /// Benign stderr lines excluded before runner-failure matching.
+    fn runner_failure_informational_lines(&self) -> &'static [&'static str] {
         &[]
     }
 }

@@ -29,7 +29,7 @@ use crate::job_windows::{
     CREATE_SUSPENDED, DEFAULT_LIMITS,
 };
 use crate::windows_acl::{self, WrapperSpec, HELPER_ENV};
-use crate::{Enforcer, Spec, Support, ERR_CLOSED, ERR_UNAVAILABLE};
+use crate::{Enforcement, Enforcer, Spec, Support, ERR_CLOSED, ERR_UNAVAILABLE};
 
 pub(crate) static PLATFORM: WindowsPlatform = WindowsPlatform;
 
@@ -192,6 +192,12 @@ impl Enforcer for JobEnforcer {
         }
     }
 
+    fn enforcement(&self) -> Enforcement {
+        // Write-only confinement is a real restriction, but it is not the full
+        // file/network boundary the mode name can suggest.
+        Enforcement::Partial
+    }
+
     fn apply(&self, command: &mut std::process::Command) -> CoreResult<()> {
         use std::os::windows::process::CommandExt;
 
@@ -340,6 +346,11 @@ impl Enforcer for JobEnforcer {
             "agent-evolution: sandbox:",
             "agent-evolution: sandbox wrapper:",
         ]
+    }
+
+    fn runner_failure_exit_codes(&self) -> &'static [i32] {
+        // helper_code returns 1 on every wrapper-side failure.
+        &[1]
     }
 
     fn close(&self) -> CoreResult<()> {

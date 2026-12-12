@@ -106,6 +106,42 @@ pub fn mode_from_str(raw: &str) -> Option<Mode> {
     }
 }
 
+/// Kernel resource ceilings applied to a sandboxed child. They are separate
+/// from file and network policy: a command can be perfectly confined on disk
+/// and still exhaust the host's memory or process table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourceLimits {
+    /// `memory.max`, in bytes. `None` leaves memory uncapped.
+    pub memory_max_bytes: Option<u64>,
+    /// `pids.max`. `None` leaves the process count uncapped.
+    pub pids_max: Option<u32>,
+    /// `cpu.max`, in the kernel's `"quota period"` spelling (for example
+    /// `"400000 100000"` for four CPUs). `None` leaves CPU uncapped.
+    pub cpu_max: Option<String>,
+}
+
+impl Default for ResourceLimits {
+    fn default() -> Self {
+        Self {
+            // Enough for a browser build or a test shard, low enough that a
+            // runaway program cannot take the machine down before the timeout.
+            memory_max_bytes: Some(4 * 1024 * 1024 * 1024),
+            pids_max: Some(512),
+            // CPU is not delegated on every host (WSL's default hierarchy
+            // exposes memory and pids but not cpu), so a default here would
+            // turn a working memory cap into a refused sandbox. Operators who
+            // need it can set the field explicitly.
+            cpu_max: None,
+        }
+    }
+}
+
+impl ResourceLimits {
+    pub fn is_empty(&self) -> bool {
+        self.memory_max_bytes.is_none() && self.pids_max.is_none() && self.cpu_max.is_none()
+    }
+}
+
 /// One execution's requested guarantee.
 ///
 /// `workspace` must be absolute; it is resolved (symlinks included) by [`new`],
@@ -125,6 +161,14 @@ pub struct Spec {
     /// Landlock policy here grants writes only — reads are never restricted — so this
     /// list is a no-op there; on macOS it becomes `file-read*` rules.
     pub extra_read: Vec<String>,
+    /// cgroup v2 ceilings when the host can create a delegated cgroup. The
+    /// platform reports an unavailable cgroup in [`Support::detail`] instead of
+    /// pretending the ceilings exist.
+    pub resources: ResourceLimits,
+    /// Hostnames a `shell` child may reach through the sandbox's outbound
+    /// proxy. Empty plus `allow_net` means the whole network; empty plus
+    /// `!allow_net` means none. Entries are exact hosts or `*.suffix` wildcards.
+    pub net_allowlist: Vec<String>,
     /// The executable that hosts the re-exec wrapper, when that is not this
     /// process. The wrapper must call [`maybe_exec_helper`] as its first
     /// statement; `agent-evolution` does, and so does the sandbox's own test child. A
@@ -142,7 +186,36 @@ impl Spec {
             allow_net: false,
             extra_write: Vec::new(),
             extra_read: Vec::new(),
+            resources: ResourceLimits::default(),
+            net_allowlist: Vec::new(),
             wrapper: None,
+        }
+    }
+}
+
+/// How completely the selected backend enforces the requested policy.
+///
+/// This is separate from [`Support`]: support describes what the mechanism
+/// can do on this host, while enforcement describes what this backend actually
+/// applies to the current process. Windows reports `Partial` because its
+/// restricted token confines writes only; full-access reports `None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Enforcement {
+    /// Every promised file effect is confined.
+    Full,
+    /// A real restriction is installed, but it covers only a subset of the
+    /// dimensions the mode name suggests.
+    Partial,
+    /// No restriction is installed.
+    None,
+}
+
+impl Enforcement {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Partial => "partial",
+            Self::None => "none",
         }
     }
 }
@@ -190,6 +263,13 @@ pub trait Enforcer: Send + Sync {
     /// What this enforcer actually installed.
     fn support(&self) -> Support;
 
+    /// How completely this enforcer applies the mode it was installed for.
+    /// Defaults to `Full` because every non-noop backend in this crate either
+    /// installs a real restriction or refuses; Windows overrides it.
+    fn enforcement(&self) -> Enforcement {
+        Enforcement::Full
+    }
+
     /// Install the restriction on a command that is about to be spawned.
     /// Returning `Err` means the caller must not start the process.
     fn apply(&self, command: &mut std::process::Command) -> CoreResult<()>;
@@ -217,6 +297,20 @@ pub trait Enforcer: Send + Sync {
     /// before the wrapped command executed. A runner failure is different from
     /// a denial: the command never ran, so retrying the command cannot help.
     fn runner_failure_signatures(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Exit codes that a runner-failure signature is allowed to match. Empty
+    /// means any nonzero exit. Landlock uses its dedicated 125, and the
+    /// Windows restricted-token wrapper exits 1 before the child starts.
+    fn runner_failure_exit_codes(&self) -> &'static [i32] {
+        &[]
+    }
+
+    /// Benign stderr lines excluded before runner-failure matching. DSH keeps
+    /// this per rule so a launcher's "partial enforcement" notice is never
+    /// classified as a fatal runner failure.
+    fn runner_failure_informational_lines(&self) -> &'static [&'static str] {
         &[]
     }
 

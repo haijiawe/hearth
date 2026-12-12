@@ -205,11 +205,9 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
     let mut spec = SandboxSpec::new(mode);
     spec.workspace = options.workspace.to_string_lossy().into_owned();
     let grants = crate::grants::effective(&cfg);
-    spec.extra_read = grants.read;
-    spec.extra_write = grants.write;
-    spec.allow_net = grants.allow_net;
+    crate::grants::apply_to_spec(&mut spec, &grants);
     let enforcer: Arc<dyn agent_evolution_sandbox::Enforcer> =
-        match agent_evolution_sandbox::new(spec, None) {
+        match agent_evolution_sandbox::new(spec.clone(), None) {
             Ok(enforcer) => Arc::from(enforcer),
             Err(err) => {
                 let _ = writeln!(
@@ -220,7 +218,7 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
                 return EXIT_FAILURE;
             }
         };
-    let sandbox = crate::exec_sandbox::tool_sandbox(enforcer);
+    let sandbox = crate::exec_sandbox::tool_sandbox_with_spec(enforcer, spec);
     let stop = Arc::new(AtomicBool::new(false));
     match agent_evolution_tool::serve_job_daemon(
         options.workspace.as_path(),

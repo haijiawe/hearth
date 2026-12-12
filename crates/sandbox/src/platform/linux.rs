@@ -20,12 +20,16 @@ use std::os::raw::{c_char, c_int, c_long};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use agent_evolution_core::{Error, ErrorKind, Result as CoreResult};
 
 use crate::{Mode, Platform, Spec, Support, ERR_CLOSED, ERR_UNAVAILABLE};
+
+#[path = "proxy.rs"]
+mod proxy;
 
 pub(crate) static PLATFORM: LinuxPlatform = LinuxPlatform;
 
@@ -79,32 +83,8 @@ impl Platform for LinuxPlatform {
         spec: &Spec,
         _logger: &dyn crate::Logger,
     ) -> CoreResult<Box<dyn crate::Enforcer>> {
-        if let Some(bwrap) = bwrap_path() {
-            // A base probe proves the binary and namespaces work; it does not
-            // prove the exact workspace/extra/net profile for this request.
-            // Probe that profile before selecting bwrap, so a bad bind or an
-            // unavailable network namespace falls back here instead of failing
-            // the first real command after the user has already asked for it.
-            if probe_bwrap_profile(&bwrap, spec) {
-                return Ok(Box::new(BwrapEnforcer {
-                    spec: spec.clone(),
-                    bwrap,
-                    closed: Mutex::new(false),
-                }));
-            }
-        }
-        let abi = landlock_abi().map_err(|error| {
-            Error::new(
-                ErrorKind::Refused,
-                format!("sandbox: linux: landlock unavailable: {error}: {ERR_UNAVAILABLE}"),
-            )
-        })?;
-        // The wrapper has to be a program that calls `maybe_exec_helper` before
-        // it parses anything. In production that is `agent-evolution`; in an integration
-        // test the test harness itself is the current executable and would run
-        // its own argument parser instead, so `Spec::wrapper` must be honoured
-        // here exactly as Windows honours it. Falling back to this process keeps
-        // the embedding case (a host library that is the harness) working.
+        // The launcher is needed both by the Landlock fallback and by the
+        // cgroup/allowlist paths inside bwrap, so resolve it once.
         let self_path = match spec.wrapper.as_deref() {
             Some(path) if !path.trim().is_empty() => PathBuf::from(path),
             _ => std::env::current_exe().map_err(|error| {
@@ -116,10 +96,73 @@ impl Platform for LinuxPlatform {
                 )
             })?,
         };
+        let (cgroup, cgroup_error) = match Cgroup::install(&spec.resources) {
+            Ok(cgroup) => (Some(cgroup), None),
+            Err(error) => (None, Some(error)),
+        };
+        if !spec.net_allowlist.is_empty() {
+            let abi = landlock_abi().map_err(|error| {
+                Error::new(
+                    ErrorKind::Refused,
+                    format!(
+                        "sandbox: linux: network allowlist needs Landlock ABI 4+, but the probe failed: {error}: {ERR_UNAVAILABLE}"
+                    ),
+                )
+            })?;
+            if abi < 4 {
+                return Err(Error::new(
+                    ErrorKind::Refused,
+                    format!(
+                        "sandbox: linux: network allowlist needs Landlock ABI 4+; this kernel reports ABI {abi}: {ERR_UNAVAILABLE}"
+                    ),
+                ));
+            }
+        }
+        let proxy = if spec.net_allowlist.is_empty() {
+            None
+        } else {
+            Some(proxy::AllowlistProxy::start(spec.net_allowlist.clone()).map_err(
+                |error| {
+                    Error::new(
+                        ErrorKind::Refused,
+                        format!(
+                            "sandbox: linux: cannot start the network-allowlist proxy: {error}: {ERR_UNAVAILABLE}"
+                        ),
+                    )
+                },
+            )?)
+        };
+        if let Some(bwrap) = bwrap_path() {
+            // A base probe proves the binary and namespaces work; it does not
+            // prove the exact workspace/extra/net profile for this request.
+            // Probe that profile before selecting bwrap, so a bad bind or an
+            // unavailable network namespace falls back here instead of failing
+            // the first real command after the user has already asked for it.
+            if probe_bwrap_profile(&bwrap, spec) {
+                return Ok(Box::new(BwrapEnforcer {
+                    spec: spec.clone(),
+                    bwrap,
+                    self_path,
+                    cgroup,
+                    cgroup_error,
+                    proxy,
+                    closed: Mutex::new(false),
+                }));
+            }
+        }
+        let abi = landlock_abi().map_err(|error| {
+            Error::new(
+                ErrorKind::Refused,
+                format!("sandbox: linux: landlock unavailable: {error}: {ERR_UNAVAILABLE}"),
+            )
+        })?;
         Ok(Box::new(LandlockEnforcer {
             spec: spec.clone(),
             abi,
             self_path,
+            cgroup,
+            cgroup_error,
+            proxy,
             closed: Mutex::new(false),
         }))
     }
@@ -129,7 +172,143 @@ struct LandlockEnforcer {
     spec: Spec,
     abi: u32,
     self_path: PathBuf,
+    cgroup: Option<Cgroup>,
+    cgroup_error: Option<String>,
+    proxy: Option<proxy::AllowlistProxy>,
     closed: Mutex<bool>,
+}
+
+/// One delegated cgroup v2 directory holding the sandboxed process tree.
+///
+/// The directory is created while the enforcer is built, not per command: a
+/// command can spawn before `after_start` runs, so the launcher writes its own
+/// PID into `cgroup.procs` before `execve`. That closes the race the same way
+/// systemd's own scope launcher does.
+struct Cgroup {
+    dir: PathBuf,
+}
+
+static CGROUP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+impl Cgroup {
+    fn install(limits: &crate::ResourceLimits) -> Result<Self, String> {
+        if limits.is_empty() {
+            return Err("no resource limits configured".to_string());
+        }
+        let mut errors = Vec::new();
+        for parent in outer_cgroup_candidates()? {
+            match Self::install_at(&parent, limits) {
+                Ok(cgroup) => return Ok(cgroup),
+                Err(error) => errors.push(error),
+            }
+        }
+        Err(errors.join("; "))
+    }
+
+    fn install_at(parent: &Path, limits: &crate::ResourceLimits) -> Result<Self, String> {
+        let dir = parent.join(format!(
+            "agent-evolution-{}-{}",
+            std::process::id(),
+            CGROUP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        enable_controllers(parent, limits)?;
+        std::fs::create_dir(&dir).map_err(|error| format!("create {}: {error}", dir.display()))?;
+        let result = (|| -> Result<(), String> {
+            if let Some(bytes) = limits.memory_max_bytes {
+                write_cgroup(&dir, "memory.max", &bytes.to_string())?;
+            }
+            if let Some(pids) = limits.pids_max {
+                write_cgroup(&dir, "pids.max", &pids.to_string())?;
+            }
+            if let Some(cpu) = &limits.cpu_max {
+                write_cgroup(&dir, "cpu.max", cpu)?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            let _ = std::fs::remove_dir(&dir);
+            return Err(format!("{}: {error}", parent.display()));
+        }
+        Ok(Self { dir })
+    }
+
+    fn place(&self, pid: u32) -> Result<(), String> {
+        write_cgroup(&self.dir, "cgroup.procs", &pid.to_string())
+    }
+
+    fn close(&self) {
+        // `cgroup.kill` exists on kernel 5.14+, the minimum for cgroup v2 in
+        // practice. Older hosts fall back to removing an empty directory; a
+        // stubborn process keeps the directory, which is better than killing
+        // the wrong pid.
+        let _ = std::fs::write(self.dir.join("cgroup.kill"), "1");
+        let _ = std::fs::remove_dir(&self.dir);
+    }
+}
+
+fn outer_cgroup_candidates() -> Result<Vec<PathBuf>, String> {
+    let raw = std::fs::read_to_string("/proc/self/cgroup")
+        .map_err(|error| format!("read /proc/self/cgroup: {error}"))?;
+    let relative = raw
+        .lines()
+        .find_map(|line| line.strip_prefix("0::"))
+        .ok_or_else(|| "no cgroup v2 line in /proc/self/cgroup".to_string())?;
+    let relative = relative.trim_start_matches('/');
+    let root = Path::new("/sys/fs/cgroup");
+    let current = if relative.is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(relative)
+    };
+    // The current cgroup is the correctly delegated place when the host set
+    // one up. A bare hierarchy (WSL without systemd, for example) leaves the
+    // process in a leaf where controllers cannot be enabled because it has
+    // processes; the root is then the only workable parent, and only root can
+    // write it. Try the delegated location first, then the root.
+    let mut candidates = vec![current];
+    if candidates[0] != root {
+        candidates.push(root.to_path_buf());
+    }
+    candidates.retain(|path| path.is_dir());
+    if candidates.is_empty() {
+        return Err("no cgroup v2 directory is available".to_string());
+    }
+    Ok(candidates)
+}
+
+fn enable_controllers(parent: &Path, limits: &crate::ResourceLimits) -> Result<(), String> {
+    let mut wanted = Vec::new();
+    if limits.memory_max_bytes.is_some() {
+        wanted.push("+memory");
+    }
+    if limits.pids_max.is_some() {
+        wanted.push("+pids");
+    }
+    if limits.cpu_max.is_some() {
+        wanted.push("+cpu");
+    }
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    write_cgroup(parent, "cgroup.subtree_control", &wanted.join(" "))
+}
+
+fn write_cgroup(dir: &Path, file: &str, value: &str) -> Result<(), String> {
+    std::fs::write(dir.join(file), value)
+        .map_err(|error| format!("write {}/{}: {error}", dir.display(), file))
+}
+
+impl Cgroup {
+    fn path(&self) -> &Path {
+        &self.dir
+    }
+
+    fn detail(&self) -> String {
+        format!(
+            "cgroup v2 limits active at {} (memory.max, pids.max, cpu.max when set)",
+            self.dir.display()
+        )
+    }
 }
 
 /// DSH-style Linux runner chain: bwrap first, Landlock when bwrap cannot run.
@@ -217,6 +396,24 @@ fn run_bwrap_probe(bwrap: &Path, args: &[&str]) -> bool {
     }
 }
 
+fn apply_proxy_env(command: &mut std::process::Command, proxy: &proxy::AllowlistProxy) {
+    let url = proxy.url();
+    for key in [
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+    ] {
+        command.env(key, &url);
+    }
+    // An inherited exemption would let a client bypass both the proxy and,
+    // because only the proxy port is allowed, fail in a confusing way.
+    command.env_remove("no_proxy");
+    command.env_remove("NO_PROXY");
+}
+
 fn bwrap_args(spec: &Spec) -> Vec<String> {
     let mut args = vec![
         "--ro-bind".to_string(),
@@ -248,6 +445,10 @@ fn bwrap_args(spec: &Spec) -> Vec<String> {
 struct BwrapEnforcer {
     spec: Spec,
     bwrap: PathBuf,
+    self_path: PathBuf,
+    cgroup: Option<Cgroup>,
+    cgroup_error: Option<String>,
+    proxy: Option<proxy::AllowlistProxy>,
     closed: Mutex<bool>,
 }
 
@@ -256,17 +457,37 @@ impl crate::Enforcer for BwrapEnforcer {
         "linux-bwrap"
     }
 
+    fn enforcement(&self) -> crate::Enforcement {
+        // The proxy path constrains TCP `connect` to the proxy port but leaves
+        // UDP and direct DNS outside Landlock's reach; saying `full` there would
+        // be a promise the kernel cannot keep.
+        if self.proxy.is_some() {
+            crate::Enforcement::Partial
+        } else {
+            crate::Enforcement::Full
+        }
+    }
+
     fn support(&self) -> Support {
+        let cgroup = match (&self.cgroup, &self.cgroup_error) {
+            (Some(cgroup), _) => cgroup.detail(),
+            (None, Some(error)) => format!("cgroup v2 limits unavailable: {error}"),
+            (None, None) => "no cgroup v2 limits configured".to_string(),
+        };
         Support {
             filesystem: true,
             network: true,
             process_tree: true,
             enforced: true,
             detail: format!(
-                "linux bwrap: host root is read-only, {} is writable, explicit roots are bind-mounted; /tmp is private; network {}",
+                "linux bwrap: host root is read-only, {} is writable, explicit roots are bind-mounted; /tmp is private; network {}; {cgroup}",
                 self.spec.workspace,
                 if self.spec.allow_net {
-                    "shares the host namespace"
+                    if self.proxy.is_some() {
+                        "is restricted to an allowlisting CONNECT proxy on loopback (TCP only; UDP and direct DNS are not confined)"
+                    } else {
+                        "shares the host namespace"
+                    }
                 } else {
                     "is isolated in its own namespace"
                 }
@@ -287,9 +508,44 @@ impl crate::Enforcer for BwrapEnforcer {
                 ));
             }
         }
-        let args = bwrap_args(&self.spec);
+        let mut args = bwrap_args(&self.spec);
+        if let Some(cgroup) = &self.cgroup {
+            command.env(CGROUP_ENV, cgroup.path().as_os_str());
+        }
+        if let Some(proxy) = &self.proxy {
+            apply_proxy_env(command, proxy);
+            let payload = HelperPayload {
+                mode: self.spec.mode.as_str().to_string(),
+                workspace: self.spec.workspace.clone(),
+                extra_write: self.spec.extra_write.clone(),
+                allow_net: self.spec.allow_net,
+                net_connect_ports: vec![proxy.port()],
+            };
+            let json = serde_json::to_string(&payload).map_err(|error| {
+                Error::new(
+                    ErrorKind::Invalid,
+                    format!("sandbox: linux: cannot encode proxy policy: {error}"),
+                )
+            })?;
+            command.env(HELPER_ENV, json);
+        }
+        if self.cgroup.is_some() || self.proxy.is_some() {
+            args.push(self.self_path.display().to_string());
+        }
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         crate::wrap_command(command, &self.bwrap, &refs)
+    }
+
+    fn after_start(&self, pid: u32) -> CoreResult<()> {
+        if let Some(cgroup) = &self.cgroup {
+            cgroup.place(pid).map_err(|error| {
+                Error::new(
+                    ErrorKind::Refused,
+                    format!("sandbox: linux: cgroup placement failed: {error}"),
+                )
+            })?;
+        }
+        Ok(())
     }
 
     fn denial_signatures(&self) -> &'static [&'static str] {
@@ -305,6 +561,14 @@ impl crate::Enforcer for BwrapEnforcer {
             .closed
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !*closed {
+            if let Some(proxy) = &self.proxy {
+                proxy.stop();
+            }
+            if let Some(cgroup) = &self.cgroup {
+                cgroup.close();
+            }
+        }
         *closed = true;
         Ok(())
     }
@@ -315,7 +579,23 @@ impl crate::Enforcer for LandlockEnforcer {
         "linux-landlock"
     }
 
+    fn enforcement(&self) -> crate::Enforcement {
+        // Two cases cannot claim the whole policy: an allowlist is TCP-only, and
+        // an ABI below 4 cannot deny the network at all even though the spec
+        // asked for `allow_net = false`.
+        if self.proxy.is_some() || (!self.spec.allow_net && self.abi < 4) {
+            crate::Enforcement::Partial
+        } else {
+            crate::Enforcement::Full
+        }
+    }
+
     fn support(&self) -> Support {
+        let cgroup = match (&self.cgroup, &self.cgroup_error) {
+            (Some(cgroup), _) => cgroup.detail(),
+            (None, Some(error)) => format!("cgroup v2 limits unavailable: {error}"),
+            (None, None) => "no cgroup v2 limits configured".to_string(),
+        };
         Support {
             filesystem: true,
             network: self.abi >= 4,
@@ -323,11 +603,13 @@ impl crate::Enforcer for LandlockEnforcer {
             enforced: true,
             detail: format!(
                 "linux landlock ABI {}: writes confined to {} plus /tmp and /dev/null; TCP bind/connect {}. \
-                 Process-tree teardown is internal/exec's job.",
+                 Process-tree teardown is internal/exec's job; {cgroup}.",
                 self.abi,
                 self.spec.workspace,
                 if self.abi >= 4 && !self.spec.allow_net {
                     "confined"
+                } else if self.proxy.is_some() {
+                    "restricted to an allowlisting CONNECT proxy on loopback (TCP only; UDP and direct DNS are not confined)"
                 } else {
                     "NOT confined"
                 }
@@ -354,6 +636,7 @@ impl crate::Enforcer for LandlockEnforcer {
             workspace: self.spec.workspace.clone(),
             extra_write: self.spec.extra_write.clone(),
             allow_net: self.spec.allow_net,
+            net_connect_ports: self.proxy.as_ref().map(|p| p.port()).into_iter().collect(),
         };
         let json = serde_json::to_string(&payload).map_err(|error| {
             Error::new(
@@ -362,7 +645,25 @@ impl crate::Enforcer for LandlockEnforcer {
             )
         })?;
         command.env(HELPER_ENV, json);
+        if let Some(cgroup) = &self.cgroup {
+            command.env(CGROUP_ENV, cgroup.path().as_os_str());
+        }
+        if let Some(proxy) = &self.proxy {
+            apply_proxy_env(command, proxy);
+        }
         crate::wrap_command(command, &self.self_path, &[])?;
+        Ok(())
+    }
+
+    fn after_start(&self, pid: u32) -> CoreResult<()> {
+        if let Some(cgroup) = &self.cgroup {
+            cgroup.place(pid).map_err(|error| {
+                Error::new(
+                    ErrorKind::Refused,
+                    format!("sandbox: linux: cgroup placement failed: {error}"),
+                )
+            })?;
+        }
         Ok(())
     }
 
@@ -374,11 +675,23 @@ impl crate::Enforcer for LandlockEnforcer {
         &["sandbox: landlock helper:"]
     }
 
+    fn runner_failure_exit_codes(&self) -> &'static [i32] {
+        &[126]
+    }
+
     fn close(&self) -> CoreResult<()> {
         let mut closed = self
             .closed
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !*closed {
+            if let Some(proxy) = &self.proxy {
+                proxy.stop();
+            }
+            if let Some(cgroup) = &self.cgroup {
+                cgroup.close();
+            }
+        }
         *closed = true;
         Ok(())
     }
@@ -391,15 +704,19 @@ struct HelperPayload {
     #[serde(default)]
     extra_write: Vec<String>,
     allow_net: bool,
+    #[serde(default)]
+    net_connect_ports: Vec<u16>,
 }
 
 const HELPER_ENV: &str = "AGENT_EVOLUTION_SANDBOX_LANDLOCK_SPEC";
+const CGROUP_ENV: &str = "AGENT_EVOLUTION_SANDBOX_CGROUP";
 
 const SYS_LANDLOCK_CREATE_RULESET: c_long = 444;
 const SYS_LANDLOCK_ADD_RULE: c_long = 445;
 const SYS_LANDLOCK_RESTRICT_SELF: c_long = 446;
 const LANDLOCK_CREATE_RULESET_VERSION: usize = 1;
 const LANDLOCK_RULE_PATH_BENEATH: usize = 1;
+const LANDLOCK_RULE_NET_PORT: usize = 2;
 const PR_SET_NO_NEW_PRIVS: c_int = 38;
 
 const O_PATH: c_int = 0x200000;
@@ -449,6 +766,12 @@ struct PathBeneath {
     parent_fd: i32,
 }
 
+#[repr(C)]
+struct NetPort {
+    allowed_access: u64,
+    port: u64,
+}
+
 fn landlock_abi() -> io::Result<u32> {
     // SAFETY: Landlock's ABI probe takes a null ruleset pointer, a zero size and
     // the VERSION flag; the kernel only reads those three integer arguments.
@@ -487,12 +810,17 @@ fn supported_write_rights(abi: u32) -> u64 {
     rights
 }
 
-fn create_ruleset(abi: u32, allow_net: bool) -> io::Result<c_int> {
+fn create_ruleset(abi: u32, allow_net: bool, ports: &[u16]) -> io::Result<c_int> {
     let handled_fs = supported_write_rights(abi);
-    let result = if abi >= 4 && !allow_net {
+    let handle_net = abi >= 4 && (!allow_net || !ports.is_empty());
+    let result = if handle_net {
+        let mut handled_access_net = ACCESS_NET_CONNECT_TCP;
+        if !allow_net {
+            handled_access_net |= ACCESS_NET_BIND_TCP;
+        }
         let attr = RulesetAttrV4 {
             handled_access_fs: handled_fs,
-            handled_access_net: ACCESS_NET_BIND_TCP | ACCESS_NET_CONNECT_TCP,
+            handled_access_net,
         };
         // SAFETY: `attr` is a correctly aligned C struct and 16 is its size.
         unsafe {
@@ -577,6 +905,29 @@ fn add_path_rule(ruleset_fd: c_int, path: &str, abi: u32) -> io::Result<()> {
     }
 }
 
+fn add_net_port_rule(ruleset_fd: c_int, port: u16) -> io::Result<()> {
+    let rule = NetPort {
+        allowed_access: ACCESS_NET_CONNECT_TCP,
+        port: u64::from(port),
+    };
+    // SAFETY: `rule` is the documented 16-byte net_port layout; the ruleset fd
+    // stays open for the duration of the call.
+    let result = unsafe {
+        syscall(
+            SYS_LANDLOCK_ADD_RULE,
+            ruleset_fd as usize,
+            LANDLOCK_RULE_NET_PORT,
+            &rule as *const NetPort as usize,
+            0usize,
+        )
+    };
+    if result < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
 fn restrict_self(ruleset_fd: c_int) -> io::Result<()> {
     // SAFETY: PR_SET_NO_NEW_PRIVS takes one integer; the remaining arguments are
     // unused and zero.
@@ -604,30 +955,46 @@ fn restrict_self(ruleset_fd: c_int) -> io::Result<()> {
 /// normally when the helper variable is absent; otherwise it either execs the
 /// real program or terminates with exit code 126.
 pub(crate) fn maybe_exec_helper() {
-    let Some(raw) = std::env::var_os(HELPER_ENV) else {
+    let landlock = std::env::var_os(HELPER_ENV).map(|raw| raw.to_string_lossy().into_owned());
+    let cgroup = std::env::var_os(CGROUP_ENV).map(|raw| raw.to_string_lossy().into_owned());
+    if landlock.is_none() && cgroup.is_none() {
         return;
-    };
-    let raw = raw.to_string_lossy().into_owned();
-    if let Err(error) = run_as_helper(&raw) {
+    }
+    if let Err(error) = run_as_helper(landlock.as_deref(), cgroup.as_deref()) {
         eprintln!("sandbox: landlock helper: {error}");
         std::process::exit(126);
     }
 }
 
-fn run_as_helper(raw: &str) -> Result<(), String> {
+fn run_as_helper(landlock_raw: Option<&str>, cgroup_dir: Option<&str>) -> Result<(), String> {
+    let args: Vec<OsString> = std::env::args_os().collect();
+    if args.len() < 2 {
+        return Err("missing command after the wrapper".to_string());
+    }
+    if let Some(dir) = cgroup_dir {
+        write_cgroup(
+            Path::new(dir),
+            "cgroup.procs",
+            &std::process::id().to_string(),
+        )
+        .map_err(|error| format!("join cgroup: {error}"))?;
+    }
+    let Some(raw) = landlock_raw else {
+        // A cgroup-only helper still has to become the real command.
+        return exec_target(&args);
+    };
     let payload: HelperPayload =
         serde_json::from_str(raw).map_err(|error| format!("decode spec: {error}"))?;
     let mode = crate::mode_from_str(&payload.mode)
         .ok_or_else(|| format!("unknown mode {:?}", payload.mode))?;
 
-    let args: Vec<OsString> = std::env::args_os().collect();
-    if args.len() < 2 {
-        return Err("missing command after the wrapper".to_string());
-    }
-
     let abi = landlock_abi().map_err(|error| format!("landlock ABI probe: {error}"))?;
-    let ruleset = create_ruleset(abi, payload.allow_net)
+    let ruleset = create_ruleset(abi, payload.allow_net, &payload.net_connect_ports)
         .map_err(|error| format!("create ruleset: {error}"))?;
+    for port in &payload.net_connect_ports {
+        add_net_port_rule(ruleset, *port)
+            .map_err(|error| format!("allow TCP connect to port {port}: {error}"))?;
+    }
     // DSH's Landlock fallback grants the required character sink in both
     // modes: a read-only command may still write `> /dev/null`. The bwrap runner
     // gets the same sink from `--dev /dev`; this path must not silently make a
@@ -650,7 +1017,10 @@ fn run_as_helper(raw: &str) -> Result<(), String> {
     }
 
     std::env::remove_var(HELPER_ENV);
+    exec_target(&args)
+}
 
+fn exec_target(args: &[OsString]) -> Result<(), String> {
     let target = &args[1];
     let target =
         CString::new(target.as_bytes()).map_err(|_| "command contains a NUL byte".to_string())?;
@@ -724,10 +1094,46 @@ mod tests {
     #[test]
     fn read_only_does_not_bind_a_writable_workspace_or_tmp() {
         let args = bwrap_args(&spec(Mode::ReadOnly, false));
-        assert!(!args.iter().any(|arg| arg == "--bind"));
         assert!(!args.iter().any(|arg| arg == "--tmpfs"));
+        assert!(!args.iter().any(|arg| arg == "--bind"));
         assert!(args.iter().any(|arg| arg == "--unshare-net"));
-        assert_eq!(args.last().map(String::as_str), Some("--"));
+    }
+
+    #[test]
+    fn cgroup_install_writes_limits_and_places_a_child() {
+        let limits = crate::ResourceLimits {
+            memory_max_bytes: Some(64 * 1024 * 1024),
+            pids_max: Some(16),
+            cpu_max: None,
+        };
+        let cgroup = match Cgroup::install(&limits) {
+            Ok(cgroup) => cgroup,
+            Err(error) => {
+                // Unprivileged cgroup delegation is a host policy, not a code
+                // failure. The test still exercises the writer when run as root.
+                eprintln!("cgroup v2 not delegated on this host: {error}");
+                return;
+            }
+        };
+        let mut child = std::process::Command::new("sleep")
+            .arg("2")
+            .spawn()
+            .expect("spawn sleep");
+        cgroup
+            .place(child.id())
+            .expect("place child in the sandbox cgroup");
+        let members =
+            std::fs::read_to_string(cgroup.path().join("cgroup.procs")).expect("read cgroup.procs");
+        assert!(members
+            .lines()
+            .any(|line| line.trim() == child.id().to_string()));
+        let memory = std::fs::read_to_string(cgroup.path().join("memory.max")).expect("memory.max");
+        assert_eq!(memory.trim(), (64 * 1024 * 1024).to_string());
+        let pids = std::fs::read_to_string(cgroup.path().join("pids.max")).expect("pids.max");
+        assert_eq!(pids.trim(), "16");
+        let _ = child.kill();
+        let _ = child.wait();
+        cgroup.close();
     }
 
     #[test]

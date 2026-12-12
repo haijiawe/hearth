@@ -17,7 +17,7 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use agent_evolution_sandbox::{available, new, ErrorKind, Mode, Spec};
+use agent_evolution_sandbox::{available, new, Enforcement, ErrorKind, Mode, Spec};
 
 fn scratch(name: &str) -> PathBuf {
     scratch_at(std::env::temp_dir(), name)
@@ -170,6 +170,62 @@ fn read_only_refuses_a_write_inside_the_workspace() {
         "read-only must refuse every write, including one inside the workspace"
     );
     assert!(!inside.exists());
+}
+
+#[test]
+fn allowlist_refuses_a_direct_connect_that_bypasses_the_proxy() {
+    if !available().filesystem {
+        return;
+    }
+    let workspace = scratch("network-allowlist");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind a listener");
+    let address = listener.local_addr().expect("listener address");
+    let marker = workspace.join("connect-outcome.txt");
+    let mut spec = spec_in(Mode::WorkspaceWrite, &workspace);
+    spec.allow_net = true;
+    spec.net_allowlist = vec!["api.example.com".to_string()];
+    let enforcer = match new(spec, None) {
+        Ok(enforcer) => enforcer,
+        Err(error) => {
+            // A kernel without Landlock ABI 4 cannot enforce a host allowlist;
+            // the crate must refuse instead of silently granting all network.
+            assert!(
+                error.message().contains("allowlist") || error.message().contains("landlock"),
+                "{}",
+                error.message()
+            );
+            return;
+        }
+    };
+    assert!(
+        enforcer.support().detail.contains("CONNECT proxy"),
+        "the allowlist must be enforced by the proxy path: {}",
+        enforcer.support().detail
+    );
+    assert_eq!(
+        enforcer.enforcement(),
+        Enforcement::Partial,
+        "a TCP-only allowlist cannot claim full enforcement"
+    );
+    let mut command = Command::new(helper());
+    command.args([
+        "connect",
+        &address.to_string(),
+        marker.to_str().expect("utf-8 path"),
+    ]);
+    enforcer.apply(&mut command).expect("apply the allowlist");
+    let output = command.output().expect("run the helper");
+    enforcer.close().expect("close the enforcer");
+    assert!(
+        output.status.success(),
+        "the helper must report its outcome rather than fail: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let outcome = std::fs::read_to_string(&marker).expect("read the connect outcome");
+    assert!(
+        outcome.starts_with("refused"),
+        "a direct connection to a non-proxy port must be refused by Landlock: {outcome}"
+    );
 }
 
 #[test]

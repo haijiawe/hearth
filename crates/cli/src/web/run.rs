@@ -188,16 +188,14 @@ pub(super) fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
     enforcer_spec.workspace = workspace_str.clone();
     // Same grants as `chat`: a browser session's tools are the same tools.
     let grants = crate::grants::effective(&cfg);
-    enforcer_spec.extra_read = grants.read;
-    enforcer_spec.extra_write = grants.write;
-    enforcer_spec.allow_net = grants.allow_net;
+    crate::grants::apply_to_spec(&mut enforcer_spec, &grants);
     // Held, not dropped: the terminal installs it on every command it runs. It
     // used to be bound to `_enforcer` and never used, which meant `--sandbox`
     // constrained nothing about a child process — only which tools the policy
     // layer would offer. Keeping the value here is what makes the terminal
     // stricter than the `shell` tool rather than merely equivalent.
     let enforcer: Arc<dyn agent_evolution_sandbox::Enforcer> =
-        match agent_evolution_sandbox::new(enforcer_spec, None) {
+        match agent_evolution_sandbox::new(enforcer_spec.clone(), None) {
             Ok(enforcer) => Arc::from(enforcer),
             Err(e) => return runtime_error(stderr, &format!("sandbox: {}", e.message())),
         };
@@ -243,8 +241,9 @@ pub(super) fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
     // The terminal and every session's tool set already share this enforcer.
     // The maintenance panel uses the same one for git, so a worktree action is
     // constrained exactly like the model's `worktree` call.
-    let exec_sandbox: Option<Arc<dyn agent_evolution_exec::Sandbox>> =
-        Some(crate::exec_sandbox::tool_sandbox(Arc::clone(&enforcer)));
+    let exec_sandbox: Option<Arc<dyn agent_evolution_exec::Sandbox>> = Some(
+        crate::exec_sandbox::tool_sandbox_with_spec(Arc::clone(&enforcer), enforcer_spec.clone()),
+    );
     // One enforcer per mode, so a session whose log switched presets runs under
     // the mode it recorded. The process-level one above still serves the
     // terminal and the maintenance panel; each host takes its session's mode.
@@ -254,7 +253,7 @@ pub(super) fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
         HashMap::new();
     exec_sandboxes.insert(
         sandbox,
-        crate::exec_sandbox::tool_sandbox(Arc::clone(&enforcer)),
+        crate::exec_sandbox::tool_sandbox_with_spec(Arc::clone(&enforcer), enforcer_spec.clone()),
     );
     for mode in [
         SandboxMode::ReadOnly,
@@ -267,11 +266,12 @@ pub(super) fn run_inner(args: &[String], stderr: &mut dyn Write) -> i32 {
         let mut spec = SandboxSpec::new(mode);
         spec.workspace = workspace_str.clone();
         let grants = crate::grants::effective(&cfg);
-        spec.extra_read = grants.read;
-        spec.extra_write = grants.write;
-        spec.allow_net = grants.allow_net;
-        if let Ok(enforcer) = agent_evolution_sandbox::new(spec, None) {
-            exec_sandboxes.insert(mode, crate::exec_sandbox::tool_sandbox(Arc::from(enforcer)));
+        crate::grants::apply_to_spec(&mut spec, &grants);
+        if let Ok(enforcer) = agent_evolution_sandbox::new(spec.clone(), None) {
+            exec_sandboxes.insert(
+                mode,
+                crate::exec_sandbox::tool_sandbox_with_spec(Arc::from(enforcer), spec),
+            );
         }
     }
     let mut server_options = ServerOptions {

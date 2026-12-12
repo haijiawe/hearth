@@ -1,5 +1,6 @@
 //! The shell builtin. All process creation goes through `agent-evolution-exec`.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -56,6 +57,12 @@ struct ShellArgs {
     /// alone; `Call::approved_escalation` is the executor's proof of consent.
     #[serde(default)]
     escalate: bool,
+    /// Additional absolute writable roots for this one command. Like
+    /// `escalate`, this is a request: the executor must approve it, and the
+    /// tool refuses it without that proof. Unlike `escalate`, the command
+    /// stays inside the sandbox; only the named roots are added.
+    #[serde(default, rename = "extraWrite")]
+    extra_write: Vec<String>,
     /// Optional stable token for a side-effecting command. Present only when a
     /// receipt store is configured.
     #[serde(default, rename = "idempotencyKey")]
@@ -143,9 +150,9 @@ impl Tool for ShellTool {
             "Shell: cmd.exe /c on Windows, /bin/sh -c everywhere else. Write sh syntax; it is the lowest common denominator and also runs under bash."
         };
         let escalation_line = if remote.is_some() {
-            "Escalation: not available on a remote SSH shell. Commands already run outside Agent Evolution's local sandbox; there is no second boundary to remove. A call with \"escalate\": true is refused."
+            "Escalation: not available on a remote SSH shell. Commands already run outside Agent Evolution's local sandbox; there is no second boundary to remove. A call with \"escalate\": true or \"extraWrite\" is refused."
         } else {
-            "Escalation: when the sandbox refuses a command that genuinely needs a path or network outside the workspace, retry once with \"escalate\": true — one operator decision for this exact command, full privileges if approved, nothing if refused. Never use it to skip an ordinary approval, and never claim the sandbox still applies afterwards."
+            "Escalation: when the sandbox refuses a command that genuinely needs a path or network outside the workspace, retry once with \"escalate\": true — one operator decision for this exact command, full privileges if approved, nothing if refused. For a path that is the only problem, prefer \"extraWrite\": [\"/absolute/path\"] — same one-decision approval, but the command stays inside the sandbox with only those roots added. Never use either to skip an ordinary approval, and never claim the sandbox still applies afterwards when you escalated."
         };
         let idempotency_line = if self.receipts.is_some() {
             "\n\nIdempotency: for a command with a side effect that a crash could replay, pass a stable \"idempotencyKey\". The first run records its result under that key; a later call with the same key, command and scope returns the recorded result instead of running again. If a previous call with the key started but recorded no result, the tool refuses with `idempotency_ambiguous` and nothing runs — inspect the workspace and use a new key only if you mean to run it again. Do not reuse a key for a different command."
@@ -171,6 +178,10 @@ impl Tool for ShellTool {
         properties.insert(
             "escalate".into(),
             json!({"type":"boolean","description":"Only after a sandbox refusal that needs a path or network outside the workspace. One operator decision; a refusal runs nothing."}),
+        );
+        properties.insert(
+            "extraWrite".into(),
+            json!({"type":"array","items":{"type":"string"},"description":"Absolute paths this one command may write, after operator approval. The command stays sandboxed; only these roots are added for this call."}),
         );
         if self.receipts.is_some() {
             properties.insert(
@@ -242,6 +253,79 @@ impl Tool for ShellTool {
             );
         }
 
+        let mut requested_extra_write = Vec::new();
+        for raw in &args.extra_write {
+            let path = raw.trim();
+            if path.is_empty() {
+                continue;
+            }
+            if !Path::new(path).is_absolute() {
+                return Result::error(
+                    crate::contract::ERR_BAD_ARGS,
+                    format!(
+                        "shell: extraWrite path {path:?} is not absolute. Name the exact absolute directory or file; relative paths would silently widen the workspace."
+                    ),
+                );
+            }
+            if !requested_extra_write
+                .iter()
+                .any(|existing| existing == path)
+            {
+                requested_extra_write.push(path.to_string());
+            }
+        }
+        if !requested_extra_write.is_empty() && !call.approved_escalation {
+            return Result::error(
+                SHELL_CODE_ESCALATION,
+                "shell: this call asks for additional writable paths, but no approval proof came with it. The executor must ask the operator first; extraWrite is never a grant the model can give itself.",
+            );
+        }
+        if !requested_extra_write.is_empty() && self.remote.is_some() {
+            return Result::error(
+                ERR_REMOTE_ESCALATION,
+                "remote shell: extraWrite changes the local sandbox, which does not run the remote command. The remote account is the only boundary; this call is refused.",
+            );
+        }
+        // An approved extraWrite creates a one-call policy: the base policy
+        // plus the named roots, and the command stays confined. `escalate`
+        // remains the stronger escape hatch and, when both are present, wins.
+        let active_sandbox: Option<Arc<dyn Sandbox>> = if requested_extra_write.is_empty()
+            || escalated
+        {
+            self.sandbox.clone()
+        } else {
+            let Some(sandbox) = &self.sandbox else {
+                return Result::error(
+                    SHELL_CODE_SANDBOX,
+                    "shell: extraWrite was approved, but this host gave the tool no sandbox to widen. Refusing rather than running the command unconfined.",
+                );
+            };
+            let mut policy = sandbox.policy();
+            for path in &requested_extra_write {
+                if !policy.extra_write.iter().any(|existing| existing == path) {
+                    policy.extra_write.push(path.clone());
+                }
+            }
+            match sandbox.for_policy(&policy) {
+                Ok(Some(one_call)) => Some(one_call),
+                Ok(None) => {
+                    return Result::error(
+                        SHELL_CODE_SANDBOX,
+                        "shell: this sandbox cannot vary its policy per call, so the approved extraWrite roots cannot be installed. Refusing rather than running with a different boundary than the operator approved.",
+                    )
+                }
+                Err(error) => {
+                    return Result::error(
+                        SHELL_CODE_SANDBOX,
+                        format!(
+                            "shell: the per-call sandbox for the approved extraWrite roots could not be built: {}",
+                            error.message()
+                        ),
+                    )
+                }
+            }
+        };
+
         let (timeout_ms, requested_ms, clamped) = shell_timeout(args.timeout_ms);
         // A deadline stamped on the call is a ceiling over what the model asked
         // for: whichever is smaller wins. The shell tool declares no budget of its
@@ -294,7 +378,7 @@ impl Tool for ShellTool {
         // only the `ssh` client process, not the command on the remote host,
         // and its refusals would read as remote failures. The remote account is
         // the boundary, which is why the CLI only accepts full-access here.
-        if let Some(sandbox) = &self.sandbox {
+        if let Some(sandbox) = &active_sandbox {
             if !escalated && self.remote.is_none() {
                 exec_command = exec_command.sandbox(Arc::clone(sandbox));
             }
@@ -322,15 +406,16 @@ impl Tool for ShellTool {
                     timeout_ms
                 ),
                 None => format!(
-                    "local:{}:{}:{}",
+                    "local:{}:{}:{}:{}",
                     if escalated {
                         "escalated"
                     } else {
-                        self.sandbox
+                        active_sandbox
                             .as_ref()
                             .map(|sandbox| sandbox.name())
                             .unwrap_or("none")
                     },
+                    requested_extra_write.join(";"),
                     timeout_ms,
                     escalated
                 ),
@@ -397,7 +482,7 @@ impl Tool for ShellTool {
         let sandbox_outcome = if escalated || run_error.is_some() {
             None
         } else {
-            self.sandbox
+            active_sandbox
                 .as_deref()
                 .and_then(|sandbox| classify_sandbox_outcome(sandbox, &executed))
         };
@@ -424,12 +509,31 @@ impl Tool for ShellTool {
                     meta.push(("remoteSandboxReason", json!(reason)));
                 }
             }
-        } else if let Some(sandbox) = &self.sandbox {
+        } else if let Some(sandbox) = &active_sandbox {
             meta.push(("sandbox", json!(sandbox.name())));
+            meta.push(("sandboxEnforcement", json!(sandbox.enforcement().as_str())));
+            if !requested_extra_write.is_empty() {
+                meta.push(("sandboxPolicy", json!("per-call")));
+                meta.push(("sandboxExtraWrite", json!(requested_extra_write)));
+            }
         }
-        if let Some(outcome) = sandbox_outcome {
+        if let Some(outcome) = &sandbox_outcome {
             meta.push(("sandboxOutcome", json!(outcome.kind())));
             meta.push(("sandboxSignature", json!(outcome.signature())));
+            if let Some(path) = outcome.denied_path() {
+                meta.push((
+                    "sandboxRemediation",
+                    json!({
+                        "action": "add-extra-write-or-escalate",
+                        "path": path,
+                    }),
+                ));
+            } else if matches!(outcome, SandboxOutcome::Denied(..)) {
+                meta.push((
+                    "sandboxRemediation",
+                    json!({"action": "add-extra-write-or-escalate"}),
+                ));
+            }
         }
         if !args.description.is_empty() {
             meta.push(("description", json!(args.description)));
@@ -458,8 +562,14 @@ impl Tool for ShellTool {
                 remote.workspace()
             ));
         }
-        if let Some(outcome) = sandbox_outcome {
-            notes.push(outcome.note(self.sandbox.as_deref()));
+        if let Some(outcome) = &sandbox_outcome {
+            notes.push(outcome.note(active_sandbox.as_deref()));
+        }
+        if !requested_extra_write.is_empty() && !escalated {
+            notes.push(format!(
+                "[sandbox policy] this command ran under an approved one-call policy: the base sandbox plus writable roots {}. The grant ended with this call.",
+                requested_extra_write.join(", ")
+            ));
         }
         let line_break_note = shell_line_break_warning(&command);
         if !line_break_note.is_empty() {
@@ -535,7 +645,7 @@ impl Tool for ShellTool {
             }
         };
 
-        if let Some(outcome) = sandbox_outcome {
+        if let Some(outcome) = &sandbox_outcome {
             result.is_error = true;
             result.code = outcome.code().to_string();
         }
@@ -567,44 +677,61 @@ fn meta_of<'a>(entries: impl IntoIterator<Item = (&'a str, Value)>) -> crate::co
     meta
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum SandboxOutcome {
     /// The runner failed before executing the wrapped command.
     RunnerFailure(&'static str),
     /// The runner executed the command, and the backend denied a file effect.
-    Denied(&'static str),
+    /// The optional path is the best path-like extract from the backend's
+    /// stderr dialect; it is a hint for remediation, never an authority.
+    Denied(&'static str, Option<String>),
 }
 
 impl SandboxOutcome {
-    fn kind(self) -> &'static str {
+    fn kind(&self) -> &'static str {
         match self {
             Self::RunnerFailure(_) => "runner-failure",
-            Self::Denied(_) => "denied",
+            Self::Denied(..) => "denied",
         }
     }
 
-    fn signature(self) -> &'static str {
+    fn signature(&self) -> &'static str {
         match self {
-            Self::RunnerFailure(signature) | Self::Denied(signature) => signature,
+            Self::RunnerFailure(signature) | Self::Denied(signature, _) => signature,
         }
     }
 
-    fn code(self) -> &'static str {
+    fn code(&self) -> &'static str {
         match self {
             Self::RunnerFailure(_) => SHELL_CODE_SANDBOX_FAILED,
-            Self::Denied(_) => SHELL_CODE_SANDBOX_DENIED,
+            Self::Denied(..) => SHELL_CODE_SANDBOX_DENIED,
         }
     }
 
-    fn note(self, sandbox: Option<&dyn Sandbox>) -> String {
+    fn denied_path(&self) -> Option<&str> {
+        match self {
+            Self::Denied(_, path) => path.as_deref(),
+            Self::RunnerFailure(_) => None,
+        }
+    }
+
+    fn note(&self, sandbox: Option<&dyn Sandbox>) -> String {
         let name = sandbox.map(|sandbox| sandbox.name()).unwrap_or("sandbox");
         match self {
             Self::RunnerFailure(signature) => format!(
                 "[sandbox failed] the {name} runner failed before the command ran (matched {signature:?}). Nothing executed; retrying the command cannot help. Fix the runner or use full-access."
             ),
-            Self::Denied(signature) => format!(
-                "[sandbox denied] the {name} sandbox denied a file effect (matched {signature:?}). The confinement worked; the command may have partially run. If this path is genuinely needed, request one approved escalation instead of retrying."
-            ),
+            Self::Denied(signature, path) => {
+                let hint = match path {
+                    Some(path) => format!(
+                        "The denied path appears to be {path:?}; if it is legitimate input, add it to sandboxAccess.write (extra_write) or request one approved escalation."
+                    ),
+                    None => "If the path is legitimate input, add it to sandboxAccess.write (extra_write) or request one approved escalation.".to_string(),
+                };
+                format!(
+                    "[sandbox denied] the {name} sandbox denied a file effect (matched {signature:?}). The confinement worked; the command may have partially run. {hint} Do not retry the same command unchanged."
+                )
+            }
         }
     }
 }
@@ -616,18 +743,87 @@ fn classify_sandbox_outcome(
     if executed.exit_code == 0 {
         return None;
     }
-    let stderr = agent_evolution_exec::decode_console_text(&executed.stderr).to_lowercase();
-    for signature in sandbox.runner_failure_signatures() {
-        if stderr.contains(signature) {
-            return Some(SandboxOutcome::RunnerFailure(signature));
+    let raw_stderr = agent_evolution_exec::decode_console_text(&executed.stderr);
+    let stderr = raw_stderr.to_ascii_lowercase();
+    let runner_codes = sandbox.runner_failure_exit_codes();
+    if runner_codes.is_empty() || runner_codes.contains(&executed.exit_code) {
+        let benign = sandbox.runner_failure_informational_lines();
+        let runner_stderr: String = stderr
+            .lines()
+            .filter(|line| {
+                !benign
+                    .iter()
+                    .any(|info| line.trim().eq_ignore_ascii_case(info))
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        for signature in sandbox.runner_failure_signatures() {
+            if runner_stderr.contains(signature) {
+                return Some(SandboxOutcome::RunnerFailure(signature));
+            }
         }
     }
     for signature in sandbox.denial_signatures() {
         if stderr.contains(signature) {
-            return Some(SandboxOutcome::Denied(signature));
+            return Some(SandboxOutcome::Denied(
+                signature,
+                denied_path(&raw_stderr, signature),
+            ));
         }
     }
     None
+}
+
+/// Best-effort path hint from a backend's denial line. This only feeds a
+/// remediation suggestion; it is never used to grant or retry anything.
+fn denied_path(stderr: &str, signature: &str) -> Option<String> {
+    for line in stderr.lines() {
+        let lower = line.to_ascii_lowercase();
+        if !lower.contains(signature) {
+            continue;
+        }
+        if let Some(path) = quoted_path(line) {
+            return Some(path.to_string());
+        }
+        let before = &line[..lower.find(signature).unwrap_or(0)];
+        let before = before.trim_end_matches([':', ' ']);
+        if let Some((_, tail)) = before.rsplit_once(": ") {
+            if looks_like_path(tail) {
+                return Some(tail.trim_matches(['\'', '"']).to_string());
+            }
+        }
+        if looks_like_path(before) {
+            return Some(before.trim_matches(['\'', '"']).to_string());
+        }
+    }
+    None
+}
+
+fn quoted_path(line: &str) -> Option<&str> {
+    for (open, close) in [('\'', '\''), ('"', '"'), ('‘', '’'), ('“', '”')] {
+        let Some(start) = line.find(open) else {
+            continue;
+        };
+        let rest = &line[start + open.len_utf8()..];
+        let Some(end) = rest.find(close) else {
+            continue;
+        };
+        let candidate = &rest[..end];
+        if looks_like_path(candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn looks_like_path(text: &str) -> bool {
+    let text = text.trim();
+    text.starts_with('/')
+        || text.starts_with("~/")
+        || (text.len() >= 3
+            && text.as_bytes()[0].is_ascii_alphabetic()
+            && text.as_bytes()[1] == b':'
+            && matches!(text.as_bytes()[2], b'\\' | b'/'))
 }
 
 fn empty_exec_result() -> ExecResult {
@@ -896,7 +1092,12 @@ mod tests {
         ));
         let receipts = crate::receipt::Receipts::for_session(dir.join("shell"), "test-session");
         let claim = match receipts
-            .begin(".", "deploy-1", "local:none:120000:false", "go build ./...")
+            .begin(
+                ".",
+                "deploy-1",
+                "local:none::120000:false",
+                "go build ./...",
+            )
             .expect("begin")
         {
             crate::receipt::Lookup::Fresh(claim) => claim,
@@ -1000,6 +1201,8 @@ mod tests {
     struct SignatureSandbox {
         denial: &'static [&'static str],
         runner_failure: &'static [&'static str],
+        runner_exit_codes: &'static [i32],
+        informational: &'static [&'static str],
     }
 
     impl Sandbox for SignatureSandbox {
@@ -1017,6 +1220,60 @@ mod tests {
 
         fn runner_failure_signatures(&self) -> &'static [&'static str] {
             self.runner_failure
+        }
+
+        fn runner_failure_exit_codes(&self) -> &'static [i32] {
+            self.runner_exit_codes
+        }
+
+        fn runner_failure_informational_lines(&self) -> &'static [&'static str] {
+            self.informational
+        }
+    }
+
+    /// Records the policy a one-call fork asked for, and returns a sandbox
+    /// with no denial signatures so the command itself runs normally.
+    struct ForkingSandbox {
+        seen: Mutex<Vec<agent_evolution_exec::SandboxPolicy>>,
+    }
+
+    impl ForkingSandbox {
+        fn new() -> Self {
+            Self {
+                seen: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl Sandbox for ForkingSandbox {
+        fn name(&self) -> &str {
+            "forking-test"
+        }
+
+        fn policy(&self) -> agent_evolution_exec::SandboxPolicy {
+            agent_evolution_exec::SandboxPolicy {
+                mode: "workspace-write".to_string(),
+                workspace: std::env::temp_dir().to_string_lossy().into_owned(),
+                extra_write: vec!["C:\\granted-base".to_string()],
+                allow_net: false,
+            }
+        }
+
+        fn for_policy(
+            &self,
+            policy: &agent_evolution_exec::SandboxPolicy,
+        ) -> agent_evolution_core::Result<Option<Arc<dyn Sandbox>>> {
+            self.seen.lock().unwrap().push(policy.clone());
+            Ok(Some(Arc::new(SignatureSandbox {
+                denial: &[],
+                runner_failure: &[],
+                runner_exit_codes: &[],
+                informational: &[],
+            })))
+        }
+
+        fn apply(&self, _command: &mut std::process::Command) -> agent_evolution_core::Result<()> {
+            Ok(())
         }
     }
 
@@ -1050,6 +1307,8 @@ mod tests {
             SignatureSandbox {
                 denial: &["permission denied"],
                 runner_failure: &[],
+                runner_exit_codes: &[],
+                informational: &[],
             },
             1,
             b"cat: /outside/file: Permission denied\n",
@@ -1067,6 +1326,36 @@ mod tests {
             result.output
         );
         assert!(result.output.contains("Permission denied"));
+        assert_eq!(
+            result.meta.get("sandboxRemediation"),
+            Some(&json!({
+                "action": "add-extra-write-or-escalate",
+                "path": "/outside/file",
+            }))
+        );
+        assert!(result.output.contains("/outside/file"));
+    }
+
+    #[test]
+    fn a_quoted_denied_path_is_recovered_for_the_remediation_hint() {
+        let result = run_with_stderr(
+            SignatureSandbox {
+                denial: &["read-only file system"],
+                runner_failure: &[],
+                runner_exit_codes: &[],
+                informational: &[],
+            },
+            1,
+            b"touch: cannot touch '/root/blocked': Read-only file system\n",
+        );
+        assert_eq!(result.code, SHELL_CODE_SANDBOX_DENIED);
+        assert_eq!(
+            result.meta.get("sandboxRemediation"),
+            Some(&json!({
+                "action": "add-extra-write-or-escalate",
+                "path": "/root/blocked",
+            }))
+        );
     }
 
     #[test]
@@ -1075,6 +1364,8 @@ mod tests {
             SignatureSandbox {
                 denial: &["permission denied"],
                 runner_failure: &["bwrap:"],
+                runner_exit_codes: &[1],
+                informational: &[],
             },
             1,
             b"bwrap: Can't find source path /outside\nPermission denied\n",
@@ -1094,6 +1385,103 @@ mod tests {
         assert!(result.output.contains("Nothing executed"));
     }
 
+    #[test]
+    fn a_runner_failure_signature_is_gated_by_its_exit_code() {
+        let result = run_with_stderr(
+            SignatureSandbox {
+                denial: &[],
+                runner_failure: &["bwrap:"],
+                runner_exit_codes: &[1],
+                informational: &[],
+            },
+            42,
+            b"bwrap: this is a command's own output, not a runner failure\n",
+        );
+        assert_eq!(result.code, "");
+        assert!(result.meta.get("sandboxOutcome").is_none());
+    }
+
+    #[test]
+    fn a_known_benign_runner_line_is_not_a_fatal_runner_failure() {
+        let result = run_with_stderr(
+            SignatureSandbox {
+                denial: &[],
+                runner_failure: &["sandbox: landlock helper:"],
+                runner_exit_codes: &[126],
+                informational: &[
+                    "sandbox: landlock helper: partial enforcement (older Landlock ABI)",
+                ],
+            },
+            126,
+            b"sandbox: landlock helper: partial enforcement (older Landlock ABI)\n",
+        );
+        assert_eq!(result.code, "");
+        assert!(result.meta.get("sandboxOutcome").is_none());
+    }
+
+    #[test]
+    fn an_approved_extra_write_becomes_a_one_call_policy() {
+        let outside = std::env::temp_dir()
+            .join("ae-extra-write-approved")
+            .to_string_lossy()
+            .into_owned();
+        let mut request = call("echo hi");
+        request.args = json!({"command": "echo hi", "extraWrite": [outside.clone()]});
+        request.approved_escalation = true;
+        let sandbox = Arc::new(ForkingSandbox::new());
+        let result = ShellTool::new(Limits::default())
+            .with_runner(Arc::new(FakeRunner::default()))
+            .with_sandbox(sandbox.clone())
+            .call(request);
+        assert_eq!(result.meta.get("sandboxPolicy"), Some(&json!("per-call")));
+        assert_eq!(
+            result.meta.get("sandboxExtraWrite"),
+            Some(&json!([outside.clone()]))
+        );
+        assert!(
+            result.output.contains("[sandbox policy]"),
+            "{}",
+            result.output
+        );
+        let seen = sandbox.seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].mode, "workspace-write");
+        assert!(seen[0].extra_write.iter().any(|path| path == &outside));
+        assert!(seen[0]
+            .extra_write
+            .iter()
+            .any(|path| path == "C:\\granted-base"));
+    }
+
+    #[test]
+    fn extra_write_without_approval_never_reaches_the_sandbox() {
+        let mut request = call("echo hi");
+        request.args = json!({
+            "command": "echo hi",
+            "extraWrite": [std::env::temp_dir().to_string_lossy()],
+        });
+        let sandbox = Arc::new(ForkingSandbox::new());
+        let result = ShellTool::new(Limits::default())
+            .with_runner(Arc::new(FakeRunner::default()))
+            .with_sandbox(sandbox.clone())
+            .call(request);
+        assert_eq!(result.code, SHELL_CODE_ESCALATION);
+        assert!(sandbox.seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_relative_extra_write_is_rejected_before_any_sandbox_is_built() {
+        let mut request = call("echo hi");
+        request.args = json!({"command": "echo hi", "extraWrite": ["relative/dir"]});
+        request.approved_escalation = true;
+        let sandbox = Arc::new(ForkingSandbox::new());
+        let result = ShellTool::new(Limits::default())
+            .with_runner(Arc::new(FakeRunner::default()))
+            .with_sandbox(sandbox.clone())
+            .call(request);
+        assert_eq!(result.code, crate::contract::ERR_BAD_ARGS);
+        assert!(sandbox.seen.lock().unwrap().is_empty());
+    }
     #[test]
     fn dangerous_command_never_reaches_exec() {
         let runner = Arc::new(FakeRunner::default());

@@ -19,17 +19,85 @@ use agent_evolution_core::Result;
 /// One enforcer, seen through `agent-evolution-exec`'s trait.
 pub struct ExecSandbox {
     enforcer: Arc<dyn agent_evolution_sandbox::Enforcer>,
+    /// The policy the enforcer was built from, retained so the tool layer can
+    /// derive a one-call policy (an approved `extra_write`) without rebuilding
+    /// the base enforcer. `None` for legacy constructors and tests.
+    spec: Option<agent_evolution_sandbox::Spec>,
 }
 
 impl ExecSandbox {
     pub fn new(enforcer: Arc<dyn agent_evolution_sandbox::Enforcer>) -> Self {
-        Self { enforcer }
+        Self {
+            enforcer,
+            spec: None,
+        }
+    }
+
+    /// Attach the policy source. `enforcer` must have been built from the same
+    /// `spec`; this is an assertion of provenance, not a second install.
+    pub fn with_spec(
+        enforcer: Arc<dyn agent_evolution_sandbox::Enforcer>,
+        spec: agent_evolution_sandbox::Spec,
+    ) -> Self {
+        Self {
+            enforcer,
+            spec: Some(spec),
+        }
     }
 }
 
 impl agent_evolution_exec::Sandbox for ExecSandbox {
     fn name(&self) -> &str {
         self.enforcer.name()
+    }
+
+    fn policy(&self) -> agent_evolution_exec::SandboxPolicy {
+        match &self.spec {
+            Some(spec) => agent_evolution_exec::SandboxPolicy {
+                mode: spec.mode.as_str().to_string(),
+                workspace: spec.workspace.clone(),
+                extra_write: spec.extra_write.clone(),
+                allow_net: spec.allow_net,
+            },
+            None => agent_evolution_exec::SandboxPolicy::default(),
+        }
+    }
+
+    fn for_policy(
+        &self,
+        policy: &agent_evolution_exec::SandboxPolicy,
+    ) -> agent_evolution_core::Result<Option<Arc<dyn agent_evolution_exec::Sandbox>>> {
+        let Some(base) = &self.spec else {
+            return Ok(None);
+        };
+        let mode = agent_evolution_sandbox::mode_from_str(&policy.mode).ok_or_else(|| {
+            agent_evolution_core::Error::new(
+                agent_evolution_core::ErrorKind::Invalid,
+                format!(
+                    "sandbox: invalid per-call mode {:?}: use read-only, workspace-write or full-access",
+                    policy.mode
+                ),
+            )
+        })?;
+        let mut spec = base.clone();
+        spec.mode = mode;
+        if !policy.workspace.is_empty() {
+            spec.workspace = policy.workspace.clone();
+        }
+        spec.allow_net = policy.allow_net;
+        spec.extra_write = policy.extra_write.clone();
+        let enforcer = agent_evolution_sandbox::new(spec, None)?;
+        Ok(Some(Arc::new(ExecSandbox::new(Arc::from(enforcer)))))
+    }
+
+    fn enforcement(&self) -> agent_evolution_exec::Enforcement {
+        match self.enforcer.enforcement() {
+            agent_evolution_sandbox::Enforcement::Full => agent_evolution_exec::Enforcement::Full,
+            agent_evolution_sandbox::Enforcement::Partial => {
+                agent_evolution_exec::Enforcement::Partial
+            }
+            agent_evolution_sandbox::Enforcement::None => agent_evolution_exec::Enforcement::None,
+        }
     }
 
     fn apply(&self, command: &mut std::process::Command) -> Result<()> {
@@ -51,6 +119,14 @@ impl agent_evolution_exec::Sandbox for ExecSandbox {
     fn runner_failure_signatures(&self) -> &'static [&'static str] {
         self.enforcer.runner_failure_signatures()
     }
+
+    fn runner_failure_exit_codes(&self) -> &'static [i32] {
+        self.enforcer.runner_failure_exit_codes()
+    }
+
+    fn runner_failure_informational_lines(&self) -> &'static [&'static str] {
+        self.enforcer.runner_failure_informational_lines()
+    }
 }
 
 /// The same enforcer, as the handle the tool layer holds.
@@ -58,6 +134,16 @@ pub fn tool_sandbox(
     enforcer: Arc<dyn agent_evolution_sandbox::Enforcer>,
 ) -> Arc<dyn agent_evolution_exec::Sandbox> {
     Arc::new(ExecSandbox::new(enforcer))
+}
+
+/// Like [`tool_sandbox`], but remembers the installed policy so a tool can ask
+/// for a one-call override (an approved additional writable root) through
+/// [`agent_evolution_exec::Sandbox::for_policy`].
+pub fn tool_sandbox_with_spec(
+    enforcer: Arc<dyn agent_evolution_sandbox::Enforcer>,
+    spec: agent_evolution_sandbox::Spec,
+) -> Arc<dyn agent_evolution_exec::Sandbox> {
+    Arc::new(ExecSandbox::with_spec(enforcer, spec))
 }
 
 #[cfg(test)]

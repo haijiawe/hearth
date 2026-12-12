@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use agent_evolution_core::{Error, ErrorKind, Result as CoreResult};
 
-use crate::{Enforcer, Support, ERR_CLOSED};
+use crate::{Enforcement, Enforcer, Support, ERR_CLOSED};
 
 /// The sentence `agent-evolution doctor` prints for full-access.
 pub(crate) const FULL_ACCESS_DETAIL: &str = "no restrictions installed (full-access): the child runs with the harness's own privileges and may read, write and connect anywhere the harness can";
@@ -33,6 +33,10 @@ impl Enforcer for NoopEnforcer {
             detail: FULL_ACCESS_DETAIL.to_string(),
             ..Support::default()
         }
+    }
+
+    fn enforcement(&self) -> Enforcement {
+        Enforcement::None
     }
 
     fn apply(&self, _command: &mut std::process::Command) -> CoreResult<()> {

@@ -76,6 +76,14 @@ pub struct Grants {
     /// Whether the child may use the network. Travels with the paths so the
     /// sandbox spec can be filled from one source.
     pub allow_net: bool,
+    /// cgroup v2 memory ceiling in MB, `Some(0)` means explicitly uncapped.
+    pub memory_max_mb: Option<u64>,
+    /// cgroup v2 pids ceiling, `Some(0)` means explicitly uncapped.
+    pub pids_max: Option<u32>,
+    /// cgroup v2 CPU ceiling in `"quota period"` form.
+    pub cpu_max: Option<String>,
+    /// Hosts reachable through the sandbox's allowlisting proxy.
+    pub net_allowlist: Vec<String>,
 }
 
 /// Resolve the effective grants for this configuration and host.
@@ -117,6 +125,29 @@ pub fn effective(cfg: &Config) -> Grants {
         read,
         write,
         allow_net: cfg.sandbox_allow_net(),
+        memory_max_mb: cfg.sandbox_access.memory_max_mb,
+        pids_max: cfg.sandbox_access.pids_max,
+        cpu_max: cfg.sandbox_access.cpu_max.clone(),
+        net_allowlist: cfg.sandbox_access.net_allowlist.clone().unwrap_or_default(),
+    }
+}
+
+/// Fill a sandbox spec from one effective grant set, including the resource
+/// ceilings and host allowlist. `Some(0)` is the explicit "uncapped" spelling.
+pub fn apply_to_spec(spec: &mut agent_evolution_sandbox::Spec, grants: &Grants) {
+    spec.extra_read = grants.read.clone();
+    spec.extra_write = grants.write.clone();
+    spec.allow_net = grants.allow_net;
+    spec.net_allowlist = grants.net_allowlist.clone();
+    if let Some(mb) = grants.memory_max_mb {
+        spec.resources.memory_max_bytes = (mb > 0).then(|| mb.saturating_mul(1024 * 1024));
+    }
+    if let Some(pids) = grants.pids_max {
+        spec.resources.pids_max = (pids > 0).then_some(pids);
+    }
+    if let Some(cpu) = &grants.cpu_max {
+        let cpu = cpu.trim();
+        spec.resources.cpu_max = (!cpu.is_empty() && cpu != "max").then(|| cpu.to_string());
     }
 }
 

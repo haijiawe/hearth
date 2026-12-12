@@ -370,15 +370,13 @@ pub(super) fn execute_turn(
     // directory, or a contained process is correct and useless. The list lives in
     // `grants.rs` where it can be read and replaced from `config.json`.
     let grants = crate::grants::effective(cfg);
-    spec.extra_read = grants.read;
-    spec.extra_write = grants.write;
-    spec.allow_net = grants.allow_net;
+    crate::grants::apply_to_spec(&mut spec, &grants);
     // Hold the enforcer for the turn: its Drop closes the sandbox hook. It is
     // handed to the tool set below as well, so every child process the `shell`
     // tool starts is submitted to it — without that, `--sandbox` only decided
     // which calls were asked about.
     let enforcer: Arc<dyn agent_evolution_sandbox::Enforcer> = Arc::from(
-        agent_evolution_sandbox::new(spec, None)
+        agent_evolution_sandbox::new(spec.clone(), None)
             .map_err(|e| runtime_error_str(stderr, &format!("sandbox: {}", e.message())))?,
     );
 
@@ -573,7 +571,10 @@ pub(super) fn execute_turn(
         remote: remote.clone(),
         remote_sandbox: remote_sandbox.clone(),
         remote_fs: if opts.ssh_fs { remote.clone() } else { None },
-        exec_sandbox: Some(crate::exec_sandbox::tool_sandbox(Arc::clone(&enforcer))),
+        exec_sandbox: Some(crate::exec_sandbox::tool_sandbox_with_spec(
+            Arc::clone(&enforcer),
+            spec.clone(),
+        )),
         approver,
         // Only a standing, non-interactive grant travels into children. A
         // prompt-mode child has no terminal, so it must keep failing closed.
