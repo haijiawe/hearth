@@ -218,10 +218,10 @@ All paths are under `{base}`. `{id}` is a session id; an unknown id is
 | 69 | `GET` | `/api/providers/models` | Models this workspace has actually used, counted from session heads | `200` |
 | 70 | `GET` | `/api/skills` | Enabled and disabled skills under the configured roots | `200` |
 | 71 | `POST` | `/api/skills/install` | Copy one local skill directory into the first root | `201` |
-| 72 | `POST` | `/api/skills/{name}/enable` `/disable` | Rename `SKILL.md` in either direction | `200` |
+| 72 | `POST` | `/api/skills/{name}/enable` `/disable`; `PUT` `/api/skills/{name}` | Rename `SKILL.md` in either direction; or rewrite its description | `200` |
 | 73 | `GET` | `/api/mcp` | Configured MCP servers, disabled ones included | `200` |
 | 74 | `POST` | `/api/mcp/install` | Add one MCP server entry to `config.json` | `201` |
-| 75 | `POST` | `/api/mcp/{name}/enable` `/disable` | Set one entry's `disabled` flag | `200` |
+| 75 | `POST` | `/api/mcp/{name}/enable` `/disable`; `PUT` `/api/mcp/{name}` | Set one entry's `disabled` flag; or replace its editable fields | `200` |
 | 76 | `POST` | `/api/mcp/{name}/remove` | Delete one MCP server entry | `200` |
 | 77 | `GET` | `/api/github/credential` | Whether a GitHub token is saved; never the token | `200` |
 | 78 | `POST` | `/api/github/credential` | Save one GitHub token in the OS credential store | `200` |
@@ -2501,9 +2501,10 @@ list what a provider offers.
 The skills the CLI scanner and the disabled-file scan can see.
 `200` answers `{"roots":[…],"skills":[{"name","description","root","dir",
 "path","enabled"}]}`. An enabled skill's `path` is `SKILL.md`; a disabled one's
-is `SKILL.md.disabled`, and `description` is empty because the body is not read
-until the skill is enabled. `roots` are display-only. A server with no CLI
-answers `501 not_implemented`; a scanner failure is `500`, not an empty roster.
+is `SKILL.md.disabled`. `description` is read from the frontmatter of whichever
+file backs the entry, so a disabled skill still shows its description. `roots`
+are display-only. A server with no CLI answers `501 not_implemented`; a scanner
+failure is `500`, not an empty roster.
 
 ### 4.72 `POST /api/skills/install`
 
@@ -2517,7 +2518,7 @@ the new directory is removed and the route fails. The name may not contain a
 path separator. `422` means the source is missing, has no `SKILL.md`, or the
 name is invalid; `409` means the target exists; `501` means no CLI.
 
-### 4.73 `POST /api/skills/{name}/enable` and `POST /api/skills/{name}/disable`
+### 4.73 `POST /api/skills/{name}/enable` and `POST /api/skills/{name}/disable`; `PUT /api/skills/{name}`
 
 Rename `SKILL.md` to `SKILL.md.disabled` (disable) or back (enable). `200`
 answers `{"name","enabled","message"}`. Nothing is deleted, and an existing
@@ -2526,32 +2527,50 @@ enabled skill (disable) or no disabled copy (enable) has that name. The change
 is visible to **new** sessions; a running session keeps the tool list it
 started with.
 
+`PUT` rewrites only the `description` line in the frontmatter. Body
+`{"description":"…"}`; an empty description is `422`. The name is not editable,
+the body and the scripts are left byte-for-byte, and the file keeps its BOM and
+CRLF/LF style. A disabled skill is edited in `SKILL.md.disabled` and stays
+disabled. The written file is re-read and re-scanned; if the scanner no longer
+accepts it, the original bytes are restored and the route fails. `404` means no
+such skill; `501` means no CLI.
+
 ### 4.74 `GET /api/mcp`
 
 The configured MCP servers, disabled ones included. `200` answers
-`{"servers":[{"name","transport","command","url","enabled","complete",
-"problem"}]}`. `complete` and `problem` come from the config validator; a
-disabled entry is still validated as data and is not reported as a startup
-problem. A server with no CLI answers `501`; an unreadable config is `500`.
+`{"servers":[{"name","transport","command","url","env","headers","timeoutMs",
+"enabled","complete","problem"}]}`. `env` is a list of `K=V` strings; `headers`
+is a string map; `timeoutMs` is `0` when the package default is used. `complete`
+and `problem` come from the config validator; a disabled entry is still
+validated as data and is not reported as a startup problem. A server with no CLI
+answers `501`; an unreadable config is `500`.
 
 ### 4.75 `POST /api/mcp/install`
 
 Add one server entry to `config.json`. Body:
 `{"name":"fetch","transport":"stdio","command":["npx","-y","fetch"],
-"url":"","env":["K=V"],"headers":{"X-Key":"…"}}`. `name` and either a command
-or a URL are required. `201` answers `{"name","enabled":true,"message"}`.
+"url":"","env":["K=V"],"headers":{"X-Key":"…"},"timeoutMs":30000}`. `name` and
+either a command or a URL are required. `201` answers
+`{"name","enabled":true,"message"}`.
 
 The write is serialised by `config.json.lock`, validates the whole config before
 replacing it, and keeps a `.json.bak`. A duplicate name is `409`; an incomplete
 entry is `422`. A failure leaves the old file in place.
 
-### 4.76 `POST /api/mcp/{name}/enable` and `POST /api/mcp/{name}/disable`
+### 4.76 `POST /api/mcp/{name}/enable` and `POST /api/mcp/{name}/disable`; `PUT /api/mcp/{name}`
 
 Set `disabled` on one entry. `200` answers `{"name","enabled","message"}`.
 Nothing else in the entry changes, and no process is started or killed: a
 running session keeps the servers it connected to at start. `404` means no such
 entry; `501` means no CLI. The write path is the same lock-and-validate as
 install.
+
+`PUT` replaces the editable fields of one entry: `transport`, `command`, `url`,
+`env`, `headers` and `timeoutMs`. The path name is the identity; a `name` in the
+body is overwritten by it and renaming is not supported. An empty command plus
+an empty URL is `422`. `disabled` and `oauth` are preserved, so saving a command
+cannot silently drop an authorization. The same lock, whole-config validation
+and `.json.bak` as install apply; `404` means no such entry; `501` means no CLI.
 
 ### 4.77 `POST /api/mcp/{name}/remove`
 

@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use agent_evolution_config::MCPServerConfig;
 use serde_json::{json, Value};
 
-use agent_evolution_server::control_route::{McpEntry, McpReport, MutationReply};
+use agent_evolution_server::control_route::{McpEntry, McpReport, McpUpdateRequest, MutationReply};
 
 const EXIT_OK: i32 = 0;
 const EXIT_FAILURE: i32 = 1;
@@ -31,6 +31,7 @@ commands:
   enable <name>        set disabled=false
   disable <name>       set disabled=true
   install              add one server (fails on a duplicate name)
+  update <name>        replace the editable fields of one server
   remove <name>        delete the entry
 
 oauth:
@@ -40,13 +41,14 @@ oauth:
 
 flags:
   --json               machine-readable output
-  --name <name>        server name (also a positional for enable/disable/remove)
+  --name <name>        server name (also a positional for enable/disable/update/remove)
   --command <program>  stdio program; may be repeated, first is argv[0]
   --arg <value>        one stdio argument; may be repeated
   --url <url>          http endpoint
   --transport <t>      stdio or http (inferred when omitted)
   --env <K=V>          one stdio environment pair; may be repeated
   --header <K=V>       one http header; may be repeated
+  --timeout-ms <n>     one-call timeout; zero means the package default
   -h, --help           this message
 
 exit codes: 0 ok, 1 failure, 2 usage
@@ -60,6 +62,7 @@ const VALUE_FLAGS: &[&str] = &[
     "transport",
     "env",
     "header",
+    "timeout-ms",
 ];
 
 #[derive(Debug, Default)]
@@ -72,6 +75,7 @@ struct Options {
     transport: String,
     env: Vec<String>,
     headers: Vec<String>,
+    timeout_ms: i32,
     positionals: Vec<String>,
 }
 
@@ -94,6 +98,7 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
         "enable" => set_enabled(false, &opt, &reordered, stdout, stderr),
         "disable" => set_enabled(true, &opt, &reordered, stdout, stderr),
         "install" => install(&opt, stdout, stderr),
+        "update" => update_command(&opt, &reordered, stdout, stderr),
         "remove" => remove(&opt, &reordered, stdout, stderr),
         other => {
             let _ = writeln!(
@@ -144,6 +149,13 @@ fn parse(args: &[String], stderr: &mut dyn Write) -> std::result::Result<Options
             "transport" => opt.transport = take(&mut i)?,
             "env" => opt.env.push(take(&mut i)?),
             "header" => opt.headers.push(take(&mut i)?),
+            "timeout-ms" => {
+                let value = take(&mut i)?;
+                opt.timeout_ms = value.parse().map_err(|_| {
+                    let _ = writeln!(stderr, "agent-evolution mcp: --timeout-ms needs a number");
+                    EXIT_USAGE
+                })?;
+            }
             other => {
                 let _ = writeln!(stderr, "agent-evolution mcp: unknown flag --{other}");
                 return Err(EXIT_USAGE);
@@ -164,7 +176,7 @@ fn server_name<'a>(opt: &'a Options, args: &'a [String]) -> Option<&'a str> {
     }
     let command = args
         .iter()
-        .find(|arg| matches!(arg.as_str(), "enable" | "disable" | "remove"))?;
+        .find(|arg| matches!(arg.as_str(), "enable" | "disable" | "update" | "remove"))?;
     let mut saw = false;
     for arg in args {
         if arg == command {
@@ -230,6 +242,9 @@ pub fn catalog() -> std::result::Result<McpReport, String> {
             transport: server.effective_transport().to_string(),
             command: server.command.clone(),
             url: server.url.clone(),
+            env: server.env.clone(),
+            headers: server.headers.clone(),
+            timeout_ms: server.timeout_ms,
             enabled: !server.disabled,
             complete: !server.command.is_empty() || !server.url.trim().is_empty(),
             problem: problems
@@ -316,7 +331,7 @@ fn install(opt: &Options, stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32
         env,
         url: opt.url.trim().to_string(),
         headers,
-        timeout_ms: 0,
+        timeout_ms: opt.timeout_ms,
         oauth: None,
         disabled: false,
     };
@@ -365,6 +380,154 @@ fn remove(opt: &Options, args: &[String], stdout: &mut dyn Write, stderr: &mut d
             EXIT_FAILURE
         }
     }
+}
+
+/// Replace the editable fields of one server. `disabled` and `oauth` are
+/// deliberately untouched: the settings panel can turn a server off, but it
+/// cannot silently drop a credential or a disabled state while saving a form.
+pub fn update(request: &McpUpdateRequest) -> std::result::Result<MutationReply, String> {
+    let name = request.name.trim();
+    if name.is_empty() {
+        return Err("an MCP server needs a name".to_string());
+    }
+    let transport = request.transport.trim();
+    if !matches!(transport, "" | "stdio" | "http") {
+        return Err(format!(
+            "transport must be stdio or http, got {transport:?}"
+        ));
+    }
+    let mut command: Vec<String> = request.command.clone();
+    command.retain(|part| !part.trim().is_empty());
+    if command.is_empty() && request.url.trim().is_empty() {
+        return Err("a server needs a command or a url".to_string());
+    }
+    if request.timeout_ms < 0 {
+        return Err("timeout must not be negative".to_string());
+    }
+    for pair in &request.env {
+        let Some((key, _)) = pair.split_once('=') else {
+            return Err(format!("environment entries need K=V, got {pair:?}"));
+        };
+        if key.trim().is_empty() {
+            return Err("environment entries need a key".to_string());
+        }
+    }
+    if request.headers.iter().any(|(key, _)| key.trim().is_empty()) {
+        return Err("header names must not be empty".to_string());
+    }
+
+    let mut enabled = true;
+    patch_server(name, |entry| {
+        enabled = !entry
+            .get("disabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        set_or_remove(entry, "transport", Value::String(transport.to_string()));
+        set_or_remove(
+            entry,
+            "command",
+            Value::Array(command.iter().cloned().map(Value::String).collect()),
+        );
+        set_or_remove(entry, "url", Value::String(request.url.trim().to_string()));
+        set_or_remove(
+            entry,
+            "env",
+            Value::Array(request.env.iter().cloned().map(Value::String).collect()),
+        );
+        set_or_remove(
+            entry,
+            "headers",
+            serde_json::to_value(&request.headers).map_err(|error| error.to_string())?,
+        );
+        set_or_remove(entry, "timeoutMs", Value::Number(request.timeout_ms.into()));
+        Ok(true)
+    })?;
+    Ok(mutation(name, enabled, &format!("updated {name}")))
+}
+
+/// Write one field, or remove it when it carries the config's default. The
+/// config loader treats an absent field and an empty value the same way; not
+/// writing empty keys keeps the file readable after a form round trip.
+fn set_or_remove(entry: &mut serde_json::Map<String, Value>, key: &str, value: Value) {
+    let empty = match &value {
+        Value::String(text) => text.is_empty(),
+        Value::Array(items) => items.is_empty(),
+        Value::Object(items) => items.is_empty(),
+        Value::Number(number) => number.as_i64() == Some(0),
+        _ => false,
+    };
+    if empty {
+        entry.remove(key);
+    } else {
+        entry.insert(key.to_string(), value);
+    }
+}
+
+fn update_command(
+    opt: &Options,
+    args: &[String],
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> i32 {
+    let Some(name) = server_name(opt, args).map(str::to_string) else {
+        let _ = writeln!(stderr, "agent-evolution mcp: update needs a server name");
+        return EXIT_USAGE;
+    };
+    let mut command = opt.commands.clone();
+    command.extend(opt.args.iter().cloned());
+    let Some(env) = parse_env(&opt.env, stderr) else {
+        return EXIT_USAGE;
+    };
+    let Some(headers) = parse_headers(&opt.headers, stderr) else {
+        return EXIT_USAGE;
+    };
+    let request = McpUpdateRequest {
+        name,
+        transport: opt.transport.clone(),
+        command,
+        url: opt.url.clone(),
+        env,
+        headers,
+        timeout_ms: opt.timeout_ms,
+    };
+    match update(&request) {
+        Ok(reply) => {
+            let _ = writeln!(stdout, "{}", reply.message);
+            EXIT_OK
+        }
+        Err(message) => {
+            let _ = writeln!(stderr, "agent-evolution mcp: {message}");
+            EXIT_FAILURE
+        }
+    }
+}
+
+fn parse_env(pairs: &[String], stderr: &mut dyn Write) -> Option<Vec<String>> {
+    for pair in pairs {
+        if !pair.contains('=') {
+            let _ = writeln!(stderr, "agent-evolution mcp: --env needs K=V, got {pair:?}");
+            return None;
+        }
+    }
+    Some(pairs.to_vec())
+}
+
+fn parse_headers(
+    pairs: &[String],
+    stderr: &mut dyn Write,
+) -> Option<std::collections::BTreeMap<String, String>> {
+    let mut headers = std::collections::BTreeMap::new();
+    for pair in pairs {
+        let Some((key, value)) = pair.split_once('=') else {
+            let _ = writeln!(
+                stderr,
+                "agent-evolution mcp: --header needs K=V, got {pair:?}"
+            );
+            return None;
+        };
+        headers.insert(key.trim().to_string(), value.trim().to_string());
+    }
+    Some(headers)
 }
 
 fn servers_array(root: &mut Value) -> std::result::Result<&mut Vec<Value>, String> {

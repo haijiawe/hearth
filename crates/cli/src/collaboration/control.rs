@@ -15,10 +15,10 @@ use std::sync::Mutex;
 
 use agent_evolution_server::control_route::{
     Admin, GithubCredentialStatus, MarketInstallRequest, MarketMutationReply, MarketReport,
-    MarketSearchReply, MarketSearchRequest, McpInstallRequest, McpReport, MutationReply,
-    PrPublishReply, PrPublishRequest, Problem, PromptReply, SkillInstallRequest, SkillsReport,
-    SubagentSpawnReply, SubagentSpawnRequest, TeamDispatchReply, TeamDispatchRequest, TeamRoster,
-    TeamRosterEntry, TeamStopReply,
+    MarketSearchReply, MarketSearchRequest, McpInstallRequest, McpReport, McpUpdateRequest,
+    MutationReply, PrPublishReply, PrPublishRequest, Problem, PromptReply, SkillInstallRequest,
+    SkillUpdateRequest, SkillsReport, SubagentSpawnReply, SubagentSpawnRequest, TeamDispatchReply,
+    TeamDispatchRequest, TeamRoster, TeamRosterEntry, TeamStopReply,
 };
 
 /// The binary to re-enter. `current_exe` is the CLI itself when `agent-evolution web`
@@ -406,6 +406,14 @@ impl Admin for Control {
         crate::skillcmd::set_enabled(name, enabled).map_err(map_capability_error)
     }
 
+    fn update_skill(
+        &self,
+        name: &str,
+        request: &SkillUpdateRequest,
+    ) -> Result<MutationReply, Problem> {
+        crate::skillcmd::update_description(name, request).map_err(map_capability_error)
+    }
+
     fn install_skill(&self, request: &SkillInstallRequest) -> Result<MutationReply, Problem> {
         if request.from.trim().is_empty() {
             return Err(Problem::Invalid(
@@ -466,6 +474,9 @@ impl Admin for Control {
         for (key, value) in &request.headers {
             args.extend(["--header".to_string(), format!("{key}={value}")]);
         }
+        if request.timeout_ms > 0 {
+            args.extend(["--timeout-ms".to_string(), request.timeout_ms.to_string()]);
+        }
         let mut out = Vec::new();
         let mut err = Vec::new();
         let code = crate::mcpcmd::run(&args, &mut out, &mut err);
@@ -480,6 +491,10 @@ impl Admin for Control {
             enabled: true,
             message: String::from_utf8_lossy(&out).trim().to_string(),
         })
+    }
+
+    fn update_mcp(&self, request: &McpUpdateRequest) -> Result<MutationReply, Problem> {
+        crate::mcpcmd::update(request).map_err(map_capability_error)
     }
 
     fn remove_mcp(&self, name: &str) -> Result<MutationReply, Problem> {

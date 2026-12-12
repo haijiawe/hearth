@@ -2516,6 +2516,70 @@
   margin-top: 9px;
 }
 
+.settings-admin-editor {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface-inset) 42%, transparent);
+}
+
+.settings-admin-editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.settings-admin-editor-head > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.settings-admin-editor-head strong {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.settings-admin-editor-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+  gap: 9px;
+}
+
+.settings-admin-editor-grid .is-wide {
+  grid-column: 1 / -1;
+}
+
+/* The MCP editor sits inside the card's three-column grid; without an explicit
+   span it would be auto-placed into the 8px dot column. */
+.settings-admin-card > .settings-admin-editor {
+  grid-column: 1 / -1;
+  width: 100%;
+  margin-top: 2px;
+}
+
+.settings-admin-editor .settings-admin-textarea {
+  min-height: 58px;
+  resize: vertical;
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+@media (max-width: 620px) {
+  .settings-admin-editor-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .settings-admin-editor-grid .is-wide {
+    grid-column: auto;
+  }
+}
+
 .mo-settings-theme .settings-layer .settings-admin-submit {
   min-height: 34px;
   padding: 5px 14px;

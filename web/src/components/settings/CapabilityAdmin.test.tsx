@@ -45,6 +45,9 @@ function mcpServer(name: string, enabled = true): McpEntry {
     transport: 'stdio',
     command: ['npx', '-y', name],
     url: '',
+    env: [],
+    headers: {},
+    timeoutMs: 0,
     enabled,
     complete: true,
     problem: '',
@@ -63,9 +66,11 @@ function stub(overrides: Partial<CapabilityAdminClient> = {}): CapabilityAdminCl
   return {
     skills: vi.fn(async () => skills(2)),
     setSkillEnabled: vi.fn(async (name) => reply(name, false)),
+    updateSkill: vi.fn(async (name) => reply(name, true)),
     installSkill: vi.fn(async () => reply('installed', true)),
     mcpServers: vi.fn(async () => mcp(['alpha', 'beta'])),
     setMcpEnabled: vi.fn(async (name) => reply(name, false)),
+    updateMcp: vi.fn(async (name) => reply(name, true)),
     installMcp: vi.fn(async () => reply('installed', true)),
     removeMcp: vi.fn(async (name) => reply(name, false)),
     ...overrides,
@@ -158,7 +163,7 @@ describe('CapabilityAdmin', () => {
     await loadSkills(live.container);
 
     const action = () =>
-      live!.container.querySelector('.settings-admin-card button') as HTMLButtonElement;
+      live!.container.querySelector('[data-testid="settings-skill-toggle-skill-1"]') as HTMLButtonElement;
     interact(() => action().click());
     await waitFor(() => (action().textContent || '').includes('处理中'));
 
@@ -234,5 +239,68 @@ describe('CapabilityAdmin', () => {
     expect(live.container.querySelector('[role="alert"]')?.textContent)
       .toBe('skills_read_failed: permission denied');
     expect((button as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('edits a skill description and waits for the refreshed list', async () => {
+    const client = stub();
+    live = mount(<CapabilityAdmin client={client} />);
+    await loadSkills(live.container);
+
+    interact(() =>
+      (live!.container.querySelector('[data-testid="settings-skill-edit-skill-1"]') as HTMLElement).click(),
+    );
+    const editor = live.container.querySelector('[data-testid="settings-skill-editor"]');
+    expect(editor).not.toBeNull();
+    typeInto(
+      live.container.querySelector('[data-testid="settings-skill-editor-description"]') as HTMLTextAreaElement,
+      'Updated capability description',
+    );
+    interact(() =>
+      (live!.container.querySelector('[data-testid="settings-skill-editor-save"]') as HTMLElement).click(),
+    );
+
+    await waitFor(() => vi.mocked(client.updateSkill).mock.calls.length === 1);
+    expect(client.updateSkill).toHaveBeenCalledWith('skill-1', {
+      description: 'Updated capability description',
+    });
+    await waitFor(() => vi.mocked(client.skills).mock.calls.length === 2);
+    await waitFor(() => live!.container.querySelector('[data-testid="settings-skill-editor"]') === null);
+  });
+
+  it('edits an MCP entry with env, headers and a timeout', async () => {
+    const client = stub();
+    live = mount(<CapabilityAdmin client={client} />);
+    await loadMcp(live.container);
+
+    interact(() =>
+      (live!.container.querySelector('[data-testid="settings-mcp-edit-alpha"]') as HTMLElement).click(),
+    );
+    expect(live.container.querySelector('[data-testid="settings-mcp-editor"]')).not.toBeNull();
+    expect(
+      (live.container.querySelector('[data-testid="settings-mcp-editor-program"]') as HTMLInputElement).value,
+    ).toBe('npx');
+
+    typeInto(
+      live.container.querySelector('[data-testid="settings-mcp-editor-env"]') as HTMLTextAreaElement,
+      'API_KEY=secret\nREGION=east',
+    );
+    typeInto(
+      live.container.querySelector('[data-testid="settings-mcp-editor-timeout"]') as HTMLInputElement,
+      '30000',
+    );
+    interact(() =>
+      (live!.container.querySelector('[data-testid="settings-mcp-editor-save"]') as HTMLElement).click(),
+    );
+
+    await waitFor(() => vi.mocked(client.updateMcp).mock.calls.length === 1);
+    expect(client.updateMcp).toHaveBeenCalledWith('alpha', {
+      name: 'alpha',
+      transport: 'stdio',
+      command: ['npx', '-y', 'alpha'],
+      env: ['API_KEY=secret', 'REGION=east'],
+      timeoutMs: 30000,
+    });
+    await waitFor(() => vi.mocked(client.mcpServers).mock.calls.length === 2);
+    await waitFor(() => live!.container.querySelector('[data-testid="settings-mcp-editor"]') === null);
   });
 });

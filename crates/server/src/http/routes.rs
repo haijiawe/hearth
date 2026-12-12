@@ -161,6 +161,11 @@ pub const ROUTES: &[Route] = &[
         purpose: "把一个本地技能目录复制进第一个根，复制后必须被扫描器接受",
     },
     Route {
+        method: "PUT",
+        path: "/api/skills/{name}",
+        purpose: "改写一个技能 frontmatter 里的 description；正文与名称不动",
+    },
+    Route {
         method: "POST",
         path: "/api/skills/{name}/enable",
         purpose: "把 SKILL.md.disabled 改回 SKILL.md；不覆盖已有文件",
@@ -179,6 +184,11 @@ pub const ROUTES: &[Route] = &[
         method: "POST",
         path: "/api/mcp/install",
         purpose: "往 config.json 加一条 MCP 服务器；加锁、校验、保留备份",
+    },
+    Route {
+        method: "PUT",
+        path: "/api/mcp/{name}",
+        purpose: "替换一条 MCP 的可编辑字段；disabled 与 oauth 原样保留",
     },
     Route {
         method: "POST",

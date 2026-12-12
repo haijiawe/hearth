@@ -595,6 +595,7 @@ impl Server {
             return match (segments.len(), request.method.as_str()) {
                 (1, "GET") => self.handle_skills(),
                 (2, "POST") if segments[1] == "install" => self.handle_skill_install(request),
+                (2, "PUT") => self.handle_skill_update(request, segments[1]),
                 (3, "POST") if segments[2] == "enable" => {
                     self.handle_skill_toggle(request, segments[1], true)
                 }
@@ -603,6 +604,7 @@ impl Server {
                 }
                 (1, _) => Err(method_not_allowed("GET")),
                 (2, _) if segments[1] == "install" => Err(method_not_allowed("POST")),
+                (2, _) => Err(method_not_allowed("PUT")),
                 (3, _) => Err(method_not_allowed("POST")),
                 _ => Err(ApiFailure::new(404, code::NOT_FOUND, "no such endpoint")),
             };
@@ -611,6 +613,7 @@ impl Server {
             return match (segments.len(), request.method.as_str()) {
                 (1, "GET") => self.handle_mcp(),
                 (2, "POST") if segments[1] == "install" => self.handle_mcp_install(request),
+                (2, "PUT") => self.handle_mcp_update(request, segments[1]),
                 (3, "POST") if segments[2] == "enable" => {
                     self.handle_mcp_toggle(request, segments[1], true)
                 }
@@ -622,6 +625,7 @@ impl Server {
                 }
                 (1, _) => Err(method_not_allowed("GET")),
                 (2, _) if segments[1] == "install" => Err(method_not_allowed("POST")),
+                (2, _) => Err(method_not_allowed("PUT")),
                 (3, _) => Err(method_not_allowed("POST")),
                 _ => Err(ApiFailure::new(404, code::NOT_FOUND, "no such endpoint")),
             };
@@ -2312,6 +2316,24 @@ impl Server {
         Ok(Response::json(200, &reply))
     }
 
+    pub(super) fn handle_skill_update(&self, request: &Request, name: &str) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        let body: crate::control_route::SkillUpdateRequest =
+            self.parse_json(request)?.ok_or_else(|| {
+                ApiFailure::new(422, code::UNPROCESSABLE, "body must be a JSON object")
+            })?;
+        if body.description.trim().is_empty() {
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "a skill needs a non-empty description",
+            ));
+        }
+        let admin = self.capability_admin()?;
+        let reply = admin.update_skill(name, &body).map_err(control_failure)?;
+        Ok(Response::json(200, &reply))
+    }
+
     pub(super) fn handle_skill_install(&self, request: &Request) -> ApiResult<Response> {
         self.prepare_post(request)?;
         let body: crate::control_route::SkillInstallRequest =
@@ -2351,6 +2373,25 @@ impl Server {
         let reply = admin
             .set_mcp_enabled(name, enabled)
             .map_err(control_failure)?;
+        Ok(Response::json(200, &reply))
+    }
+
+    pub(super) fn handle_mcp_update(&self, request: &Request, name: &str) -> ApiResult<Response> {
+        self.prepare_post(request)?;
+        let mut body: crate::control_route::McpUpdateRequest =
+            self.parse_json(request)?.ok_or_else(|| {
+                ApiFailure::new(422, code::UNPROCESSABLE, "body must be a JSON object")
+            })?;
+        body.name = name.to_string();
+        if body.command.is_empty() && body.url.trim().is_empty() {
+            return Err(ApiFailure::new(
+                422,
+                code::UNPROCESSABLE,
+                "a server needs a command or a url",
+            ));
+        }
+        let admin = self.capability_admin()?;
+        let reply = admin.update_mcp(&body).map_err(control_failure)?;
         Ok(Response::json(200, &reply))
     }
 

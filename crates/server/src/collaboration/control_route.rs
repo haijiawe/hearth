@@ -240,6 +240,12 @@ pub struct McpEntry {
     pub transport: String,
     pub command: Vec<String>,
     pub url: String,
+    #[serde(default)]
+    pub env: Vec<String>,
+    #[serde(default)]
+    pub headers: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub timeout_ms: i32,
     pub enabled: bool,
     pub complete: bool,
     pub problem: String,
@@ -285,6 +291,39 @@ pub struct McpInstallRequest {
     pub env: Vec<String>,
     #[serde(default)]
     pub headers: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub timeout_ms: i32,
+}
+
+/// Replace the editable fields of one MCP server. The name is the identity and
+/// is never changed by this request; OAuth settings and other fields the panel
+/// does not show stay as they are.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpUpdateRequest {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub transport: String,
+    #[serde(default)]
+    pub command: Vec<String>,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub env: Vec<String>,
+    #[serde(default)]
+    pub headers: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub timeout_ms: i32,
+}
+
+/// Edit the description the model sees for one skill. The body and the name are
+/// not touched: this is metadata in `SKILL.md`, not a rewrite of the skill.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillUpdateRequest {
+    #[serde(default)]
+    pub description: String,
 }
 
 /// One row in the local market. Installed rows and index rows share this shape:
@@ -422,6 +461,17 @@ pub trait Admin: Send + Sync {
     /// Rename `SKILL.md` in either direction. Never deletes a skill.
     fn set_skill_enabled(&self, name: &str, enabled: bool) -> Result<MutationReply, Problem>;
 
+    /// Rewrite the frontmatter description of one skill; the body is preserved.
+    fn update_skill(
+        &self,
+        _name: &str,
+        _request: &SkillUpdateRequest,
+    ) -> Result<MutationReply, Problem> {
+        Err(Problem::Io(
+            "skill editing is not available in this process".to_string(),
+        ))
+    }
+
     /// Copy one local directory into the first configured skill root.
     fn install_skill(&self, request: &SkillInstallRequest) -> Result<MutationReply, Problem>;
 
@@ -430,6 +480,14 @@ pub trait Admin: Send + Sync {
 
     /// Set `disabled` on one entry without deleting its command.
     fn set_mcp_enabled(&self, name: &str, enabled: bool) -> Result<MutationReply, Problem>;
+
+    /// Replace the editable fields of one entry, preserving its identity and
+    /// fields the settings panel does not expose.
+    fn update_mcp(&self, _request: &McpUpdateRequest) -> Result<MutationReply, Problem> {
+        Err(Problem::Io(
+            "MCP editing is not available in this process".to_string(),
+        ))
+    }
 
     /// Add one server entry to `config.json`.
     fn install_mcp(&self, request: &McpInstallRequest) -> Result<MutationReply, Problem>;

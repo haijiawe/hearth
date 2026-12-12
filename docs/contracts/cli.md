@@ -1941,9 +1941,9 @@ and disables the token-provided one.
 
 ### 2.14 `agent-evolution mcp <command>`
 
-Two jobs share one name. `list`/`enable`/`disable`/`install`/`remove` edit the
-servers in `config.json`; `login`/`status`/`logout` manage OAuth 2.0 for one
-HTTP server. The first bare word picks the owner, so an existing script keeps
+Two jobs share one name. `list`/`enable`/`disable`/`install`/`update`/`remove`
+edit the servers in `config.json`; `login`/`status`/`logout` manage OAuth 2.0 for
+one HTTP server. The first bare word picks the owner, so an existing script keeps
 its spelling.
 
 ```text
@@ -1953,6 +1953,11 @@ agent-evolution mcp disable <name>
 agent-evolution mcp install --name <name> [--transport stdio|http]
                             [--command <program>] [--arg <value>]...
                             [--url <url>] [--env <K=V>]... [--header <K=V>]...
+                            [--timeout-ms <n>]
+agent-evolution mcp update <name> [--transport stdio|http]
+                           [--command <program>] [--arg <value>]...
+                           [--url <url>] [--env <K=V>]... [--header <K=V>]...
+                           [--timeout-ms <n>]
 agent-evolution mcp remove <name>
 agent-evolution mcp login <server> [--no-browser] [--manual]
 agent-evolution mcp status <server>
@@ -1971,6 +1976,13 @@ either `--command` or `--url`; `--transport` is inferred when omitted. Every
 write takes `<config.json>.lock` across processes, validates the whole config
 with the same loader the next process will use, keeps `config.json.bak`, and
 replaces the file atomically. A failed validation leaves the old file in place.
+
+`update <name>` replaces one entry's editable fields: `transport`,
+`command`/`arg`, `url`, `env`, `header` and `timeoutMs`. It still needs either
+`--command`/`--arg` or `--url`; `disabled` and `oauth` are left alone, so saving a
+command cannot silently drop an authorization. The name is the identity and
+cannot be changed; the write path shares install's lock, whole-config validation
+and backup.
 
 ```json
 {

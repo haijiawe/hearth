@@ -21,6 +21,9 @@ export interface McpEntry {
   transport: string;
   command: string[];
   url: string;
+  env: string[];
+  headers: Record<string, string>;
+  timeoutMs: number;
   enabled: boolean;
   complete: boolean;
   problem: string;
@@ -42,6 +45,10 @@ export interface SkillInstallRequest {
   force?: boolean;
 }
 
+export interface SkillUpdateRequest {
+  description: string;
+}
+
 export interface McpInstallRequest {
   name: string;
   transport?: string;
@@ -49,6 +56,17 @@ export interface McpInstallRequest {
   url?: string;
   env?: string[];
   headers?: Record<string, string>;
+  timeoutMs?: number;
+}
+
+export interface McpUpdateRequest {
+  name: string;
+  transport?: string;
+  command?: string[];
+  url?: string;
+  env?: string[];
+  headers?: Record<string, string>;
+  timeoutMs?: number;
 }
 
 function text(value: unknown): string {
@@ -59,6 +77,19 @@ function strings(value: unknown): string[] {
   return Array.isArray(value)
     ? value.filter((item): item is string => typeof item === 'string')
     : [];
+}
+
+function pairs(value: unknown): Record<string, string> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return {};
+  const out: Record<string, string> = {};
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof item === 'string') out[key] = item;
+  }
+  return out;
+}
+
+function count(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, value) : 0;
 }
 
 export function parseSkills(value: unknown): SkillsReport {
@@ -94,6 +125,9 @@ export function parseMcp(value: unknown): McpReport {
       transport: text(row.transport),
       command: strings(row.command),
       url: text(row.url),
+      env: strings(row.env),
+      headers: pairs(row.headers),
+      timeoutMs: count(row.timeoutMs),
       enabled: row.enabled !== false,
       complete: row.complete === true,
       problem: text(row.problem),

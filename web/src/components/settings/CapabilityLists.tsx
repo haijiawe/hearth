@@ -137,6 +137,10 @@ export function CapabilityLists({ report, loading, error, onRetry, only }: Capab
     }
   }
   const inactive = total - active;
+  // A dedicated section's read-only snapshot has nothing to add when the group
+  // is empty; the writable panel below owns the empty state. Rendering it here
+  // would put a "not recorded" badge directly above "0 entries, already read".
+  if (only !== undefined && total === 0) return null;
   const filters: readonly { id: CapabilityFilter; label: string; count: number }[] = [
     { id: 'all', label: ui('cap.lists.all'), count: total },
     { id: 'active', label: ui('cap.lists.active'), count: active },

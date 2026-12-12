@@ -13,24 +13,26 @@
 import { useMemo, useRef, useState } from 'react';
 import { t as ui } from '../../i18n';
 import type {
+  McpEntry,
+  McpInstallRequest,
   McpReport,
+  McpUpdateRequest,
   MutationReply,
   SkillInstallRequest,
+  SkillUpdateRequest,
   SkillsReport,
 } from '../../api/control/capabilityAdmin';
+import { McpEditor } from './McpEditor';
 
 export interface CapabilityAdminClient {
   skills(): Promise<SkillsReport>;
   setSkillEnabled(name: string, enabled: boolean): Promise<MutationReply>;
+  updateSkill(name: string, request: SkillUpdateRequest): Promise<MutationReply>;
   installSkill(request: SkillInstallRequest): Promise<MutationReply>;
   mcpServers(): Promise<McpReport>;
   setMcpEnabled(name: string, enabled: boolean): Promise<MutationReply>;
-  installMcp(request: {
-    name: string;
-    transport?: string;
-    command?: string[];
-    url?: string;
-  }): Promise<MutationReply>;
+  updateMcp(name: string, request: McpUpdateRequest): Promise<MutationReply>;
+  installMcp(request: McpInstallRequest): Promise<MutationReply>;
   removeMcp(name: string): Promise<MutationReply>;
 }
 
@@ -63,9 +65,8 @@ export function CapabilityAdmin({
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [skillDir, setSkillDir] = useState('');
-  const [mcpName, setMcpName] = useState('');
-  const [mcpCommand, setMcpCommand] = useState('');
-  const [mcpUrl, setMcpUrl] = useState('');
+  const [skillEditor, setSkillEditor] = useState<{ name: string; description: string } | null>(null);
+  const [mcpEditor, setMcpEditor] = useState<{ mode: 'add' | 'edit'; entry: McpEntry | null } | null>(null);
   const [skillQuery, setSkillQuery] = useState('');
   const [mcpQuery, setMcpQuery] = useState('');
   const [skillLimit, setSkillLimit] = useState(PAGE_SIZE);
@@ -332,28 +333,42 @@ export function CapabilityAdmin({
                             </p>
                             <code className="settings-admin-card-path" title={skill.path}>{skill.path}</code>
                           </div>
-                          <button
-                            type="button"
-                            className={
-                              skill.enabled
-                                ? 'button settings-admin-card-action'
-                                : 'button settings-admin-card-action is-enable'
-                            }
-                            disabled={busy !== null}
-                            onClick={() =>
-                              void perform(
-                                `skill:${skill.name}`,
-                                () => client.setSkillEnabled(skill.name, !skill.enabled),
-                                readSkills,
-                              )
-                            }
-                          >
-                            {busy === `skill:${skill.name}`
-                              ? ui('cap.admin.working')
-                              : skill.enabled
-                                ? ui('停用')
-                                : ui('启用')}
-                          </button>
+                          <div className="settings-admin-actions">
+                            <button
+                              type="button"
+                              className="button settings-admin-card-action"
+                              data-testid={`settings-skill-edit-${skill.name}`}
+                              disabled={busy !== null}
+                              onClick={() => {
+                                setSkillEditor({ name: skill.name, description: skill.description });
+                              }}
+                            >
+                              {ui('编辑')}
+                            </button>
+                            <button
+                              type="button"
+                              className={
+                                skill.enabled
+                                  ? 'button settings-admin-card-action'
+                                  : 'button settings-admin-card-action is-enable'
+                              }
+                              data-testid={`settings-skill-toggle-${skill.name}`}
+                              disabled={busy !== null}
+                              onClick={() =>
+                                void perform(
+                                  `skill:${skill.name}`,
+                                  () => client.setSkillEnabled(skill.name, !skill.enabled),
+                                  readSkills,
+                                )
+                              }
+                            >
+                              {busy === `skill:${skill.name}`
+                                ? ui('cap.admin.working')
+                                : skill.enabled
+                                  ? ui('停用')
+                                  : ui('启用')}
+                            </button>
+                          </div>
                         </li>
                       ))}
                     </ul>
@@ -411,6 +426,73 @@ export function CapabilityAdmin({
                   </button>
                 </div>
               </form>
+
+              {skillEditor === null ? null : (
+                <form
+                  className="settings-admin-editor"
+                  data-testid="settings-skill-editor"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const description = skillEditor.description.replace(/\s+/g, ' ').trim();
+                    if (description === '') {
+                      setError(ui('cap.skills.editor.needDescription'));
+                      return;
+                    }
+                    void perform(
+                      `skill-update:${skillEditor.name}`,
+                      () => client.updateSkill(skillEditor.name, { description }),
+                      async () => {
+                        setSkillEditor(null);
+                        await readSkills();
+                      },
+                      ui('cap.skills.editor.saved', { v1: skillEditor.name }),
+                    );
+                  }}
+                >
+                  <header className="settings-admin-editor-head">
+                    <div>
+                      <span className="settings-admin-block-mark" aria-hidden="true">SK</span>
+                      <strong>{ui('cap.skills.editor.title', { v1: skillEditor.name })}</strong>
+                    </div>
+                    <button
+                      type="button"
+                      className="button settings-admin-refresh"
+                      disabled={busy !== null}
+                      onClick={() => setSkillEditor(null)}
+                    >
+                      {ui('取消')}
+                    </button>
+                  </header>
+                  <div className="settings-admin-editor-grid">
+                    <label className="settings-admin-field is-wide">
+                      <span>{ui('cap.skills.editor.description')}</span>
+                      <textarea
+                        className="input settings-admin-textarea"
+                        value={skillEditor.description}
+                        data-testid="settings-skill-editor-description"
+                        onChange={(event) => {
+                          setSkillEditor((current) =>
+                            current === null ? current : { ...current, description: event.target.value },
+                          );
+                        }}
+                      />
+                    </label>
+                  </div>
+                  <p className="settings-admin-hint">{ui('cap.skills.editor.hint')}</p>
+                  <div className="settings-admin-install-actions">
+                    <button
+                      type="submit"
+                      className="button settings-admin-submit"
+                      disabled={busy !== null || skillEditor.description.trim() === ''}
+                      data-testid="settings-skill-editor-save"
+                    >
+                      {busy === `skill-update:${skillEditor.name}`
+                        ? ui('写入中…')
+                        : ui('保存')}
+                    </button>
+                  </div>
+                </form>
+              )}
             </>
           )}
         </div>
@@ -549,6 +631,15 @@ export function CapabilityAdmin({
                           <div className="settings-admin-actions">
                             <button
                               type="button"
+                              className="button settings-admin-card-action"
+                              data-testid={`settings-mcp-edit-${server.name}`}
+                              disabled={busy !== null}
+                              onClick={() => setMcpEditor({ mode: 'edit', entry: server })}
+                            >
+                              {ui('编辑')}
+                            </button>
+                            <button
+                              type="button"
                               className={
                                 server.enabled
                                   ? 'button settings-admin-card-action'
@@ -611,6 +702,26 @@ export function CapabilityAdmin({
                               </button>
                             )}
                           </div>
+                          {mcpEditor?.mode === 'edit' && mcpEditor.entry?.name === server.name ? (
+                            <McpEditor
+                              key={`mcp-edit-${server.name}`}
+                              mode="edit"
+                              entry={server}
+                              busy={busy === `mcp-update:${server.name}`}
+                              onCancel={() => setMcpEditor(null)}
+                              onSubmit={(request) => {
+                                void perform(
+                                  `mcp-update:${server.name}`,
+                                  () => client.updateMcp(server.name, request),
+                                  async () => {
+                                    setMcpEditor(null);
+                                    await readMcp();
+                                  },
+                                  ui('cap.mcp.saved', { v1: server.name }),
+                                );
+                              }}
+                            />
+                          ) : null}
                         </li>
                       ))}
                     </ul>
@@ -629,78 +740,38 @@ export function CapabilityAdmin({
                 </>
               )}
 
-              <form
-                className="settings-admin-install"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  const name = mcpName.trim();
-                  if (name === '' || busy !== null) return;
-                  const command = mcpCommand.trim() === '' ? [] : mcpCommand.trim().split(/\s+/);
-                  const url = mcpUrl.trim();
-                  if (command.length === 0 && url === '') {
-                    setError(ui('cap.mcp.needTarget'));
-                    return;
-                  }
-                  void perform(
-                    'mcp-install',
-                    () =>
-                      client.installMcp({
-                        name,
-                        ...(command.length === 0 ? {} : { command }),
-                        ...(url === '' ? {} : { url }),
-                      }),
-                    async () => {
-                      setMcpName('');
-                      setMcpCommand('');
-                      setMcpUrl('');
-                      await readMcp();
-                    },
-                  );
-                }}
-              >
-                <div className="settings-admin-install-head">
-                  <strong>{ui('cap.mcp.install')}</strong>
-                  <p>{ui('cap.mcp.installHint')}</p>
-                </div>
-                <div className="settings-admin-install-grid">
-                  <label className="settings-admin-field">
-                    <span>{ui('cap.mcp.name')}</span>
-                    <input
-                      className="input"
-                      value={mcpName}
-                      placeholder={ui('cap.mcp.name.placeholder')}
-                      onChange={(event) => setMcpName(event.target.value)}
-                    />
-                  </label>
-                  <label className="settings-admin-field">
-                    <span>{ui('cap.mcp.command')}</span>
-                    <input
-                      className="input"
-                      value={mcpCommand}
-                      placeholder="npx -y @modelcontextprotocol/server-filesystem D:\\work"
-                      onChange={(event) => setMcpCommand(event.target.value)}
-                    />
-                  </label>
-                  <label className="settings-admin-field is-wide">
-                    <span>{ui('cap.mcp.url')}</span>
-                    <input
-                      className="input"
-                      value={mcpUrl}
-                      placeholder="https://example.com/mcp"
-                      onChange={(event) => setMcpUrl(event.target.value)}
-                    />
-                  </label>
-                </div>
+              {mcpEditor === null || mcpEditor.mode !== 'add' ? (
                 <div className="settings-admin-install-actions">
                   <button
-                    type="submit"
+                    type="button"
                     className="button settings-admin-submit"
-                    disabled={busy !== null || mcpName.trim() === ''}
+                    data-testid="settings-mcp-add"
+                    disabled={busy !== null}
+                    onClick={() => setMcpEditor({ mode: 'add', entry: null })}
                   >
-                    {busy === 'mcp-install' ? ui('写入中…') : ui('添加')}
+                    {ui('cap.mcp.add')}
                   </button>
                 </div>
-              </form>
+              ) : (
+                <McpEditor
+                  key="mcp-add"
+                  mode="add"
+                  entry={null}
+                  busy={busy === 'mcp-install'}
+                  onCancel={() => setMcpEditor(null)}
+                  onSubmit={(request) => {
+                    void perform(
+                      'mcp-install',
+                      () => client.installMcp(request),
+                      async () => {
+                        setMcpEditor(null);
+                        await readMcp();
+                      },
+                      ui('cap.mcp.added', { v1: request.name }),
+                    );
+                  }}
+                />
+              )}
             </>
           )}
         </div>

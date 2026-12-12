@@ -24,6 +24,8 @@ use agent_evolution_skill::{Set as SkillSet, Skill};
 
 use crate::one_line;
 
+use agent_evolution_server::control_route::SkillUpdateRequest;
+
 const EXIT_OK: i32 = 0;
 const EXIT_FAILURE: i32 = 1;
 const EXIT_USAGE: i32 = 2;
@@ -555,21 +557,24 @@ fn disabled_skill(roots: &[PathBuf], name: &str) -> std::result::Result<PathBuf,
 }
 
 fn frontmatter_name(path: &Path) -> Option<String> {
+    frontmatter_field(path, "name").filter(|value| !value.is_empty())
+}
+
+fn frontmatter_field(path: &Path, field: &str) -> Option<String> {
     let body = std::fs::read_to_string(path).ok()?;
     let mut lines = body.lines();
     if lines.next()?.trim() != "---" {
         return None;
     }
+    let prefix = format!("{field}:");
     for line in lines {
         let line = line.trim();
         if line == "---" {
             break;
         }
-        if let Some(value) = line.strip_prefix("name:") {
+        if let Some(value) = line.strip_prefix(&prefix) {
             let value = value.trim().trim_matches('"').trim_matches('\'');
-            if !value.is_empty() {
-                return Some(value.to_string());
-            }
+            return Some(value.to_string());
         }
     }
     None
@@ -719,7 +724,7 @@ pub fn catalog() -> std::result::Result<agent_evolution_server::control_route::S
             }
             skills.push(agent_evolution_server::control_route::SkillEntry {
                 name,
-                description: String::new(),
+                description: frontmatter_field(&path, "description").unwrap_or_default(),
                 root: root.to_string_lossy().into_owned(),
                 dir: entry.path().to_string_lossy().into_owned(),
                 path: path.to_string_lossy().into_owned(),
@@ -757,6 +762,143 @@ pub fn set_enabled(
         name: name.to_string(),
         enabled,
         message: String::from_utf8_lossy(&out).trim().to_string(),
+    })
+}
+
+/// Rewrite the `description` line in a skill's frontmatter and keep the body
+/// byte-for-byte apart from newline normalisation. A write that would make the
+/// scanner reject the skill is rolled back rather than leaving a hidden skill.
+pub fn update_description(
+    name: &str,
+    request: &SkillUpdateRequest,
+) -> std::result::Result<agent_evolution_server::control_route::MutationReply, String> {
+    let description = request
+        .description
+        .replace(['\r', '\n'], " ")
+        .trim()
+        .to_string();
+    if description.is_empty() {
+        return Err("a skill needs a non-empty description".to_string());
+    }
+    let report = catalog()?;
+    let entry = report
+        .skills
+        .iter()
+        .find(|skill| skill.name == name)
+        .ok_or_else(|| format!("no skill named {name:?}"))?;
+    let path = PathBuf::from(&entry.path);
+    let original = std::fs::read_to_string(&path)
+        .map_err(|error| format!("read {}: {error}", path.display()))?;
+    let next = rewrite_description(&original, &description)?;
+    atomic_write(&path, next.as_bytes())?;
+
+    // The scanner is the authority for an enabled skill; a disabled one is only
+    // present in the catalogue, so its description is read back from the file.
+    let accepted = catalog()
+        .map(|after| {
+            let present = after
+                .skills
+                .iter()
+                .any(|skill| skill.name == name && skill.enabled == entry.enabled);
+            present
+                && if entry.enabled {
+                    after
+                        .skills
+                        .iter()
+                        .any(|skill| skill.name == name && skill.description == description)
+                } else {
+                    frontmatter_field(&path, "description").as_deref() == Some(description.as_str())
+                }
+        })
+        .unwrap_or(false);
+    if !accepted {
+        atomic_write(&path, original.as_bytes())?;
+        return Err(format!(
+            "the scanner rejected the edited {}; the original file was restored",
+            path.display()
+        ));
+    }
+    Ok(agent_evolution_server::control_route::MutationReply {
+        name: name.to_string(),
+        enabled: entry.enabled,
+        message: format!("updated the description of {name}"),
+    })
+}
+
+fn rewrite_description(data: &str, description: &str) -> std::result::Result<String, String> {
+    let crlf = data.contains("\r\n");
+    let (bom, body) = match data.strip_prefix('\u{feff}') {
+        Some(rest) => ("\u{feff}", rest),
+        None => ("", data),
+    };
+    let normalized = body.replace("\r\n", "\n");
+    let lines: Vec<String> = normalized.split('\n').map(str::to_string).collect();
+    let fence = lines
+        .first()
+        .map(|line| line.trim() == "---")
+        .unwrap_or(false);
+    if !fence {
+        let mut rebuilt = vec![
+            "---".to_string(),
+            format!("description: {description}"),
+            "---".to_string(),
+            String::new(),
+        ];
+        rebuilt.extend(lines);
+        return Ok(format!(
+            "{bom}{}",
+            rebuilt.join(if crlf { "\r\n" } else { "\n" })
+        ));
+    }
+    let close = lines
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find(|(_, line)| line.trim() == "---")
+        .map(|(index, _)| index)
+        .ok_or_else(|| "frontmatter is not closed by a second --- line".to_string())?;
+
+    let mut rebuilt: Vec<String> = Vec::with_capacity(lines.len() + 1);
+    rebuilt.push(lines[0].clone());
+    let mut replaced = false;
+    let mut skipping_continuation = false;
+    for line in &lines[1..close] {
+        if line.trim_start().starts_with("description:") {
+            rebuilt.push(format!("description: {description}"));
+            replaced = true;
+            skipping_continuation = true;
+            continue;
+        }
+        if skipping_continuation {
+            if line.starts_with(' ') || line.starts_with('\t') || line.trim().is_empty() {
+                continue;
+            }
+            skipping_continuation = false;
+        }
+        rebuilt.push(line.clone());
+    }
+    if !replaced {
+        rebuilt.push(format!("description: {description}"));
+    }
+    rebuilt.extend(lines[close..].iter().cloned());
+    Ok(format!(
+        "{bom}{}",
+        rebuilt.join(if crlf { "\r\n" } else { "\n" })
+    ))
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> std::result::Result<(), String> {
+    let temp = path.with_file_name(format!(
+        "{}.{}.tmp",
+        path.file_name()
+            .map(|name| name.to_string_lossy())
+            .unwrap_or_default(),
+        std::process::id()
+    ));
+    std::fs::write(&temp, bytes).map_err(|error| format!("write {}: {error}", temp.display()))?;
+    std::fs::rename(&temp, path).map_err(|error| {
+        let _ = std::fs::remove_file(&temp);
+        format!("replace {}: {error}", path.display())
     })
 }
 
@@ -970,6 +1112,36 @@ mod tests {
             parsed["skills"][0]["description"],
             serde_json::Value::String(long)
         );
+    }
+
+    #[test]
+    fn rewrite_description_keeps_the_body_and_the_line_endings() {
+        let original = "---\r\nname: office\r\ndescription: old\r\n---\r\n# Body\r\nkeep me\r\n";
+        let next = rewrite_description(original, "new words").expect("rewrite");
+        assert!(next.contains("description: new words"));
+        assert!(next.contains("# Body\r\nkeep me\r\n"), "{next:?}");
+        assert!(
+            !next.replace("\r\n", "").contains('\n'),
+            "CRLF must stay CRLF: {next:?}"
+        );
+    }
+
+    #[test]
+    fn rewrite_description_replaces_a_folded_value() {
+        let original = "---\nname: office\ndescription: old\n  still old\n---\nbody\n";
+        let next = rewrite_description(original, "new").expect("rewrite");
+        assert!(next.contains("description: new\n"));
+        assert!(!next.contains("still old"), "{next:?}");
+        assert!(next.ends_with("---\nbody\n"));
+    }
+
+    #[test]
+    fn rewrite_description_adds_frontmatter_and_keeps_the_bom() {
+        let original = "\u{feff}# No frontmatter\nbody\n";
+        let next = rewrite_description(original, "new").expect("rewrite");
+        assert!(next.starts_with("\u{feff}---\n"), "{next:?}");
+        assert!(next.contains("description: new\n"));
+        assert!(next.contains("# No frontmatter\nbody\n"), "{next:?}");
     }
 
     #[test]

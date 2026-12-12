@@ -50,8 +50,10 @@ import {
   parseSkills,
   type McpInstallRequest,
   type McpReport,
+  type McpUpdateRequest,
   type MutationReply,
   type SkillInstallRequest,
+  type SkillUpdateRequest,
   type SkillsReport,
 } from '../control/capabilityAdmin';
 import {
@@ -596,11 +598,14 @@ export interface AgentEvolutionApi {
   skills(): Promise<SkillsReport>;
   /** Rename SKILL.md in either direction; never deletes the skill. */
   setSkillEnabled(name: string, enabled: boolean): Promise<MutationReply>;
+  /** Rewrite the frontmatter description; the body is preserved. */
+  updateSkill(name: string, request: SkillUpdateRequest): Promise<MutationReply>;
   /** Copy one local directory into the first configured skill root. */
   installSkill(request: SkillInstallRequest): Promise<MutationReply>;
   /** Config.json MCP entries, disabled ones included. */
   mcpServers(): Promise<McpReport>;
   setMcpEnabled(name: string, enabled: boolean): Promise<MutationReply>;
+  updateMcp(name: string, request: McpUpdateRequest): Promise<MutationReply>;
   installMcp(request: McpInstallRequest): Promise<MutationReply>;
   removeMcp(name: string): Promise<MutationReply>;
   /** Bundles installed under the CLI-owned `<dataDir>/market`. */
@@ -1294,6 +1299,19 @@ export class AgentEvolutionClient implements AgentEvolutionApi {
     });
   }
 
+  updateSkill(name: string, request: SkillUpdateRequest): Promise<MutationReply> {
+    return this.request<unknown>(`/api/skills/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      body: JSON.stringify(request),
+    }).then((value) => {
+      const reply = parseMutation(value);
+      if (reply === null) {
+        throw new ApiError('bad_skill_update', '服务端没有确认技能说明已保存', 200);
+      }
+      return reply;
+    });
+  }
+
   installSkill(request: SkillInstallRequest): Promise<MutationReply> {
     return this.request<unknown>('/api/skills/install', {
       method: 'POST',
@@ -1319,6 +1337,19 @@ export class AgentEvolutionClient implements AgentEvolutionApi {
       const reply = parseMutation(value);
       if (reply === null) {
         throw new ApiError('bad_mcp_reply', '服务端没有确认 MCP 状态已改变', 200);
+      }
+      return reply;
+    });
+  }
+
+  updateMcp(name: string, request: McpUpdateRequest): Promise<MutationReply> {
+    return this.request<unknown>(`/api/mcp/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      body: JSON.stringify(request),
+    }).then((value) => {
+      const reply = parseMutation(value);
+      if (reply === null) {
+        throw new ApiError('bad_mcp_update', '服务端没有确认 MCP 配置已保存', 200);
       }
       return reply;
     });

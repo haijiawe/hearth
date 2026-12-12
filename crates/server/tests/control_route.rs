@@ -8,10 +8,11 @@
 
 use agent_evolution_server::api::Options;
 use agent_evolution_server::control_route::{
-    Admin, GithubCredentialStatus, McpEntry, McpInstallRequest, McpReport, MutationReply,
-    PrPublishReply, PrPublishRequest, Problem, PromptReply, SkillEntry, SkillInstallRequest,
-    SkillsReport, SubagentSpawnReply, SubagentSpawnRequest, TeamDispatchReply, TeamDispatchRequest,
-    TeamRoster, TeamRosterEntry, TeamStopReply,
+    Admin, GithubCredentialStatus, McpEntry, McpInstallRequest, McpReport, McpUpdateRequest,
+    MutationReply, PrPublishReply, PrPublishRequest, Problem, PromptReply, SkillEntry,
+    SkillInstallRequest, SkillUpdateRequest, SkillsReport, SubagentSpawnReply,
+    SubagentSpawnRequest, TeamDispatchReply, TeamDispatchRequest, TeamRoster, TeamRosterEntry,
+    TeamStopReply,
 };
 use agent_evolution_server::Server;
 use agent_evolution_subagent::{CatalogEntry, Mode};
@@ -44,8 +45,10 @@ struct FakeAdmin {
     publishes: Mutex<Vec<(String, PrPublishRequest)>>,
     spawns: Mutex<Vec<(String, String, String, SubagentSpawnRequest)>>,
     skill_toggles: Mutex<Vec<(String, bool)>>,
+    skill_updates: Mutex<Vec<(String, SkillUpdateRequest)>>,
     mcp_toggles: Mutex<Vec<(String, bool)>>,
     mcp_installs: Mutex<Vec<McpInstallRequest>>,
+    mcp_updates: Mutex<Vec<McpUpdateRequest>>,
     mcp_removes: Mutex<Vec<String>>,
     credential: Mutex<Option<String>>,
     credential_writes: Mutex<Vec<String>>,
@@ -135,6 +138,22 @@ impl Admin for FakeAdmin {
         })
     }
 
+    fn update_skill(
+        &self,
+        name: &str,
+        request: &SkillUpdateRequest,
+    ) -> Result<MutationReply, Problem> {
+        self.skill_updates
+            .lock()
+            .expect("skill updates")
+            .push((name.to_string(), request.clone()));
+        Ok(MutationReply {
+            name: name.to_string(),
+            enabled: true,
+            message: "updated".into(),
+        })
+    }
+
     fn install_skill(&self, request: &SkillInstallRequest) -> Result<MutationReply, Problem> {
         if request.from.trim().is_empty() {
             return Err(Problem::Invalid(
@@ -155,6 +174,9 @@ impl Admin for FakeAdmin {
                 transport: "stdio".into(),
                 command: vec!["npx".into(), "-y".into(), "server".into()],
                 url: String::new(),
+                env: Vec::new(),
+                headers: std::collections::BTreeMap::new(),
+                timeout_ms: 0,
                 enabled: true,
                 complete: true,
                 problem: String::new(),
@@ -183,6 +205,18 @@ impl Admin for FakeAdmin {
             name: request.name.clone(),
             enabled: true,
             message: "written".into(),
+        })
+    }
+
+    fn update_mcp(&self, request: &McpUpdateRequest) -> Result<MutationReply, Problem> {
+        self.mcp_updates
+            .lock()
+            .expect("mcp updates")
+            .push(request.clone());
+        Ok(MutationReply {
+            name: request.name.clone(),
+            enabled: true,
+            message: "updated".into(),
         })
     }
 
@@ -869,6 +903,29 @@ fn skills_are_listed_and_a_disable_is_a_rename_not_a_delete() {
     );
     let (status, _) = fixture.api("POST", "/api/skills/review/enabled");
     assert_eq!(status, 405, "an unknown verb under a skill is not a route");
+
+    let (status, body) = fixture.api_body(
+        "PUT",
+        "/api/skills/review",
+        Some(&json!({"description": "rewritten by the panel"})),
+    );
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    let updates = fixture.admin.skill_updates.lock().expect("skill updates");
+    assert_eq!(updates[0].0, "review");
+    assert_eq!(updates[0].1.description, "rewritten by the panel");
+    drop(updates);
+
+    let (status, _) = fixture.api_body(
+        "PUT",
+        "/api/skills/review",
+        Some(&json!({"description": "  "})),
+    );
+    assert_eq!(
+        status, 422,
+        "an empty description is refused before the CLI"
+    );
+    let (status, _) = fixture.api("PUT", "/api/skills/review");
+    assert_eq!(status, 422, "a PUT without a JSON body is refused");
 }
 
 #[test]
@@ -903,6 +960,32 @@ fn mcp_entries_can_be_added_switched_and_removed_through_the_cli_seam() {
         fixture.admin.mcp_removes.lock().expect("removes")[0],
         "filesystem"
     );
+
+    let (status, body) = fixture.api_body(
+        "PUT",
+        "/api/mcp/filesystem",
+        Some(&json!({
+            "name": "ignored",
+            "transport": "stdio",
+            "command": ["npx", "-y", "server"],
+            "env": ["K=V"],
+            "headers": {"X-Key": "v"},
+            "timeoutMs": 30000
+        })),
+    );
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    let updates = fixture.admin.mcp_updates.lock().expect("mcp updates");
+    assert_eq!(updates[0].name, "filesystem", "the path is the identity");
+    assert_eq!(updates[0].env, vec!["K=V"]);
+    assert_eq!(updates[0].timeout_ms, 30000);
+    drop(updates);
+
+    let (status, _) = fixture.api_body(
+        "PUT",
+        "/api/mcp/filesystem",
+        Some(&json!({"name": "filesystem", "command": [], "url": ""})),
+    );
+    assert_eq!(status, 422, "an entry needs a command or a url");
 }
 
 #[test]

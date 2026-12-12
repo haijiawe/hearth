@@ -198,10 +198,10 @@ the Rust signatures live in the crates' README.md files.
 | 69 | `GET` | `/api/providers/models` | 这个工作区真正用过的模型，从会话日志头部计数 | `200` |
 | 70 | `GET` | `/api/skills` | 已配置根下启用与停用的技能 | `200` |
 | 71 | `POST` | `/api/skills/install` | 把一个本地技能目录复制进第一个根 | `201` |
-| 72 | `POST` | `/api/skills/{name}/enable` `/disable` | 双向改名 `SKILL.md` | `200` |
+| 72 | `POST` | `/api/skills/{name}/enable` `/disable`；`PUT` `/api/skills/{name}` | 双向改名 `SKILL.md`；或改写它的描述 | `200` |
 | 73 | `GET` | `/api/mcp` | 已配置的 MCP 服务器，含停用条目 | `200` |
 | 74 | `POST` | `/api/mcp/install` | 往 `config.json` 加一条 MCP 服务器 | `201` |
-| 75 | `POST` | `/api/mcp/{name}/enable` `/disable` | 改一条的 `disabled` 标志 | `200` |
+| 75 | `POST` | `/api/mcp/{name}/enable` `/disable`；`PUT` `/api/mcp/{name}` | 改一条的 `disabled` 标志；或替换它的可编辑字段 | `200` |
 | 76 | `POST` | `/api/mcp/{name}/remove` | 删除一条 MCP 服务器 | `200` |
 | 77 | `GET` | `/api/github/credential` | 是否已保存 GitHub 令牌；永远不回传令牌本身 | `200` |
 | 78 | `POST` | `/api/github/credential` | 把一个 GitHub 令牌写进系统凭据存储 | `200` |
@@ -2127,8 +2127,8 @@ spawn 之后的失败属于日志。`404` 表示会话未知，`422` 表示必�
 
 CLI 扫描器与停用文件扫描能看到的技能。`200` 回
 `{"roots":[…],"skills":[{"name","description","root","dir","path","enabled"}]}`。
-启用技能的 `path` 是 `SKILL.md`；停用的是 `SKILL.md.disabled`，`description`
-为空，因为在重新启用前不读正文。`roots` 只用于展示。没有 CLI 的服务端回
+启用技能的 `path` 是 `SKILL.md`；停用的是 `SKILL.md.disabled`。`description`
+从实际承载条目的那个文件读 frontmatter，因此停用的技能也会显示描述。`roots` 只用于展示。没有 CLI 的服务端回
 `501 not_implemented`；扫描失败是 `500`，不是空名册。
 
 ### 4.72 `POST /api/skills/install`
@@ -2142,35 +2142,49 @@ CLI 扫描器与停用文件扫描能看到的技能。`200` 回
 含路径分隔符。`422` 表示源不存在、没有 `SKILL.md` 或名字非法；`409` 表示目标
 已存在；`501` 表示没有 CLI。
 
-### 4.73 `POST /api/skills/{name}/enable` 与 `POST /api/skills/{name}/disable`
+### 4.73 `POST /api/skills/{name}/enable` 与 `POST /api/skills/{name}/disable`；`PUT /api/skills/{name}`
 
 把 `SKILL.md` 改名为 `SKILL.md.disabled`（停用）或改回（启用）。`200` 回
 `{"name","enabled","message"}`。不删除任何文件，也从不覆盖已存在的目标文件：
 那种情况是 `409`。`404` 表示没有该名字的启用技能（停用）或停用副本（启用）。
 变化对**新**会话可见；运行中的会话保留它启动时的工具列表。
 
+`PUT` 只改写 frontmatter 里的 `description` 行。请求体 `{"description":"…"}`；
+空描述是 `422`。名称不可改，正文与脚本逐字节保留，文件保留自己的 BOM 和
+CRLF/LF 风格。停用技能改的是 `SKILL.md.disabled`，改完仍然停用。写回后会重新
+读取并重新扫描；扫描器不再接受它时恢复原始字节并让路由失败。`404` 表示没有该
+技能；`501` 表示没有 CLI。
+
 ### 4.74 `GET /api/mcp`
 
 已配置的 MCP 服务器，含停用条目。`200` 回
-`{"servers":[{"name","transport","command","url","enabled","complete",
-"problem"}]}`。`complete` 与 `problem` 来自配置校验器；停用条目仍作为数据被
-校验，但不会报成启动问题。没有 CLI 的服务端回 `501`；配置读不了是 `500`。
+`{"servers":[{"name","transport","command","url","env","headers","timeoutMs",
+"enabled","complete","problem"}]}`。`env` 是 `K=V` 字符串列表，`headers` 是
+字符串映射，`timeoutMs` 为 `0` 表示用包默认值。`complete` 与 `problem` 来自
+配置校验器；停用条目仍作为数据被校验，但不会报成启动问题。没有 CLI 的服务端回
+`501`；配置读不了是 `500`。
 
 ### 4.75 `POST /api/mcp/install`
 
 往 `config.json` 加一条服务器。请求体：
 `{"name":"fetch","transport":"stdio","command":["npx","-y","fetch"],
-"url":"","env":["K=V"],"headers":{"X-Key":"…"}}`。`name` 与命令或 URL 二者
-之一必填。`201` 回 `{"name","enabled":true,"message"}`。
+"url":"","env":["K=V"],"headers":{"X-Key":"…"},"timeoutMs":30000}`。`name` 与
+命令或 URL 二者之一必填。`201` 回 `{"name","enabled":true,"message"}`。
 
 写入由 `config.json.lock` 串行化，替换前校验整份配置，并保留 `.json.bak`。
 重名是 `409`；条目不完整是 `422`。失败时旧文件留在原处。
 
-### 4.76 `POST /api/mcp/{name}/enable` 与 `POST /api/mcp/{name}/disable`
+### 4.76 `POST /api/mcp/{name}/enable` 与 `POST /api/mcp/{name}/disable`；`PUT /api/mcp/{name}`
 
 改一条的 `disabled`。`200` 回 `{"name","enabled","message"}`。条目其他内容
 不变，不启动也不杀死任何进程：运行中的会话保留启动时连上的服务器。`404` 表示
 没有该条目；`501` 表示没有 CLI。写入路径与安装同一套加锁加校验。
+
+`PUT` 替换一条的可编辑字段：`transport`、`command`、`url`、`env`、`headers`
+和 `timeoutMs`。路径里的名字就是身份；请求体里的 `name` 会被它覆盖，不支持改名。
+命令与 URL 都空是 `422`。`disabled` 与 `oauth` 原样保留，保存命令不会悄悄丢掉
+授权。与安装同一套加锁、整份配置校验和 `.json.bak`；`404` 表示没有该条目；
+`501` 表示没有 CLI。
 
 ### 4.77 `POST /api/mcp/{name}/remove`
 

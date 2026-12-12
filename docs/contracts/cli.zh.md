@@ -1640,7 +1640,7 @@ Copilot 响应里的 `proxy-ep` 决定 API host（`proxy.` 换成 `api.`），�
 
 ### 2.14 `agent-evolution mcp <command>`
 
-同一个名字下有两件事。`list`/`enable`/`disable`/`install`/`remove` 编辑
+同一个名字下有两件事。`list`/`enable`/`disable`/`install`/`update`/`remove` 编辑
 `config.json` 里的服务器；`login`/`status`/`logout` 给一个 HTTP server 做
 OAuth 2.0。第一个裸词决定归谁，已有脚本的拼写不变。
 
@@ -1651,6 +1651,11 @@ agent-evolution mcp disable <name>
 agent-evolution mcp install --name <name> [--transport stdio|http]
                             [--command <program>] [--arg <value>]...
                             [--url <url>] [--env <K=V>]... [--header <K=V>]...
+                            [--timeout-ms <n>]
+agent-evolution mcp update <name> [--transport stdio|http]
+                           [--command <program>] [--arg <value>]...
+                           [--url <url>] [--env <K=V>]... [--header <K=V>]...
+                           [--timeout-ms <n>]
 agent-evolution mcp remove <name>
 agent-evolution mcp login <server> [--no-browser] [--manual]
 agent-evolution mcp status <server>
@@ -1666,6 +1671,11 @@ agent-evolution mcp logout <server>
 之一；省略 `--transport` 时自动推断。每次写入跨进程取 `<config.json>.lock`，
 用下一个进程会用的同一个加载器校验整份配置，保留 `config.json.bak`，并原子
 替换文件。校验失败时旧文件留在原处。
+
+`update <name>` 替换一条的可编辑字段：`transport`、`command`/`arg`、`url`、
+`env`、`header` 与 `timeoutMs`。`--command`/`--arg` 或 `--url` 仍然至少给一个；
+`disabled` 与 `oauth` 原样保留，因此改命令不会悄悄丢掉授权。名称是身份，不支持
+改名；写入路径与 `install` 共用同一套加锁、整份校验与备份。
 
 ```json
 {
