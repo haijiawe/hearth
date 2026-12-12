@@ -227,11 +227,11 @@ DSH 的本会话可见原生工具超过 60 个（bash / pwsh / persistent 版�
 | --- | --- | --- |
 | 抽象 | `ctx.sandbox` capability seam，backend 可换；`confine(argv, policy)` 逐调用收窄 | `Enforcer` trait，按 OS 编译期选择；`agent-evolution-exec::Sandbox::for_policy` 用同一 `Spec` 重建 enforcer，一次调用一个策略 |
 | Windows | 4 个包含 `sandbox-windows-acl` | job object + write-restricted token + Low IL（与 DSH 同思路，手写 Win32 FFI，不用 windows-sys） |
-| Linux | `sandbox-local`：bwrap 探针 + Landlock 回退 | `bwrap` 优先：用本次 `Spec` 的真实 profile（只读主机根、私有 `/dev`/PID、workspace rw bind、私有 `/tmp`、按 `allow_net` 决定网络命名空间）加 `true` 预检，失败回退 Landlock；ABI≥4 时可断网 |
+| Linux | `sandbox-local`：bwrap 探针 + Landlock 回退 | `bwrap` 优先：用本次 `Spec` 的真实 profile（只读主机根、私有 `/dev`/PID、workspace rw bind、私有 `/tmp`、按 `allow_net` 与 `netAllowlist` 决定网络命名空间）加 `true` 预检，失败回退 Landlock；ABI≥4 时可断网 |
 | 拒绝诊断 | `ConfinedArgv.denialSignatures` + `runnerFailureRules` | `Enforcer::denial_signatures` / `runner_failure_signatures` 按后端给出 stderr 方言；`Enforcement` 是显式字段（`full`/`partial`/`none`），runner 失败可再按退出码与 informational-line 收窄，`shell` 把非零退出分成命令失败 / 沙箱拒绝 / runner 失败并写 meta |
 | 拒绝修复 | 从 denial 提取路径，给出补授权或一次性提权建议 | `SandboxOutcome::Denied` 保留被拒路径，meta 写 `sandboxRemediation`；`shell.extraWrite` 必须由一次已批准的 escalation 证明，批准后才用 `for_policy` 重建沙箱重试，授权随调用结束并进收据 scope |
 | 资源上限 | cgroup v2 内存/进程/CPU（随宿主能力） | Linux cgroup v2：`memory.max` / `pids.max` / `cpu.max`，默认 4 GiB / 512 pids；不可委派时如实写进 `Support.detail`，不阻止文件/网络沙箱 |
-| 网络 allowlist | 按 host 的代理/网络策略 | `sandboxAccess.network: true` + `netAllowlist`：只监听回环的 CONNECT 代理按精确主机名或 `*.suffix` 放行，Landlock 只允许连接代理端口；UDP/直连 DNS 明确不在约束内 |
+| 网络 allowlist | 按 host 的代理/网络策略 | `sandboxAccess.network: true` + `netAllowlist`：bwrap 严格路径把子进程放进空网络命名空间，宿主机 Unix socket + 命名空间内 relay 提供 `HTTP_PROXY`，UDP/直连 DNS/直连 TCP 均无路由；Landlock 回退只监听回环的 CONNECT 代理，按精确主机名或 `*.suffix` 放行并只允许代理端口，此时 UDP/直连 DNS 仍不在约束内 |
 | macOS | sandbox-local | `sandbox-exec` profile，CI `sandbox macos-latest` job 实测五个用例 |
 | 网络开关 | 按 backend 能力 | `sandboxAccess.network` 贯通 Linux/macOS；Windows 后端 `Support.network=false`，配置不会让它出网 |
 | 读授权 | 按 backend | Windows 读不限制，`extra_read` 是空操作；Linux bwrap 只读挂载整个根、Landlock 只控制写；macOS 用 `sandboxAccess.read/.write` |

@@ -33,7 +33,9 @@ MCP 条目的错误不会让整份配置加载失败：坏条目被跳过并记�
   `memoryMaxMb`/`pidsMax` 是 Linux cgroup v2 的字节与进程数上限；`cpuMax` 原样
   写入 `cpu.max`（`"max"` 或空表示不限）；`netAllowlist` 是精确主机名或
   `*.suffix` 的通配主机清单，只允许在 `network: true` 时使用，否则
-  `validate()` 直接拒绝，避免一份自相矛盾的配置拖到第一条命令才失败。
+  `validate()` 直接拒绝，避免一份自相矛盾的配置拖到第一条命令才失败。Linux 的
+  bwrap 路径用它做严格网络隔离：子进程在空网络命名空间里，只能经宿主机
+  Unix socket 和命名空间内 relay 访问代理；Landlock 回退才退化为 TCP 回环代理。
   所有成员都是 `Option`，因为“没写”和“写了 false/空列表/0”必须可区分：
   前者落到默认值，后者是操作者的明确决定——尤其 `0` 是显式的“不设上限”，
   不是“没有配置”。`sandbox_allow_net()` 是读 `network` 的唯一入口——它把“缺省”

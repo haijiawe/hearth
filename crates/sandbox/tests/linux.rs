@@ -197,6 +197,10 @@ fn allowlist_refuses_a_direct_connect_that_bypasses_the_proxy() {
             return;
         }
     };
+    let strict = enforcer
+        .support()
+        .detail
+        .contains("isolated in its own namespace");
     assert!(
         enforcer.support().detail.contains("CONNECT proxy"),
         "the allowlist must be enforced by the proxy path: {}",
@@ -204,8 +208,13 @@ fn allowlist_refuses_a_direct_connect_that_bypasses_the_proxy() {
     );
     assert_eq!(
         enforcer.enforcement(),
-        Enforcement::Partial,
-        "a TCP-only allowlist cannot claim full enforcement"
+        if strict {
+            Enforcement::Full
+        } else {
+            Enforcement::Partial
+        },
+        "bwrap strict mode has no outside route; the Landlock fallback is TCP-only: {}",
+        enforcer.support().detail
     );
     let mut command = Command::new(helper());
     command.args([
@@ -225,6 +234,106 @@ fn allowlist_refuses_a_direct_connect_that_bypasses_the_proxy() {
     assert!(
         outcome.starts_with("refused"),
         "a direct connection to a non-proxy port must be refused by Landlock: {outcome}"
+    );
+}
+
+#[test]
+fn allowlist_proxy_reaches_an_allowed_host() {
+    if !available().filesystem {
+        return;
+    }
+    use std::io::{Read, Write};
+    let workspace = scratch("network-allowlist-proxy");
+    let upstream = TcpListener::bind("127.0.0.1:0").expect("bind an upstream HTTP server");
+    let port = upstream.local_addr().expect("upstream address").port();
+    let upstream_worker = std::thread::spawn(move || {
+        let (mut stream, _) = upstream.accept().expect("accept the proxied request");
+        let mut request = [0u8; 1024];
+        let read = stream.read(&mut request).expect("read the request");
+        assert!(
+            String::from_utf8_lossy(&request[..read]).starts_with("GET /"),
+            "the proxy must rewrite the absolute URI to origin form"
+        );
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            .expect("write the response");
+    });
+    let marker = workspace.join("proxy-outcome.txt");
+    let mut spec = spec_in(Mode::WorkspaceWrite, &workspace);
+    spec.allow_net = true;
+    spec.net_allowlist = vec!["localhost".to_string()];
+    let enforcer = new(spec, None).expect("install the allowlist sandbox");
+    let mut command = Command::new(helper());
+    command.args([
+        "proxy",
+        &format!("http://localhost:{port}/"),
+        marker.to_str().expect("utf-8 path"),
+    ]);
+    enforcer.apply(&mut command).expect("apply the allowlist");
+    let output = command.output().expect("run the proxy helper");
+    enforcer.close().expect("close the enforcer");
+    upstream_worker.join().expect("join the upstream server");
+    assert!(
+        output.status.success(),
+        "the proxy helper must report its outcome: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let outcome = std::fs::read_to_string(&marker).expect("read the proxy outcome");
+    assert!(
+        outcome.starts_with("HTTP/1.1 200"),
+        "an allowed host must be reachable through the proxy: {outcome}; stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn strict_allowlist_has_no_udp_or_direct_dns_route() {
+    if !available().filesystem {
+        return;
+    }
+    let workspace = scratch("network-allowlist-udp");
+    let listener = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind a host UDP listener");
+    listener
+        .set_read_timeout(Some(std::time::Duration::from_millis(300)))
+        .expect("set a UDP timeout");
+    let address = listener.local_addr().expect("listener address");
+    let marker = workspace.join("udp-outcome.txt");
+    let mut spec = spec_in(Mode::WorkspaceWrite, &workspace);
+    spec.allow_net = true;
+    spec.net_allowlist = vec!["localhost".to_string()];
+    let enforcer = new(spec, None).expect("install the allowlist sandbox");
+    if !enforcer
+        .support()
+        .detail
+        .contains("isolated in its own namespace")
+    {
+        enforcer.close().expect("close the fallback enforcer");
+        eprintln!("skipping the UDP assertion: this host fell back to TCP-only Landlock");
+        return;
+    }
+    let mut command = Command::new(helper());
+    command.args([
+        "udp",
+        &address.to_string(),
+        marker.to_str().expect("utf-8 path"),
+    ]);
+    enforcer.apply(&mut command).expect("apply the allowlist");
+    let output = command.output().expect("run the UDP helper");
+    enforcer.close().expect("close the enforcer");
+    assert!(
+        output.status.success(),
+        "the UDP helper must report its outcome: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let outcome = std::fs::read_to_string(&marker).expect("read the UDP outcome");
+    assert!(
+        outcome.starts_with("refused"),
+        "strict mode must have no UDP route to the host: {outcome}"
+    );
+    let mut datagram = [0u8; 8];
+    assert!(
+        listener.recv_from(&mut datagram).is_err(),
+        "a host UDP listener must not receive a datagram from the sandbox"
     );
 }
 

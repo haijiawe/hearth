@@ -1,20 +1,27 @@
 //! A tiny, allowlisting HTTP(S) proxy for a sandboxed child.
 //!
 //! Landlock can restrict a TCP `connect` to a port but not to a host. The proxy
-//! closes that gap: the child may connect only to this loopback port, and every
+//! closes that gap: the child may connect only to this listener, and every
 //! CONNECT/absolute-URI request is checked against the operator's host allowlist
 //! before any upstream socket is opened. TLS stays end-to-end because CONNECT is
 //! relayed byte-for-byte after the check.
 //!
-//! Deliberately not a general web proxy: no authentication, no caching, no
-//! rewriting beyond an absolute-form HTTP request line. It listens on loopback
-//! only and exists for one sandbox at a time.
+//! The proxy can listen on TCP loopback (used by the Landlock-only fallback) or
+//! on a Unix socket (used by the strict bwrap path, where the child lives in a
+//! network namespace with no route to the host). In strict mode a tiny relay
+//! inside the namespace turns the child's `HTTP_PROXY` TCP requests into Unix
+//! socket connections, so UDP, direct DNS and same-port direct connections have
+//! no route at all.
 //!
-//! UDP and direct DNS are outside this mechanism; the Linux support detail says
-//! so instead of claiming a whole-network guarantee.
+//! Deliberately not a general web proxy: no authentication, no caching, no
+//! rewriting beyond an absolute-form HTTP request line. It listens for one
+//! sandbox at a time.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -23,7 +30,8 @@ use std::time::Duration;
 const HEAD_LIMIT: usize = 16 * 1024;
 
 pub(crate) struct AllowlistProxy {
-    addr: SocketAddr,
+    addr: Option<SocketAddr>,
+    unix_path: Option<PathBuf>,
     stop: Arc<AtomicBool>,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
@@ -37,27 +45,58 @@ impl AllowlistProxy {
         let worker_stop = Arc::clone(&stop);
         let worker = std::thread::Builder::new()
             .name("ae-sandbox-proxy".to_string())
-            .spawn(move || accept_loop(listener, allow, worker_stop))?;
+            .spawn(move || accept_loop_tcp(listener, allow, worker_stop))?;
         Ok(Self {
-            addr,
+            addr: Some(addr),
+            unix_path: None,
             stop,
             worker: Mutex::new(Some(worker)),
         })
     }
 
-    pub(crate) fn port(&self) -> u16 {
-        self.addr.port()
+    pub(crate) fn start_unix(path: PathBuf, allow: Vec<String>) -> std::io::Result<Self> {
+        if path.exists() {
+            std::fs::remove_file(&path)?;
+        }
+        let listener = UnixListener::bind(&path)?;
+        listener.set_nonblocking(true)?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop);
+        let worker = std::thread::Builder::new()
+            .name("ae-sandbox-proxy-unix".to_string())
+            .spawn(move || accept_loop_unix(listener, allow, worker_stop))?;
+        Ok(Self {
+            addr: None,
+            unix_path: Some(path),
+            stop,
+            worker: Mutex::new(Some(worker)),
+        })
     }
 
-    pub(crate) fn url(&self) -> String {
-        format!("http://{}", self.addr)
+    /// TCP port for the SATF/Landlock path. Zero when this proxy is a Unix
+    /// socket, because no child-facing TCP port exists in strict mode.
+    pub(crate) fn port(&self) -> u16 {
+        self.addr.map_or(0, |addr| addr.port())
+    }
+
+    pub(crate) fn tcp_url(&self) -> Option<String> {
+        self.addr.map(|addr| format!("http://{addr}"))
+    }
+
+    pub(crate) fn socket_path(&self) -> Option<&Path> {
+        self.unix_path.as_deref()
     }
 
     pub(crate) fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
         // Wake the nonblocking accept loop immediately instead of waiting for
-        // its next poll tick.
-        let _ = TcpStream::connect_timeout(&self.addr, Duration::from_millis(200));
+        // its next poll tick. Either listener kind wakes on a fresh connection.
+        if let Some(addr) = self.addr {
+            let _ = TcpStream::connect_timeout(&addr, Duration::from_millis(200));
+        } else if let Some(path) = &self.unix_path {
+            let _ = UnixStream::connect(path);
+        }
         let worker = self
             .worker
             .lock()
@@ -72,10 +111,51 @@ impl AllowlistProxy {
 impl Drop for AllowlistProxy {
     fn drop(&mut self) {
         self.stop();
+        if let Some(path) = &self.unix_path {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
-fn accept_loop(listener: TcpListener, allow: Vec<String>, stop: Arc<AtomicBool>) {
+/// Common surface for the two child-facing socket types. Boxed so the HTTP
+/// parser and relay stay identical for TCP and Unix sockets.
+trait ProxyIo: Read + Write + Send {
+    fn set_timeouts(&self) -> std::io::Result<()>;
+    fn duplicate(&self) -> std::io::Result<Box<dyn ProxyIo>>;
+    fn shutdown_write(&self) -> std::io::Result<()>;
+}
+
+impl ProxyIo for TcpStream {
+    fn set_timeouts(&self) -> std::io::Result<()> {
+        self.set_read_timeout(Some(Duration::from_secs(10)))?;
+        self.set_write_timeout(Some(Duration::from_secs(10)))
+    }
+
+    fn duplicate(&self) -> std::io::Result<Box<dyn ProxyIo>> {
+        Ok(Box::new(self.try_clone()?))
+    }
+
+    fn shutdown_write(&self) -> std::io::Result<()> {
+        self.shutdown(std::net::Shutdown::Write)
+    }
+}
+
+impl ProxyIo for UnixStream {
+    fn set_timeouts(&self) -> std::io::Result<()> {
+        self.set_read_timeout(Some(Duration::from_secs(10)))?;
+        self.set_write_timeout(Some(Duration::from_secs(10)))
+    }
+
+    fn duplicate(&self) -> std::io::Result<Box<dyn ProxyIo>> {
+        Ok(Box::new(self.try_clone()?))
+    }
+
+    fn shutdown_write(&self) -> std::io::Result<()> {
+        self.shutdown(std::net::Shutdown::Write)
+    }
+}
+
+fn accept_loop_tcp(listener: TcpListener, allow: Vec<String>, stop: Arc<AtomicBool>) {
     while !stop.load(Ordering::SeqCst) {
         match listener.accept() {
             Ok((stream, _)) => {
@@ -83,7 +163,7 @@ fn accept_loop(listener: TcpListener, allow: Vec<String>, stop: Arc<AtomicBool>)
                 let _ = std::thread::Builder::new()
                     .name("ae-sandbox-proxy-conn".to_string())
                     .spawn(move || {
-                        let _ = serve(stream, &allow);
+                        let _ = serve(Box::new(stream), &allow);
                     });
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -94,24 +174,45 @@ fn accept_loop(listener: TcpListener, allow: Vec<String>, stop: Arc<AtomicBool>)
     }
 }
 
-fn serve(mut client: TcpStream, allow: &[String]) -> std::io::Result<()> {
-    client.set_read_timeout(Some(Duration::from_secs(10)))?;
-    client.set_write_timeout(Some(Duration::from_secs(10)))?;
-    let request = read_head(&mut client)?;
+fn accept_loop_unix(listener: UnixListener, allow: Vec<String>, stop: Arc<AtomicBool>) {
+    while !stop.load(Ordering::SeqCst) {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let allow = allow.clone();
+                let _ = std::thread::Builder::new()
+                    .name("ae-sandbox-proxy-unix-conn".to_string())
+                    .spawn(move || {
+                        let _ = serve(Box::new(stream), &allow);
+                    });
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+fn serve(mut client: Box<dyn ProxyIo>, allow: &[String]) -> std::io::Result<()> {
+    client.set_timeouts()?;
+    let request = read_head(&mut *client)?;
     let Some((head, first, method, target)) = parse_request(&request) else {
-        return reject(&mut client, "400 Bad Request");
+        return reject(&mut *client, "400 Bad Request");
     };
     let (host, port, rewritten) = match method.as_str() {
         "CONNECT" => {
             let (host, port) = match split_host_port(&target, 443) {
                 Some(value) => value,
-                None => return reject(&mut client, "400 Bad Request"),
+                None => return reject(&mut *client, "400 Bad Request"),
             };
             (host, port, None)
         }
         _ => {
             let Some((host, port, path)) = absolute_uri(&target) else {
-                return reject(&mut client, "501 Only an absolute-form HTTP URI is proxied");
+                return reject(
+                    &mut *client,
+                    "501 Only an absolute-form HTTP URI is proxied",
+                );
             };
             let first = format!(
                 "{method} {path} {}\r\n",
@@ -127,24 +228,24 @@ fn serve(mut client: TcpStream, allow: &[String]) -> std::io::Result<()> {
         }
     };
     if !allowed(&host, allow) {
-        return reject(&mut client, "403 Host not in sandbox allowlist");
+        return reject(&mut *client, "403 Host not in sandbox allowlist");
     }
     let upstream = match connect(&host, port) {
         Ok(stream) => stream,
-        Err(_) => return reject(&mut client, "502 Upstream connect failed"),
+        Err(_) => return reject(&mut *client, "502 Upstream connect failed"),
     };
     if method == "CONNECT" {
         client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")?;
     } else if let Some(rewritten) = rewritten {
-        upstream.set_read_timeout(Some(Duration::from_secs(10)))?;
         let mut upstream = upstream;
+        upstream.set_read_timeout(Some(Duration::from_secs(10)))?;
         upstream.write_all(&rewritten)?;
         return relay(client, upstream);
     }
     relay(client, upstream)
 }
 
-fn read_head(client: &mut TcpStream) -> std::io::Result<Vec<u8>> {
+fn read_head(client: &mut dyn Read) -> std::io::Result<Vec<u8>> {
     let mut buffer = Vec::with_capacity(4096);
     let mut chunk = [0u8; 1024];
     while buffer.len() < HEAD_LIMIT {
@@ -245,18 +346,21 @@ fn connect(host: &str, port: u16) -> std::io::Result<TcpStream> {
     Err(last.unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no address")))
 }
 
-fn relay(mut client: TcpStream, mut upstream: TcpStream) -> std::io::Result<()> {
-    let mut client_reader = client.try_clone()?;
+fn relay(mut client: Box<dyn ProxyIo>, mut upstream: TcpStream) -> std::io::Result<()> {
+    let mut client_reader = client.duplicate()?;
     let mut upstream_writer = upstream.try_clone()?;
     let forward = std::thread::spawn(move || {
         let _ = std::io::copy(&mut client_reader, &mut upstream_writer);
     });
-    let _ = std::io::copy(&mut upstream, &mut client);
+    let _ = std::io::copy(&mut upstream, &mut *client);
+    // Half-close the client write side so an HTTP client reading to EOF can
+    // finish even while the other direction is still waiting for client bytes.
+    let _ = client.shutdown_write();
     let _ = forward.join();
     Ok(())
 }
 
-fn reject(client: &mut TcpStream, reason: &str) -> std::io::Result<()> {
+fn reject(client: &mut dyn Write, reason: &str) -> std::io::Result<()> {
     client.write_all(
         format!("HTTP/1.1 {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes(),
     )
@@ -353,5 +457,47 @@ mod tests {
             "a host outside the allowlist must be rejected: {}",
             String::from_utf8_lossy(&reply[..read])
         );
+    }
+
+    #[test]
+    fn a_unix_socket_proxies_the_same_request() {
+        let upstream = TcpListener::bind("127.0.0.1:0").expect("bind upstream");
+        let upstream_addr = upstream.local_addr().expect("upstream address");
+        let upstream_worker = std::thread::spawn(move || {
+            let (mut stream, _) = upstream.accept().expect("accept upstream");
+            let mut request = [0u8; 4];
+            stream
+                .read_exact(&mut request)
+                .expect("read the tunneled request");
+            assert_eq!(&request, b"ping");
+            stream.write_all(b"pong").expect("write the tunneled reply");
+        });
+        let path = std::env::temp_dir().join(format!(
+            "agent-evolution-proxy-test-{}.sock",
+            std::process::id()
+        ));
+        let _proxy = AllowlistProxy::start_unix(path.clone(), vec!["localhost".to_string()])
+            .expect("start unix proxy");
+        let mut client = UnixStream::connect(&path).expect("connect unix proxy");
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("read timeout");
+        client
+            .write_all(
+                format!(
+                    "CONNECT localhost:{} HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                    upstream_addr.port()
+                )
+                .as_bytes(),
+            )
+            .expect("send CONNECT");
+        let mut reply = [0u8; 64];
+        let read = client.read(&mut reply).expect("read the proxy answer");
+        assert!(String::from_utf8_lossy(&reply[..read]).starts_with("HTTP/1.1 200"));
+        client.write_all(b"ping").expect("send tunneled bytes");
+        let mut answer = [0u8; 4];
+        client.read_exact(&mut answer).expect("read tunneled bytes");
+        assert_eq!(&answer, b"pong");
+        upstream_worker.join().expect("join upstream");
     }
 }

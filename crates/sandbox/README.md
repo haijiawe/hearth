@@ -37,10 +37,10 @@ Linux 照 DSH 的 runner 链：先在 PATH 或 `AGENT_EVOLUTION_BWRAP` 覆盖路
 `bwrap`，再用**本次 `Spec` 真正要跑的 profile** 加 `true` 做一次有界预检。
 只读模式预检 `--ro-bind / / --dev /dev --unshare-pid --proc /proc --die-with-parent`；
 workspace-write 还会实际带上 `--tmpfs /tmp`、workspace 与 `extra_write` 的 `--bind`，
-`allow_net=false` 时带上 `--unshare-net`。预检通过才选 bubblewrap；二进制存在但这份
-profile 起不来（例如 workspace bind 源不可用、内核拒绝网络命名空间）时继续回退
-Landlock，而不是先选中、再让第一条真实命令在 spawn 时死掉。workspace-write 的 bwrap
-profile 因此是：主机根只读、workspace 与显式根可写、`/tmp` 是私有 tmpfs。
+`allow_net=false` 或 `net_allowlist` 非空时带上 `--unshare-net`。预检通过才选 bubblewrap；
+二进制存在但这份 profile 起不来（例如 workspace bind 源不可用、内核拒绝网络命名空间）
+时继续回退 Landlock，而不是先选中、再让第一条真实命令在 spawn 时死掉。workspace-write
+的 bwrap profile 因此是：主机根只读、workspace 与显式根可写、`/tmp` 是私有 tmpfs。
 Landlock 回退在两种模式下都放行 `/dev/null`（允许 `> /dev/null`），workspace-write
 再放行 `/tmp`、workspace 和 `extra_write`；`extra_read` 在两条 Linux 路径上仍是空操作，
 因为 bwrap 只读挂载整个根、Landlock 只处理写。Landlock 的 `Support.network`
@@ -49,6 +49,13 @@ true，因为 PID 命名空间加 `--die-with-parent` 会在 runner 退出时收
 进程。`allow_net=false` 的 bwrap 命令会加 `--unshare-net`；如果内核拒绝创建网络
 命名空间，实际 profile 预检就会失败并回退 Landlock（ABI 不足时 `Support.network`
 为 false），不会在无约束的宿主网络里继续跑。
+
+`net_allowlist` 非空且 bwrap 可用时，bwrap 仍然 `--unshare-net`，但额外把一个宿主机
+上监听的 Unix socket bind 进命名空间；命名空间内的一个小 relay 在 `127.0.0.1` 上
+提供 `HTTP_PROXY`，把 TCP 转给那个 Unix socket，宿主机侧的 CONNECT 代理再按主机名
+放行。这样 UDP、直连 DNS 和“绕过代理直连同端口”都没有路由，`enforcement()` 报
+`full`。只有 bwrap 探针失败、退回 Landlock 时，代理才是旧的 TCP 回环 + 端口规则，
+`enforcement()` 报 `partial`，因为 UDP 和直连 DNS 仍不在 Landlock 的约束内。
 
 ## 目录
 
@@ -75,9 +82,11 @@ true，因为 PID 命名空间加 `--die-with-parent` 会在 runner 退出时收
   自己）；把本 crate 当库嵌进别的宿主才需要设置它。
   `resources` 是 Linux cgroup v2 的 `memory.max` / `pids.max` / `cpu.max` 上限，
   默认 4 GiB / 512 pids / 不设 CPU；控制组不可委派时不会阻止文件或网络沙箱启动，
-  原因写进 `Support.detail`。`net_allowlist` 只在 `allow_net = true` 时合法，非空时
-  Linux 启动一个只监听回环的 CONNECT 代理，并让 Landlock 只允许连接该代理端口；
-  它按主机名（精确名或 `*.suffix`）放行，UDP 和直连 DNS 不在约束内。
+  原因写进 `Support.detail`。`net_allowlist` 只在 `allow_net = true` 时合法。非空时
+  bwrap 走严格路径：空网络命名空间 + 宿主机 Unix socket + 命名空间内 relay，UDP、
+  直连 DNS、直连 TCP 都没有路由；Landlock 回退才使用只监听回环的 CONNECT 代理，
+  按主机名（精确名或 `*.suffix`）放行，UDP 和直连 DNS 不在约束内。两条路径都在
+  `Support.detail` 里写明当前是哪一种。
   `extra_read` 是“workspace 之外仍可读”的路径；Linux 的 bwrap 对主机根做只读挂载、
   Landlock 策略只管写，macOS 的 profile 已经 `allow file-read*`，Windows 的写受限令牌
   不限制读，所以这三个平台上它都是空操作。不存在的读路径会被跳过而不是拒绝：这份清单
@@ -126,8 +135,8 @@ true，因为 PID 命名空间加 `--die-with-parent` 会在 runner 退出时收
 - `new(spec, logger) -> Result<Box<dyn Enforcer>>`：唯一安装入口。失败语义：
   非法 spec → `ErrorKind::Invalid`；本机不支持或安装后无法执行 → `ErrorKind::Refused`；
   enforcer 已关闭 → `ErrorKind::Conflict`。
-- `maybe_exec_helper()`：wrapper 子进程入口（Linux 的 Landlock 回退、Windows 写受限令牌），
-  `main` 必须最先调用；其他平台为空操作。
+- `maybe_exec_helper()`：wrapper 子进程入口（Linux 的 Landlock 回退、Linux 严格网络
+  relay、Windows 写受限令牌），`main` 必须最先调用；其他平台为空操作。
 - `prune_appcontainer_profiles() -> Result<PruneReport>`（Windows，历史维护）：删掉本
   工具早期版本在该用户下创建的 `agent-evolution.sandbox.*` 包身份，返回
   `{found, removed, failed, stopped_early}`。新后端不再创建 profile；这个入口只用于

@@ -112,6 +112,39 @@ fn main() {
             };
             let _ = std::fs::write(marker, outcome);
         }
+        "proxy" => {
+            // Ask the sandbox's relay for an absolute-form HTTP URI. The proxy
+            // checks the host allowlist and connects upstream from the host
+            // namespace, which is the only way out of the empty net namespace.
+            let target = &args[2];
+            let marker = &args[3];
+            let outcome = match proxy_request(target) {
+                Ok(status) => status,
+                Err(error) => format!("proxy error: {error}"),
+            };
+            let _ = std::fs::write(marker, outcome);
+        }
+        "udp" => {
+            // UDP has no proxy equivalent. In strict mode the child net namespace
+            // has no route to the host, so a datagram to the host's loopback port
+            // must time out rather than reach the listener outside.
+            let address = &args[2];
+            let marker = &args[3];
+            let outcome = match std::net::UdpSocket::bind("127.0.0.1:0") {
+                Ok(socket) => {
+                    let _ = socket.set_read_timeout(Some(Duration::from_secs(2)));
+                    match socket.send_to(b"ping", address) {
+                        Ok(_) => match socket.recv_from(&mut [0u8; 8]) {
+                            Ok(_) => "connected".to_string(),
+                            Err(error) => format!("refused: {}", error.kind()),
+                        },
+                        Err(error) => format!("refused: {}", error.kind()),
+                    }
+                }
+                Err(error) => format!("refused: {}", error.kind()),
+            };
+            let _ = std::fs::write(marker, outcome);
+        }
         "read" => {
             // Read containment is only observable from inside: the test grants one
             // path and withholds another, and this child reports which one it could
@@ -129,6 +162,34 @@ fn main() {
             std::process::exit(2);
         }
     }
+}
+
+fn proxy_request(target: &str) -> Result<String, String> {
+    use std::io::{Read, Write};
+    let proxy = std::env::var("HTTP_PROXY").map_err(|error| format!("HTTP_PROXY: {error}"))?;
+    let address = proxy
+        .strip_prefix("http://")
+        .ok_or_else(|| format!("unexpected proxy URL {proxy:?}"))?;
+    let mut stream = std::net::TcpStream::connect_timeout(
+        &address
+            .parse()
+            .map_err(|error| format!("proxy address: {error}"))?,
+        Duration::from_secs(5),
+    )
+    .map_err(|error| format!("connect proxy: {error}"))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .map_err(|error| format!("read timeout: {error}"))?;
+    let request = format!("GET {target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|error| format!("write request: {error}"))?;
+    let mut response = Vec::new();
+    stream
+        .read_to_end(&mut response)
+        .map_err(|error| format!("read response: {error}"))?;
+    let first = response.split(|byte| *byte == b'\r').next().unwrap_or(&[]);
+    Ok(String::from_utf8_lossy(first).into_owned())
 }
 
 fn sleep_forever() -> ! {

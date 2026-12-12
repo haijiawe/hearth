@@ -15,7 +15,7 @@
 //! EINVAL, which would turn a working policy into a refused command.
 
 use std::ffi::{CString, OsStr, OsString};
-use std::io;
+use std::io::{self, BufRead, BufReader, Write};
 use std::os::raw::{c_char, c_int, c_long};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -100,38 +100,10 @@ impl Platform for LinuxPlatform {
             Ok(cgroup) => (Some(cgroup), None),
             Err(error) => (None, Some(error)),
         };
-        if !spec.net_allowlist.is_empty() {
-            let abi = landlock_abi().map_err(|error| {
-                Error::new(
-                    ErrorKind::Refused,
-                    format!(
-                        "sandbox: linux: network allowlist needs Landlock ABI 4+, but the probe failed: {error}: {ERR_UNAVAILABLE}"
-                    ),
-                )
-            })?;
-            if abi < 4 {
-                return Err(Error::new(
-                    ErrorKind::Refused,
-                    format!(
-                        "sandbox: linux: network allowlist needs Landlock ABI 4+; this kernel reports ABI {abi}: {ERR_UNAVAILABLE}"
-                    ),
-                ));
-            }
-        }
-        let proxy = if spec.net_allowlist.is_empty() {
-            None
-        } else {
-            Some(proxy::AllowlistProxy::start(spec.net_allowlist.clone()).map_err(
-                |error| {
-                    Error::new(
-                        ErrorKind::Refused,
-                        format!(
-                            "sandbox: linux: cannot start the network-allowlist proxy: {error}: {ERR_UNAVAILABLE}"
-                        ),
-                    )
-                },
-            )?)
-        };
+        // The strict network path needs no Landlock network rule at all: the
+        // child is put in an empty network namespace and reaches only a Unix
+        // socket bound outside it. The proxy must start before bwrap launches
+        // so the socket exists when the namespace is built.
         if let Some(bwrap) = bwrap_path() {
             // A base probe proves the binary and namespaces work; it does not
             // prove the exact workspace/extra/net profile for this request.
@@ -139,6 +111,7 @@ impl Platform for LinuxPlatform {
             // unavailable network namespace falls back here instead of failing
             // the first real command after the user has already asked for it.
             if probe_bwrap_profile(&bwrap, spec) {
+                let proxy = start_proxy(spec, true)?;
                 return Ok(Box::new(BwrapEnforcer {
                     spec: spec.clone(),
                     bwrap,
@@ -156,6 +129,15 @@ impl Platform for LinuxPlatform {
                 format!("sandbox: linux: landlock unavailable: {error}: {ERR_UNAVAILABLE}"),
             )
         })?;
+        if !spec.net_allowlist.is_empty() && abi < 4 {
+            return Err(Error::new(
+                ErrorKind::Refused,
+                format!(
+                    "sandbox: linux: network allowlist needs Landlock ABI 4+ when bwrap is unavailable; this kernel reports ABI {abi}: {ERR_UNAVAILABLE}"
+                ),
+            ));
+        }
+        let proxy = start_proxy(spec, false)?;
         Ok(Box::new(LandlockEnforcer {
             spec: spec.clone(),
             abi,
@@ -166,6 +148,36 @@ impl Platform for LinuxPlatform {
             closed: Mutex::new(false),
         }))
     }
+}
+
+fn start_proxy(spec: &Spec, strict: bool) -> CoreResult<Option<proxy::AllowlistProxy>> {
+    if spec.net_allowlist.is_empty() {
+        return Ok(None);
+    }
+    let proxy = if strict {
+        proxy::AllowlistProxy::start_unix(proxy_socket_path(), spec.net_allowlist.clone())
+    } else {
+        proxy::AllowlistProxy::start(spec.net_allowlist.clone())
+    };
+    proxy.map(Some).map_err(|error| {
+        Error::new(
+            ErrorKind::Refused,
+            format!("sandbox: linux: cannot start the network-allowlist proxy: {error}: {ERR_UNAVAILABLE}"),
+        )
+    })
+}
+
+static PROXY_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn proxy_socket_path() -> PathBuf {
+    // A Unix socket path is limited to roughly 108 bytes. The host temp dir is
+    // short, and bwrap bind-mounts this one file at the same absolute path inside
+    // the namespace, so the child does not need a writable workspace for it.
+    std::env::temp_dir().join(format!(
+        "agent-evolution-proxy-{}-{}.sock",
+        std::process::id(),
+        PROXY_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ))
 }
 
 struct LandlockEnforcer {
@@ -396,8 +408,7 @@ fn run_bwrap_probe(bwrap: &Path, args: &[&str]) -> bool {
     }
 }
 
-fn apply_proxy_env(command: &mut std::process::Command, proxy: &proxy::AllowlistProxy) {
-    let url = proxy.url();
+fn apply_proxy_env(command: &mut std::process::Command, url: &str) {
     for key in [
         "http_proxy",
         "https_proxy",
@@ -406,7 +417,7 @@ fn apply_proxy_env(command: &mut std::process::Command, proxy: &proxy::Allowlist
         "HTTPS_PROXY",
         "ALL_PROXY",
     ] {
-        command.env(key, &url);
+        command.env(key, url);
     }
     // An inherited exemption would let a client bypass both the proxy and,
     // because only the proxy port is allowed, fail in a confusing way.
@@ -425,7 +436,10 @@ fn bwrap_args(spec: &Spec) -> Vec<String> {
         "--proc".to_string(),
         "/proc".to_string(),
     ];
-    if !spec.allow_net {
+    // An allowlist is enforced by an empty network namespace plus a Unix-socket
+    // proxy. `allow_net` alone still means "share the host namespace"; an
+    // allowlist means "no route except the relay".
+    if !spec.allow_net || !spec.net_allowlist.is_empty() {
         args.push("--unshare-net".to_string());
     }
     args.push("--die-with-parent".to_string());
@@ -458,13 +472,15 @@ impl crate::Enforcer for BwrapEnforcer {
     }
 
     fn enforcement(&self) -> crate::Enforcement {
-        // The proxy path constrains TCP `connect` to the proxy port but leaves
-        // UDP and direct DNS outside Landlock's reach; saying `full` there would
-        // be a promise the kernel cannot keep.
-        if self.proxy.is_some() {
-            crate::Enforcement::Partial
-        } else {
-            crate::Enforcement::Full
+        // Strict mode puts the child in an empty network namespace and exposes
+        // only a Unix socket bound outside it. UDP, direct DNS and same-port
+        // direct TCP have no route, so the whole network policy is enforced.
+        // A TCP-loopback proxy (only used if a future caller asks for it here)
+        // remains partial because the host namespace is still shared.
+        match &self.proxy {
+            Some(proxy) if proxy.socket_path().is_some() => crate::Enforcement::Full,
+            Some(_) => crate::Enforcement::Partial,
+            None => crate::Enforcement::Full,
         }
     }
 
@@ -474,23 +490,22 @@ impl crate::Enforcer for BwrapEnforcer {
             (None, Some(error)) => format!("cgroup v2 limits unavailable: {error}"),
             (None, None) => "no cgroup v2 limits configured".to_string(),
         };
+        let network = match &self.proxy {
+            Some(proxy) if proxy.socket_path().is_some() => {
+                "is isolated in its own namespace; only an allowlisting CONNECT proxy is reachable through a local relay (UDP, direct DNS and direct TCP have no route)".to_string()
+            }
+            Some(_) => "is restricted to an allowlisting CONNECT proxy on loopback (TCP only; UDP and direct DNS are not confined)".to_string(),
+            None if self.spec.allow_net => "shares the host namespace".to_string(),
+            None => "is isolated in its own namespace".to_string(),
+        };
         Support {
             filesystem: true,
             network: true,
             process_tree: true,
             enforced: true,
             detail: format!(
-                "linux bwrap: host root is read-only, {} is writable, explicit roots are bind-mounted; /tmp is private; network {}; {cgroup}",
+                "linux bwrap: host root is read-only, {} is writable, explicit roots are bind-mounted; /tmp is private; network {network}; {cgroup}",
                 self.spec.workspace,
-                if self.spec.allow_net {
-                    if self.proxy.is_some() {
-                        "is restricted to an allowlisting CONNECT proxy on loopback (TCP only; UDP and direct DNS are not confined)"
-                    } else {
-                        "shares the host namespace"
-                    }
-                } else {
-                    "is isolated in its own namespace"
-                }
             ),
         }
     }
@@ -513,21 +528,53 @@ impl crate::Enforcer for BwrapEnforcer {
             command.env(CGROUP_ENV, cgroup.path().as_os_str());
         }
         if let Some(proxy) = &self.proxy {
-            apply_proxy_env(command, proxy);
-            let payload = HelperPayload {
-                mode: self.spec.mode.as_str().to_string(),
-                workspace: self.spec.workspace.clone(),
-                extra_write: self.spec.extra_write.clone(),
-                allow_net: self.spec.allow_net,
-                net_connect_ports: vec![proxy.port()],
-            };
-            let json = serde_json::to_string(&payload).map_err(|error| {
-                Error::new(
-                    ErrorKind::Invalid,
-                    format!("sandbox: linux: cannot encode proxy policy: {error}"),
-                )
-            })?;
-            command.env(HELPER_ENV, json);
+            if let Some(socket) = proxy.socket_path() {
+                // The socket lives in the host `/tmp`; bind exactly that file
+                // into the namespace at the same absolute path. A private tmpfs
+                // in workspace-write mode is already in place by this point.
+                let socket_text = socket.display().to_string();
+                let end = args.len().saturating_sub(1);
+                args.insert(end, "--ro-bind".to_string());
+                args.insert(end + 1, socket_text.clone());
+                args.insert(end + 2, socket_text);
+                let payload = HelperPayload {
+                    mode: self.spec.mode.as_str().to_string(),
+                    workspace: self.spec.workspace.clone(),
+                    extra_write: self.spec.extra_write.clone(),
+                    // The network namespace, not Landlock, is the network
+                    // boundary here. Leaving `allow_net` true lets the relay
+                    // reach its loopback port; there is no outside route.
+                    allow_net: true,
+                    net_connect_ports: Vec::new(),
+                    net_relay_socket: proxy.socket_path().map(|path| path.display().to_string()),
+                };
+                let json = serde_json::to_string(&payload).map_err(|error| {
+                    Error::new(
+                        ErrorKind::Invalid,
+                        format!("sandbox: linux: cannot encode relay policy: {error}"),
+                    )
+                })?;
+                command.env(HELPER_ENV, json);
+            } else {
+                if let Some(url) = proxy.tcp_url() {
+                    apply_proxy_env(command, &url);
+                }
+                let payload = HelperPayload {
+                    mode: self.spec.mode.as_str().to_string(),
+                    workspace: self.spec.workspace.clone(),
+                    extra_write: self.spec.extra_write.clone(),
+                    allow_net: self.spec.allow_net,
+                    net_connect_ports: vec![proxy.port()],
+                    net_relay_socket: None,
+                };
+                let json = serde_json::to_string(&payload).map_err(|error| {
+                    Error::new(
+                        ErrorKind::Invalid,
+                        format!("sandbox: linux: cannot encode proxy policy: {error}"),
+                    )
+                })?;
+                command.env(HELPER_ENV, json);
+            }
         }
         if self.cgroup.is_some() || self.proxy.is_some() {
             args.push(self.self_path.display().to_string());
@@ -637,6 +684,7 @@ impl crate::Enforcer for LandlockEnforcer {
             extra_write: self.spec.extra_write.clone(),
             allow_net: self.spec.allow_net,
             net_connect_ports: self.proxy.as_ref().map(|p| p.port()).into_iter().collect(),
+            net_relay_socket: None,
         };
         let json = serde_json::to_string(&payload).map_err(|error| {
             Error::new(
@@ -649,7 +697,9 @@ impl crate::Enforcer for LandlockEnforcer {
             command.env(CGROUP_ENV, cgroup.path().as_os_str());
         }
         if let Some(proxy) = &self.proxy {
-            apply_proxy_env(command, proxy);
+            if let Some(url) = proxy.tcp_url() {
+                apply_proxy_env(command, &url);
+            }
         }
         crate::wrap_command(command, &self.self_path, &[])?;
         Ok(())
@@ -706,10 +756,17 @@ struct HelperPayload {
     allow_net: bool,
     #[serde(default)]
     net_connect_ports: Vec<u16>,
+    /// Strict bwrap mode: the child is in an empty net namespace and this
+    /// host-bound Unix socket is its only reachable network endpoint.
+    #[serde(default)]
+    net_relay_socket: Option<String>,
 }
 
 const HELPER_ENV: &str = "AGENT_EVOLUTION_SANDBOX_LANDLOCK_SPEC";
 const CGROUP_ENV: &str = "AGENT_EVOLUTION_SANDBOX_CGROUP";
+const RELAY_ENV: &str = "AGENT_EVOLUTION_SANDBOX_NET_RELAY";
+const PR_SET_PDEATHSIG: c_int = 1;
+const SIGKILL: c_int = 9;
 
 const SYS_LANDLOCK_CREATE_RULESET: c_long = 444;
 const SYS_LANDLOCK_ADD_RULE: c_long = 445;
@@ -955,6 +1012,13 @@ fn restrict_self(ruleset_fd: c_int) -> io::Result<()> {
 /// normally when the helper variable is absent; otherwise it either execs the
 /// real program or terminates with exit code 126.
 pub(crate) fn maybe_exec_helper() {
+    if let Some(raw) = std::env::var_os(RELAY_ENV) {
+        if let Err(error) = run_relay(&raw.to_string_lossy()) {
+            eprintln!("sandbox: network relay: {error}");
+            std::process::exit(126);
+        }
+        std::process::exit(0);
+    }
     let landlock = std::env::var_os(HELPER_ENV).map(|raw| raw.to_string_lossy().into_owned());
     let cgroup = std::env::var_os(CGROUP_ENV).map(|raw| raw.to_string_lossy().into_owned());
     if landlock.is_none() && cgroup.is_none() {
@@ -964,6 +1028,114 @@ pub(crate) fn maybe_exec_helper() {
         eprintln!("sandbox: landlock helper: {error}");
         std::process::exit(126);
     }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct RelayPayload {
+    socket: String,
+}
+
+/// Start the child-side TCP-to-Unix relay. It runs inside the sandboxed
+/// network namespace, so binding `127.0.0.1` gives the child a normal
+/// `HTTP_PROXY` endpoint while the only crossing to the host is the bound Unix
+/// socket. The relay dies with the target process through PDEATHSIG.
+fn run_relay(raw: &str) -> Result<(), String> {
+    let payload: RelayPayload =
+        serde_json::from_str(raw).map_err(|error| format!("decode relay spec: {error}"))?;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")
+        .map_err(|error| format!("bind relay port: {error}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|error| format!("relay address: {error}"))?
+        .port();
+    // SAFETY: PR_SET_PDEATHSIG takes one integer; the remaining arguments are
+    // unused. SIGKILL makes the relay leave with the command process even when
+    // the command execs over the helper without waiting for children.
+    unsafe {
+        prctl(PR_SET_PDEATHSIG, SIGKILL as usize, 0usize, 0usize, 0usize);
+    }
+    let mut stdout = io::stdout();
+    writeln!(stdout, "{port}").map_err(|error| format!("report relay port: {error}"))?;
+    stdout
+        .flush()
+        .map_err(|error| format!("flush relay port: {error}"))?;
+    for stream in listener.incoming() {
+        let Ok(client) = stream else { continue };
+        let socket = payload.socket.clone();
+        let _ = std::thread::Builder::new()
+            .name("ae-sandbox-relay-conn".to_string())
+            .spawn(move || {
+                let _ = relay_one(client, &socket);
+            });
+    }
+    Ok(())
+}
+
+fn relay_one(mut client: std::net::TcpStream, socket: &str) -> io::Result<()> {
+    client.set_read_timeout(Some(Duration::from_secs(30)))?;
+    client.set_write_timeout(Some(Duration::from_secs(30)))?;
+    let mut upstream = std::os::unix::net::UnixStream::connect(socket)?;
+    upstream.set_read_timeout(Some(Duration::from_secs(30)))?;
+    upstream.set_write_timeout(Some(Duration::from_secs(30)))?;
+    let mut client_reader = client.try_clone()?;
+    let mut upstream_writer = upstream.try_clone()?;
+    let forward = std::thread::spawn(move || {
+        let _ = io::copy(&mut client_reader, &mut upstream_writer);
+    });
+    let _ = io::copy(&mut upstream, &mut client);
+    let _ = client.shutdown(std::net::Shutdown::Write);
+    let _ = forward.join();
+    Ok(())
+}
+
+fn set_relay_proxy_env(port: u16) {
+    let url = format!("http://127.0.0.1:{port}");
+    for key in [
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+    ] {
+        std::env::set_var(key, &url);
+    }
+    std::env::remove_var("no_proxy");
+    std::env::remove_var("NO_PROXY");
+}
+
+fn start_relay(socket: &str) -> Result<u16, String> {
+    let payload = serde_json::to_string(&RelayPayload {
+        socket: socket.to_string(),
+    })
+    .map_err(|error| format!("encode relay spec: {error}"))?;
+    let exe =
+        std::env::current_exe().map_err(|error| format!("locate relay executable: {error}"))?;
+    let mut child = std::process::Command::new(exe)
+        .env_remove(HELPER_ENV)
+        .env_remove(CGROUP_ENV)
+        .env(RELAY_ENV, payload)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .map_err(|error| format!("spawn relay: {error}"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "relay has no stdout pipe".to_string())?;
+    let mut reader = BufReader::new(stdout);
+    let mut line = String::new();
+    reader
+        .read_line(&mut line)
+        .map_err(|error| format!("read relay port: {error}"))?;
+    let port = line
+        .trim()
+        .parse::<u16>()
+        .map_err(|error| format!("invalid relay port {line:?}: {error}"))?;
+    // The relay keeps running as a child; it is not waited on because the
+    // helper is about to replace itself with the target command.
+    Ok(port)
 }
 
 fn run_as_helper(landlock_raw: Option<&str>, cgroup_dir: Option<&str>) -> Result<(), String> {
@@ -987,6 +1159,11 @@ fn run_as_helper(landlock_raw: Option<&str>, cgroup_dir: Option<&str>) -> Result
         serde_json::from_str(raw).map_err(|error| format!("decode spec: {error}"))?;
     let mode = crate::mode_from_str(&payload.mode)
         .ok_or_else(|| format!("unknown mode {:?}", payload.mode))?;
+
+    if let Some(socket) = &payload.net_relay_socket {
+        let port = start_relay(socket)?;
+        set_relay_proxy_env(port);
+    }
 
     let abi = landlock_abi().map_err(|error| format!("landlock ABI probe: {error}"))?;
     let ruleset = create_ruleset(abi, payload.allow_net, &payload.net_connect_ports)
@@ -1140,6 +1317,17 @@ mod tests {
     fn allow_net_leaves_the_host_network_shared() {
         let args = bwrap_args(&spec(Mode::WorkspaceWrite, true));
         assert!(!args.iter().any(|arg| arg == "--unshare-net"));
+    }
+
+    #[test]
+    fn an_allowlist_unshares_network_even_when_allow_net_is_true() {
+        let mut spec = spec(Mode::WorkspaceWrite, true);
+        spec.net_allowlist = vec!["api.example.com".to_string()];
+        let args = bwrap_args(&spec);
+        assert!(
+            args.iter().any(|arg| arg == "--unshare-net"),
+            "strict allowlist must not share the host network namespace: {args:?}"
+        );
     }
 
     #[test]
