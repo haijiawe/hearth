@@ -2709,6 +2709,10 @@ the install proves the digest against the bytes actually received and refuses a
 mismatch, a short body, or a body larger than declared. A requirement is an exact
 version or `*`; ranges are refused by name.
 
+The index URL is operator-supplied. There is no account, hosted store or
+signature layer; installation writes files only and never executes bundle code.
+The plugin host starts a plugin only when `plugin start` or `call` asks for it.
+
 ### `pack`
 
 Publishes a plugin: reads `<dir>/plugin.json` for `name`, `version` and

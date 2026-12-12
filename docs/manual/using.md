@@ -290,6 +290,21 @@ workspace 相对路径，用同一棵远端文件面直接打开。`web` 保存�
 | 插件 | 目录 + `plugin.json`（`name`/`version`/`runtime`/`entry`），讲 stdio JSON-RPC | `agent-evolution plugin new|list|start|stop|call|doctor`；协议见 `crates/plugin/PROTOCOL.md` |
 | 市场 | 带摘要校验的安装、能发现篡改的卸载 | `agent-evolution market ...`；版本要求写**精确版本或 `*`**，区间被故意拒绝 |
 
+#### 市场：本地插件包
+
+`market` 是本地 bundle 分发，不接任何账号或在线商店。索引 URL 由操作者提供，安装只写 `<dataDir>/market`。bundle 是 gzip tar；索引发布 SHA-256 与 size，摘要不符、被截断或超过声明大小的包不会进入 `bundles/`。安装不执行包里的脚本；插件只有在 `plugin start` / `plugin call` 时才会作为独立进程启动。
+
+```text
+agent-evolution market list
+agent-evolution market search hello --index https://example.com/index.json
+agent-evolution market install hello --index https://example.com/index.json
+agent-evolution market verify hello
+agent-evolution market remove hello
+agent-evolution market pack examples/plugins/hello --out dist
+```
+
+版本要求是精确版本或 `*`；区间被拒绝，`*` 只在索引里该名字恰好一个版本时成立。`remove` 只删安装记录里的文件，任何文件被改过就拒绝；`verify` 报告摘要不再匹配的文件。信任边界是操作者选的索引 URL，不是 DSH 账号，也没有签名层。
+
 技能与插件都是**数据不是代码**：技能不许 import 任何 crate；插件不启动就不跑它的代码。
 
 仓库自带 `skills/office` 和 `skills/self-improvement`。后者把“评测失败 → `--brief`
