@@ -48,7 +48,11 @@ function fakeApi(overrides: Partial<AgentEvolutionApi> = {}): AgentEvolutionApi 
     workbenches: vi.fn(async () => ({ workbenches: [], approvals: [], defaultApprove: '' })),
     createSession: vi.fn(async () => ({ session: sessionDetail, lastSeq: 1 })),
     switchWorkbench: vi.fn(async () => ({ sessionId: 'sess-1', workbench: 'general', seq: 2 })),
+    setApprove: vi.fn(async () => ({ sessionId: 'sess-1', approve: 'web', seq: 2 })),
     runCommand: vi.fn(async () => ({ sessionId: 'sess-1', command: '/plan', name: 'plan', seq: 3 })),
+    recordFeedback: vi.fn(async () => ({ sessionId: 'sess-1', targetSeq: 2, rating: 'like' as const, seq: 3 })),
+    downloadLog: vi.fn(async () => new Blob()),
+    compactSession: vi.fn(async () => ({ sessionId: 'sess-1', compacted: false })),
     capabilities: vi.fn(async () => ({
       mode: 'workspace-write',
       workspace: 'C:/work',
@@ -192,6 +196,16 @@ function fakeApi(overrides: Partial<AgentEvolutionApi> = {}): AgentEvolutionApi 
     providerCatalog: vi.fn(async () => ({
       ok: true,
       provider: 'openai',
+      account: '',
+      status: 200,
+      latencyMs: 0,
+      models: [],
+      truncated: false,
+      message: '',
+    })),
+    providerCatalogDraft: vi.fn(async () => ({
+      ok: true,
+      provider: 'draft',
       account: '',
       status: 200,
       latencyMs: 0,
@@ -757,6 +771,68 @@ describe('SessionStore 标题补读', () => {
       await until(() => store.getSnapshot().rows.length >= 1);
       expect(api.getSession).toHaveBeenCalledTimes(1);
       expect(store.getSnapshot().session?.title).toBe('旧名字');
+      store.stop();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('SessionStore 审批模式切换', () => {
+  function flushingStore(api: AgentEvolutionApi): SessionStore {
+    return new SessionStore({
+      api,
+      sessionId: 'sess-1',
+      token: 'tok',
+      scheduleFrame: (callback) => setTimeout(callback, 0),
+    });
+  }
+
+  it('写一行 session/approve，再用服务端折出的值刷新 chip', async () => {
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    try {
+      let mode = 'web';
+      const api = fakeApi({
+        getSession: vi.fn(async () => ({ ...sessionDetail, approve: mode })),
+        setApprove: vi.fn(async () => {
+          mode = 'never';
+          return { sessionId: 'sess-1', approve: 'never', from: 'web', seq: 5 };
+        }),
+      });
+      const store = flushingStore(api);
+      const before = FakeWebSocket.instances.length;
+      store.start();
+      await until(() => FakeWebSocket.instances.length > before);
+      await until(() => store.getSnapshot().session?.approve === 'web');
+
+      await expect(store.setApproval('never')).resolves.toBe(true);
+      expect(api.setApprove).toHaveBeenCalledWith('sess-1', 'never');
+      await until(() => store.getSnapshot().session?.approve === 'never');
+      expect(store.getSnapshot().actionError).toBeNull();
+      store.stop();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('路由失败时把服务端的话放进 actionError，不改本地值', async () => {
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    try {
+      const api = fakeApi({
+        getSession: vi.fn(async () => ({ ...sessionDetail, approve: 'web' })),
+        setApprove: vi.fn(async () => {
+          throw new Error('会话已经结束');
+        }),
+      });
+      const store = flushingStore(api);
+      const before = FakeWebSocket.instances.length;
+      store.start();
+      await until(() => FakeWebSocket.instances.length > before);
+      await until(() => store.getSnapshot().session?.approve === 'web');
+
+      await expect(store.setApproval('never')).resolves.toBe(false);
+      await until(() => store.getSnapshot().actionError === '会话已经结束');
+      expect(store.getSnapshot().session?.approve).toBe('web');
       store.stop();
     } finally {
       vi.unstubAllGlobals();

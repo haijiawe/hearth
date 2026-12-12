@@ -1,4 +1,4 @@
-// 连接器面板：九组永远画出来（空也要有话说）；active: false 的行必须和启用行不一样；
+// 连接器面板：八组永远画出来（空也要有话说）；active: false 的行必须和启用行不一样；
 // 读失败要说出来，而且「收起」还得能按。
 import { describe, expect, it, vi } from 'vitest';
 import { MorrowConnectors } from './MorrowConnectors';
@@ -20,7 +20,7 @@ const BARE = {
   routes: [],
 };
 
-const GROUPS = ['插件', '专家', '团队', '能力包', '技能', 'MCP 服务器', '工具', '路由', '事件类型'];
+const GROUPS = ['插件', '专家', '团队', '技能', 'MCP 服务器', '工具', '路由', '事件类型'];
 
 function sourceOf(value: unknown): () => Promise<unknown> {
   return () => Promise.resolve(value);
@@ -31,15 +31,15 @@ describe('MorrowConnectors', () => {
     const view = mount(<MorrowConnectors source={sourceOf(BARE)} onClose={() => undefined} />);
     await waitFor(() => view.container.querySelectorAll('.mo-conn-group').length > 0);
 
-    // 九组一组不少：缺一个键和空一个列表对界面是两件事。
-    expect(view.container.querySelectorAll('.mo-conn-group').length).toBe(9);
+    // 八组一组不少：缺一个键和空一个列表对界面是两件事。
+    expect(view.container.querySelectorAll('.mo-conn-group').length).toBe(8);
     const text = view.container.textContent ?? '';
     for (const title of GROUPS) {
       expect(text).toContain(title);
     }
 
     // 空组画的是一句话，不是一个空 <ul>。
-    expect(view.container.querySelectorAll('.mo-conn-empty').length).toBe(9);
+    expect(view.container.querySelectorAll('.mo-conn-empty').length).toBe(8);
     expect(view.container.querySelectorAll('.mo-conn-list').length).toBe(0);
     expect(text).toContain('没有安装任何插件。');
     expect(text).toContain('配置里没有 MCP 服务器。');
@@ -86,7 +86,7 @@ describe('MorrowConnectors', () => {
     view.unmount();
   });
 
-  it('shows a failure instead of nine empty groups, and the close button still works', async () => {
+  it('shows a failure instead of eight empty groups, and the close button still works', async () => {
     const onClose = vi.fn();
     const view = mount(
       <MorrowConnectors
@@ -97,7 +97,7 @@ describe('MorrowConnectors', () => {
     await waitFor(() => view.container.querySelector('.mo-conn-error') !== null);
 
     expect(view.container.textContent ?? '').toContain('connection reset');
-    // 失败时不能画九张空表：那会把「没读到」读成「没配置」。
+    // 失败时不能画八张空表：那会把「没读到」读成「没配置」。
     expect(view.container.querySelector('.mo-conn-group')).toBeNull();
 
     const close = view.container.querySelector<HTMLButtonElement>('.mo-canvas-close');

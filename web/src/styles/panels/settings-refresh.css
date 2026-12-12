@@ -1,0 +1,2775 @@
+/* 设置中心的 2026 视觉刷新层。
+ *
+ * 这一层只做三件事：把弹层从「一整张表单」拉成有层级的工作台，把左栏做成
+ * 可扫读的分组导航，把行、卡、阈值控件统一到同一套间距与边界上。它不改
+ * SettingsPage 的 DOM 语义、test id、沙箱只读边界，也不改任何写入路径。
+ *
+ * 文件最后加载，所以能压过 settings.css 的基础规则和 settings-morrow.css
+ * 的皮肤规则；所有颜色仍从 Morrow token 取，亮色、暗色、二次元三套主题
+ * 共用同一份几何。
+ */
+
+/* ---------- 弹层：像一张桌面上的设置台，而不是一张放大的表单 ---------- */
+
+.mo-settings-theme .settings-layer {
+  padding: clamp(18px, 3.2vw, 40px);
+}
+
+.mo-settings-theme .settings-layer .settings-dialog {
+  position: relative;
+  width: min(1200px, 100%);
+  height: min(900px, calc(100dvh - 56px));
+  max-height: 900px;
+  border-color: var(--line-strong);
+  border-radius: 18px;
+  background:
+    radial-gradient(760px 420px at 92% -12%, var(--gold-ghost), transparent 62%),
+    var(--surface);
+  box-shadow: var(--shadow-float);
+}
+
+.mo-settings-theme .settings-layer .settings-dialog::before {
+  content: '';
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  right: 64px;
+  left: 64px;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--line-gold), transparent);
+  pointer-events: none;
+}
+
+.mo-settings-theme .settings-layer .settings-dialog-head {
+  align-items: center;
+  gap: 20px;
+  padding: 18px 26px 16px;
+}
+
+.settings-dialog-title {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.settings-dialog-eyebrow {
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 500;
+  letter-spacing: 0.18em;
+  line-height: 1;
+  text-transform: uppercase;
+}
+
+.mo-settings-theme .settings-layer .settings-dialog-head h1 {
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: -0.035em;
+  line-height: 1.1;
+}
+
+.settings-dialog-head-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 16px;
+}
+
+.settings-dialog-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.settings-dialog-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--patina);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--patina) 13%, transparent);
+}
+
+.mo-settings-theme .settings-layer .settings-dialog-close {
+  width: 34px;
+  height: 34px;
+  margin-top: 0;
+  border-radius: 10px;
+  font-size: 15px;
+}
+
+.mo-settings-theme .settings-layer .settings-dialog-body {
+  grid-template-columns: 216px minmax(0, 1fr);
+}
+
+/* ---------- 左栏：分组标题 + 图标底座 + 序号 ---------- */
+
+.mo-settings-theme .settings-layer .settings-nav {
+  gap: 1px;
+  padding: 14px 12px 16px;
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--surface-inset) 82%, transparent), var(--surface-inset));
+}
+
+.settings-nav-group {
+  margin: 16px 10px 6px;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 500;
+  letter-spacing: 0.16em;
+  line-height: 1;
+  text-transform: uppercase;
+}
+
+.settings-nav-group:first-of-type {
+  margin-top: 3px;
+}
+
+.mo-settings-theme .settings-layer .settings-nav-link {
+  min-height: 40px;
+  gap: 10px;
+  padding: 6px 9px;
+  border-radius: 9px;
+  font-size: 12.5px;
+}
+
+.settings-nav-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mo-settings-theme .settings-layer .settings-nav-glyph {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--surface) 62%, transparent);
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 1;
+}
+
+.mo-settings-theme .settings-layer .settings-nav-link:hover .settings-nav-glyph {
+  border-color: var(--line-strong);
+  color: var(--text-2);
+}
+
+.mo-settings-theme .settings-layer .settings-nav-link[aria-selected='true'] {
+  border-color: var(--line-gold);
+  background: linear-gradient(90deg, var(--gold-dim), transparent 92%);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: inset 3px 0 0 var(--gold);
+}
+
+.mo-settings-theme .settings-layer .settings-nav-link[aria-selected='true'] .settings-nav-glyph {
+  border-color: var(--gold);
+  background: var(--gold);
+  color: var(--text-on-gold);
+}
+
+.settings-nav-index {
+  margin-left: auto;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+  opacity: 0.72;
+}
+
+.mo-settings-theme .settings-layer .settings-nav-link[aria-selected='true'] .settings-nav-index {
+  color: var(--gold);
+  opacity: 1;
+}
+
+.mo-settings-theme .settings-layer .settings-nav-foot {
+  gap: 8px;
+  padding: 16px 10px 2px;
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+}
+
+/* ---------- 内容区：节标题、编号、卡片 ---------- */
+
+.mo-settings-theme .settings-layer .settings-panel {
+  padding: 30px 40px 44px;
+  background: transparent;
+}
+
+.mo-settings-theme .settings-layer .settings-section {
+  width: 100%;
+  max-width: 900px;
+  margin: 0 auto;
+  gap: 22px;
+}
+
+.mo-settings-theme .settings-layer .settings-section-head {
+  display: grid;
+  grid-template-columns: 54px minmax(0, 1fr);
+  column-gap: 16px;
+  row-gap: 7px;
+  align-items: start;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+.settings-section-index {
+  grid-row: 1 / span 2;
+  padding-top: 2px;
+  color: var(--gold);
+  font-family: var(--font-display);
+  font-size: 30px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  letter-spacing: -0.06em;
+  line-height: 1;
+  opacity: 0.9;
+}
+
+.mo-settings-theme .settings-layer .settings-section-head h2 {
+  margin: 0;
+  font-size: 25px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  line-height: 1.15;
+}
+
+.mo-settings-theme .settings-layer .settings-section-lead {
+  max-width: 72ch;
+  font-size: 12.5px;
+  line-height: 1.75;
+}
+
+.mo-settings-theme .settings-layer .settings-section-card {
+  padding: 24px 26px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--surface-hover) 44%, var(--surface)), var(--surface));
+  box-shadow:
+    0 1px 0 color-mix(in srgb, var(--text) 4%, transparent) inset,
+    0 20px 48px -42px color-mix(in srgb, var(--text) 55%, transparent);
+}
+
+/* ---------- 通用节里的子块：轻分隔，不再层层套卡 ---------- */
+
+.mo-settings-theme .settings-layer .settings-general-block {
+  gap: 14px;
+}
+
+.mo-settings-theme .settings-layer .settings-general-block + .settings-general-block {
+  margin-top: 2px;
+  padding-top: 24px;
+  border-top: 1px dashed color-mix(in srgb, var(--line) 78%, transparent);
+}
+
+.mo-settings-theme .settings-layer .settings-general-head {
+  gap: 5px;
+}
+
+.mo-settings-theme .settings-layer .settings-general-head h3 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 15px;
+  letter-spacing: -0.01em;
+}
+
+.settings-general-head h3::before {
+  content: '';
+  width: 3px;
+  height: 14px;
+  flex: 0 0 3px;
+  border-radius: 2px;
+  background: var(--gold);
+  opacity: 0.88;
+}
+
+.mo-settings-theme .settings-layer .settings-general-head p {
+  max-width: 72ch;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.mo-settings-theme .settings-layer .settings-row {
+  grid-template-columns: minmax(190px, 1fr) auto;
+  gap: 24px;
+  padding: 15px 0;
+  border-bottom-color: color-mix(in srgb, var(--line) 72%, transparent);
+}
+
+.mo-settings-theme .settings-layer .settings-label {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+/* 分段选择：一截轨道托住按钮，选中态落成一块实体，不再只靠一圈描边。 */
+.mo-settings-theme .settings-layer .settings-row:not(.settings-row-theme) .settings-choices {
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--surface-inset) 82%, transparent);
+}
+
+.mo-settings-theme .settings-layer .settings-row:not(.settings-row-theme) .button.settings-choice {
+  min-height: 30px;
+  padding: 4px 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 550;
+  box-shadow: none;
+}
+
+.mo-settings-theme .settings-layer .settings-row:not(.settings-row-theme) .button.settings-choice:hover:not(:disabled) {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--surface) 58%, transparent);
+  color: var(--text);
+}
+
+.mo-settings-theme .settings-layer .settings-row:not(.settings-row-theme) .button.settings-choice[aria-checked='true'],
+.mo-settings-theme .settings-layer .settings-row:not(.settings-row-theme) .button.settings-choice[aria-checked='true']:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--surface);
+  color: var(--gold);
+  box-shadow:
+    0 1px 2px color-mix(in srgb, var(--text) 12%, transparent),
+    inset 0 0 0 1px var(--line);
+}
+
+/* 主题预览保持场景图，只把尺寸和落点统一。 */
+.mo-settings-theme .settings-layer .settings-choices-theme {
+  gap: 12px;
+}
+
+.mo-settings-theme .settings-layer .button.settings-choice[data-testid^='theme-'] {
+  min-height: 92px;
+  padding: 12px 13px;
+  border-radius: 14px;
+  box-shadow: 0 12px 26px -20px color-mix(in srgb, var(--text) 55%, transparent);
+}
+
+.mo-settings-theme .settings-layer .settings-theme-note {
+  margin-top: 2px;
+  padding: 9px 12px;
+  border-left-width: 3px;
+  font-size: 11.5px;
+}
+
+/* ---------- 字号：滑杆、数字框和恢复默认收进同一只控件盒 ---------- */
+
+.mo-settings-theme .settings-layer .settings-font-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px 24px;
+  padding: 16px 0;
+  border-bottom-color: color-mix(in srgb, var(--line) 72%, transparent);
+}
+
+.mo-settings-theme .settings-layer .settings-font-head {
+  gap: 9px;
+}
+
+.mo-settings-theme .settings-layer .settings-font-name {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.mo-settings-theme .settings-layer .settings-font-sample {
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--surface-inset) 66%, transparent);
+  line-height: 1.5;
+}
+
+.mo-settings-theme .settings-layer .settings-font-controls {
+  gap: 7px;
+  padding: 4px 5px 4px 9px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface-inset);
+}
+
+.mo-settings-theme .settings-layer .settings-font-slider {
+  width: 170px;
+  accent-color: var(--gold);
+}
+
+.mo-settings-theme .settings-layer .settings-font-controls .settings-input {
+  width: 54px;
+  min-height: 28px;
+  padding: 3px 4px;
+  border-color: var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  text-align: center;
+}
+
+.mo-settings-theme .settings-layer .settings-font-controls .button {
+  min-height: 28px;
+  padding: 3px 7px;
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11px;
+}
+
+.mo-settings-theme .settings-layer .settings-font-controls .button:hover:not(:disabled) {
+  background: var(--surface);
+  color: var(--text);
+}
+
+/* ---------- 表单控件统一到 36px 基线 ---------- */
+
+.mo-settings-theme .settings-layer .settings-select,
+.mo-settings-theme .settings-layer .settings-text-input,
+.mo-settings-theme .settings-layer .settings-preset-input,
+.mo-settings-theme .settings-layer .settings-provider-text,
+.mo-settings-theme .settings-layer .settings-input {
+  min-height: 36px;
+  padding: 7px 10px;
+  border-color: var(--line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface) 76%, var(--surface-inset));
+  font-size: 12px;
+}
+
+.mo-settings-theme .settings-layer .settings-select:focus-visible,
+.mo-settings-theme .settings-layer .settings-text-input:focus-visible,
+.mo-settings-theme .settings-layer .settings-preset-input:focus-visible,
+.mo-settings-theme .settings-layer .settings-provider-text:focus-visible,
+.mo-settings-theme .settings-layer .settings-input:focus-visible,
+.mo-settings-theme .settings-layer .settings-capability-form .input:focus-visible {
+  outline: none;
+  border-color: var(--gold);
+  box-shadow: 0 0 0 3px var(--gold-ghost);
+}
+
+.mo-settings-theme .settings-layer .settings-field-hint {
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+/* 通知与「记住工作区」从裸复选框变成可点的设置块。 */
+.mo-settings-theme .settings-layer .settings-check {
+  gap: 11px;
+  padding: 13px 14px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface) 74%, var(--surface-inset));
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.mo-settings-theme .settings-layer .settings-check:hover {
+  border-color: var(--line-strong);
+}
+
+.mo-settings-theme .settings-layer .settings-check:has(input:checked) {
+  border-color: var(--line-gold);
+  background: linear-gradient(135deg, var(--gold-ghost), color-mix(in srgb, var(--surface) 84%, transparent));
+}
+
+.mo-settings-theme .settings-layer .settings-check input {
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  accent-color: var(--gold);
+}
+
+.mo-settings-theme .settings-layer .settings-check strong {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.mo-settings-theme .settings-layer .settings-check small {
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+/* ---------- 选项卡：工作台、过程可见性、预设共用 ---------- */
+
+.mo-settings-theme .settings-layer .settings-cards {
+  gap: 12px;
+}
+
+.mo-settings-theme .settings-layer .settings-card {
+  gap: 8px;
+  padding: 16px;
+  border-color: var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface) 88%, var(--surface-inset));
+  transition: border-color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
+}
+
+.mo-settings-theme .settings-layer .settings-card-select:hover {
+  border-color: var(--line-strong);
+  box-shadow: 0 14px 28px -24px color-mix(in srgb, var(--text) 55%, transparent);
+  transform: translateY(-1px);
+}
+
+.mo-settings-theme .settings-layer .settings-card[aria-checked='true'],
+.mo-settings-theme .settings-layer .settings-card[aria-pressed='true'] {
+  position: relative;
+  padding-right: 38px;
+  border-color: var(--gold);
+  background: linear-gradient(155deg, var(--gold-ghost), var(--surface) 58%);
+  box-shadow:
+    inset 0 0 0 1px var(--gold),
+    0 16px 32px -28px color-mix(in srgb, var(--text) 55%, transparent);
+}
+
+.mo-settings-theme .settings-layer .settings-card[aria-checked='true']::after {
+  content: '✓';
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: grid;
+  width: 18px;
+  height: 18px;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--gold);
+  color: var(--text-on-gold);
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.mo-settings-theme .settings-layer .settings-card-title {
+  gap: 8px;
+  font-size: 13.5px;
+  line-height: 1.35;
+}
+
+.mo-settings-theme .settings-layer .settings-card-text {
+  font-size: 12px;
+  line-height: 1.68;
+}
+
+.mo-settings-theme .settings-layer .settings-badge {
+  padding: 0 7px;
+  border-color: var(--line);
+  background: color-mix(in srgb, var(--surface-inset) 56%, transparent);
+  font-size: 10.5px;
+  line-height: 17px;
+}
+
+/* ---------- 模型与线路 ---------- */
+
+.mo-settings-theme .settings-layer .settings-provider {
+  gap: 16px;
+}
+
+.mo-settings-theme .settings-layer .settings-provider-head {
+  padding: 16px;
+  border-radius: 12px;
+  background:
+    linear-gradient(135deg, color-mix(in srgb, var(--surface-inset) 78%, var(--surface)), var(--surface));
+}
+
+.mo-settings-theme .settings-layer .settings-provider-name {
+  font-size: 16px;
+  letter-spacing: -0.015em;
+}
+
+.mo-settings-theme .settings-layer .settings-provider-block {
+  gap: 8px;
+}
+
+.mo-settings-theme .settings-layer .settings-provider-block > .settings-group-title,
+.mo-settings-theme .settings-layer .settings-provider-write .settings-group-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 0;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  line-height: 1.4;
+  text-transform: uppercase;
+}
+
+.mo-settings-theme .settings-layer .settings-provider-block > .settings-group-title::before {
+  content: '';
+  width: 14px;
+  height: 1px;
+  background: var(--gold);
+  opacity: 0.8;
+}
+
+.mo-settings-theme .settings-layer .settings-provider-catalog {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface-inset) 68%, transparent);
+}
+
+.mo-settings-theme .settings-layer .settings-provider-catalog > summary {
+  font-size: 11.5px;
+  letter-spacing: 0.01em;
+}
+
+.mo-settings-theme .settings-layer .settings-provider-catalog-summary {
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.mo-settings-theme .settings-layer .settings-provider-write {
+  gap: 12px;
+  padding: 16px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface) 82%, var(--surface-inset));
+}
+
+.mo-settings-theme .settings-layer .settings-provider-lines {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.mo-settings-theme .settings-layer .settings-provider-line-card {
+  padding: 14px;
+  border-color: var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface) 88%, var(--surface-inset));
+}
+
+.mo-settings-theme .settings-layer .settings-provider-line-card:hover {
+  border-color: color-mix(in srgb, var(--gold) 34%, var(--line));
+}
+
+.mo-settings-theme .settings-layer .settings-provider-line-card.is-active {
+  border-color: color-mix(in srgb, var(--gold) 58%, var(--line));
+  background: linear-gradient(145deg, var(--gold-ghost), var(--surface) 62%);
+}
+
+.mo-settings-theme .settings-layer .settings-provider-line-mark {
+  border-color: color-mix(in srgb, var(--gold) 24%, var(--line));
+  background: color-mix(in srgb, var(--gold) 9%, var(--surface-inset));
+  color: var(--gold);
+}
+
+.mo-settings-theme .settings-layer .settings-provider-line-name {
+  font-size: 13px;
+}
+
+.mo-settings-theme .settings-layer .settings-provider-line-facts,
+.mo-settings-theme .settings-layer .settings-provider-line-accounts {
+  border-top-color: var(--line);
+}
+
+.mo-settings-theme .settings-layer .settings-provider-line-facts dt,
+.mo-settings-theme .settings-layer .settings-provider-line-accounts-label {
+  color: var(--text-3);
+}
+
+.mo-settings-theme .settings-layer .settings-provider-line-facts dd {
+  color: var(--text-2);
+}
+
+@media (max-width: 760px) {
+  .mo-settings-theme .settings-layer .settings-provider-lines {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.mo-settings-theme .settings-layer .settings-model-card {
+  gap: 7px;
+  padding: 12px;
+  border-radius: 9px;
+  background: var(--surface);
+}
+
+.mo-settings-theme .settings-layer .settings-model-card.is-current {
+  background: linear-gradient(150deg, var(--gold-ghost), var(--surface) 58%);
+}
+
+.mo-settings-theme .settings-layer .settings-model-cap,
+.mo-settings-theme .settings-layer .settings-model-effort {
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--surface-inset) 60%, transparent);
+}
+
+/* ---------- 智能体预设 ---------- */
+
+.mo-settings-theme .settings-layer .settings-presets {
+  gap: 16px;
+}
+
+.mo-settings-theme .settings-layer .settings-presets-head {
+  align-items: center;
+  gap: 12px 18px;
+}
+
+.mo-settings-theme .settings-layer .settings-preset-grid {
+  gap: 12px;
+}
+
+.mo-settings-theme .settings-layer .settings-preset-card {
+  padding: 16px;
+  border-radius: 12px;
+}
+
+.mo-settings-theme .settings-layer .settings-preset-actions {
+  gap: 7px;
+  margin-top: 4px;
+  padding-top: 11px;
+}
+
+.mo-settings-theme .settings-layer .settings-preset-actions .button {
+  min-height: 28px;
+  padding: 3px 9px;
+  font-size: 11px;
+}
+
+.mo-settings-theme .settings-layer .settings-preset-editor {
+  gap: 14px;
+  padding: 18px;
+  border-radius: 12px;
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--surface-inset) 76%, transparent), var(--surface));
+}
+
+.mo-settings-theme .settings-layer .settings-preset-editor-head h3 {
+  font-size: 14.5px;
+  letter-spacing: -0.01em;
+}
+
+.mo-settings-theme .settings-layer .settings-preset-fields {
+  gap: 12px 14px;
+}
+
+.mo-settings-theme .settings-layer .settings-preset-field {
+  gap: 6px;
+}
+
+/* ---------- 工作台清单 ---------- */
+
+.mo-settings-theme .settings-layer .settings-packs {
+  gap: 18px;
+}
+
+.mo-settings-theme .settings-layer .settings-pack-facts {
+  gap: 5px 12px;
+  font-size: 11.5px;
+}
+
+.mo-settings-theme .settings-layer .settings-pack-code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--gold) 8%, transparent);
+  color: var(--gold);
+  font-size: 10.5px;
+}
+
+/* ---------- 插件、能力清单 ---------- */
+
+.mo-settings-theme .settings-layer .settings-lists {
+  gap: 14px;
+}
+
+.mo-settings-theme .settings-layer .settings-list-group {
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface) 82%, var(--surface-inset));
+}
+
+.mo-settings-theme .settings-layer .settings-list-group h3 {
+  margin: 0 0 9px;
+  font-size: 12.5px;
+  letter-spacing: 0.01em;
+}
+
+.mo-settings-theme .settings-layer .settings-list {
+  gap: 0;
+}
+
+.mo-settings-theme .settings-layer .settings-list-item {
+  gap: 5px 10px;
+  padding: 7px 0;
+  border-top: 1px dashed color-mix(in srgb, var(--line) 70%, transparent);
+}
+
+.mo-settings-theme .settings-layer .settings-list-item:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.mo-settings-theme .settings-layer .settings-list-item:last-child {
+  padding-bottom: 0;
+}
+
+.mo-settings-theme .settings-layer .settings-capability-admin {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 18px;
+  padding-top: 18px;
+  border-top: 1px dashed var(--line);
+}
+
+.mo-settings-theme .settings-layer .settings-capability-block {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface-inset) 68%, transparent);
+}
+
+.mo-settings-theme .settings-layer .settings-capability-block > summary {
+  padding: 12px 14px;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mo-settings-theme .settings-layer .settings-capability-block > :not(summary) {
+  margin-right: 14px;
+  margin-left: 14px;
+}
+
+.mo-settings-theme .settings-layer .settings-capability-block > :last-child {
+  margin-bottom: 14px;
+}
+
+.mo-settings-theme .settings-layer .settings-capability-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 0 14px;
+  padding: 0;
+  list-style: none;
+}
+
+.mo-settings-theme .settings-layer .settings-capability-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px 10px;
+  padding: 8px 0;
+  border-top: 1px dashed color-mix(in srgb, var(--line) 70%, transparent);
+  font-size: 12px;
+}
+
+.mo-settings-theme .settings-layer .settings-capability-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 12px 14px;
+  border-top: 1px dashed var(--line);
+}
+
+.mo-settings-theme .settings-layer .settings-capability-form label {
+  display: flex;
+  flex: 1 1 220px;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+.mo-settings-theme .settings-layer .settings-capability-form .input {
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+
+/* ---------- 诊断与维护 ---------- */
+
+.mo-settings-theme .settings-layer .settings-doctor,
+.mo-settings-theme .settings-layer .settings-index,
+.mo-settings-theme .settings-layer .settings-runtime {
+  gap: 16px;
+}
+
+.mo-settings-theme .settings-layer .doctor-actions,
+.mo-settings-theme .settings-layer .index-actions {
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface-inset) 68%, transparent);
+}
+
+.mo-settings-theme .settings-layer .doctor-check {
+  grid-template-columns: 58px minmax(0, 1fr);
+  gap: 12px;
+  padding: 12px 0;
+}
+
+.mo-settings-theme .settings-layer .doctor-status {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.mo-settings-theme .settings-layer .doctor-check-name {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.mo-settings-theme .settings-layer .settings-callout {
+  padding: 11px 14px;
+  border-left-width: 3px;
+  border-radius: 0 9px 9px 0;
+  background: color-mix(in srgb, var(--surface-inset) 72%, transparent);
+  font-size: 11.5px;
+}
+
+.mo-settings-theme .settings-layer .settings-readonly {
+  padding: 16px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface-inset) 68%, transparent);
+}
+
+.mo-settings-theme .settings-layer .settings-kv {
+  gap: 7px 14px;
+  font-size: 12.5px;
+}
+
+/* ---------- 页脚 ---------- */
+
+.mo-settings-theme .settings-layer .settings-dialog-foot {
+  gap: 22px;
+  padding: 16px 26px;
+  background: color-mix(in srgb, var(--surface) 86%, var(--surface-inset));
+}
+
+.mo-settings-theme .settings-layer .settings-foot-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 76ch;
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+
+.settings-foot-note::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  flex: 0 0 5px;
+  border-radius: 999px;
+  background: var(--gold);
+  opacity: 0.8;
+}
+
+.mo-settings-theme .settings-layer .settings-done {
+  min-width: 104px;
+  min-height: 38px;
+  border: 1px solid var(--gold-fill);
+  border-radius: 9px;
+  background: var(--gold-fill);
+  color: var(--text-on-gold);
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+
+.mo-settings-theme .settings-layer .settings-done:hover:not(:disabled) {
+  border-color: var(--gold-fill-hover);
+  background: var(--gold-fill-hover);
+  color: var(--text-on-gold);
+  transform: translateY(-1px);
+}
+
+/* ---------- 窄屏：分组标题收起，导航回到一排 ---------- */
+
+@media (max-width: 900px) {
+  .mo-settings-theme .settings-layer {
+    padding: 0;
+  }
+
+  .mo-settings-theme .settings-layer .settings-dialog {
+    width: calc(100vw - 20px);
+    height: calc(100dvh - 20px);
+    max-height: calc(100dvh - 20px);
+    border-radius: 16px;
+  }
+
+  .mo-settings-theme .settings-layer .settings-dialog-head {
+    padding: 14px 16px 12px;
+  }
+
+  .mo-settings-theme .settings-layer .settings-dialog-head h1 {
+    font-size: 20px;
+  }
+
+  .settings-dialog-status {
+    display: none;
+  }
+
+  .mo-settings-theme .settings-layer .settings-dialog-body {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .settings-nav-group,
+  .settings-nav-index {
+    display: none;
+  }
+
+  .mo-settings-theme .settings-layer .settings-nav {
+    flex: 0 0 auto;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-content: flex-start;
+    overflow: visible;
+    gap: 4px 2px;
+    padding: 8px 12px;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .mo-settings-theme .settings-layer .settings-nav-link {
+    width: auto;
+    min-height: 34px;
+    gap: 6px;
+    padding: 5px 9px;
+    font-size: 12px;
+  }
+
+  .mo-settings-theme .settings-layer .settings-nav-glyph {
+    width: 18px;
+    height: 18px;
+    flex-basis: 18px;
+    border: 0;
+    background: transparent;
+    font-size: 11px;
+  }
+
+  .mo-settings-theme .settings-layer .settings-panel {
+    padding: 20px 16px 30px;
+  }
+
+  .mo-settings-theme .settings-layer .settings-section {
+    gap: 16px;
+  }
+
+  .mo-settings-theme .settings-layer .settings-section-head {
+    grid-template-columns: 38px minmax(0, 1fr);
+    column-gap: 10px;
+    row-gap: 5px;
+    padding-bottom: 14px;
+  }
+
+  .settings-section-index {
+    font-size: 22px;
+  }
+
+  .mo-settings-theme .settings-layer .settings-section-head h2 {
+    font-size: 20px;
+  }
+
+  .mo-settings-theme .settings-layer .settings-section-card {
+    padding: 18px 16px;
+    border-radius: 14px;
+  }
+
+  .mo-settings-theme .settings-layer .settings-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 9px;
+  }
+
+  .mo-settings-theme .settings-layer .settings-row:not(.settings-row-theme) .settings-choices {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .mo-settings-theme .settings-layer .settings-row:not(.settings-row-theme) .button.settings-choice {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+
+  .mo-settings-theme .settings-layer .settings-font-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 9px;
+  }
+
+  .mo-settings-theme .settings-layer .settings-font-controls {
+    width: 100%;
+    justify-content: flex-start;
+    padding-left: 5px;
+  }
+
+  .mo-settings-theme .settings-layer .settings-font-slider {
+    flex: 1 1 140px;
+    width: auto;
+  }
+
+  .mo-settings-theme .settings-layer .settings-cards,
+  .mo-settings-theme .settings-layer .settings-form-grid,
+  .mo-settings-theme .settings-layer .settings-check-row,
+  .mo-settings-theme .settings-layer .settings-preset-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .mo-settings-theme .settings-layer .settings-dialog-foot {
+    padding: 12px 16px;
+  }
+
+  .mo-settings-theme .settings-layer .settings-capability-form label {
+    flex-basis: 100%;
+  }
+}
+
+@media (max-width: 620px) {
+  .mo-settings-theme .settings-layer .settings-dialog {
+    width: 100vw;
+    height: 100dvh;
+    max-height: none;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .mo-settings-theme .settings-layer .settings-dialog::before {
+    right: 24px;
+    left: 24px;
+  }
+
+  .mo-settings-theme .settings-layer .settings-dialog-head {
+    padding: 12px 14px 10px;
+  }
+
+  .mo-settings-theme .settings-layer .settings-panel {
+    padding: 16px 12px 24px;
+  }
+
+  .mo-settings-theme .settings-layer .settings-section-card {
+    padding: 16px 14px;
+  }
+
+  .mo-settings-theme .settings-layer .settings-dialog-foot {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px;
+    padding: 10px 14px;
+  }
+
+  .mo-settings-theme .settings-layer .settings-foot-note {
+    font-size: 10.5px;
+    line-height: 1.55;
+  }
+
+  .mo-settings-theme .settings-layer .settings-done {
+    min-width: 76px;
+    min-height: 36px;
+  }
+
+  .mo-settings-theme .settings-layer .settings-choices-theme {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mo-settings-theme .settings-layer .settings-card,
+  .mo-settings-theme .settings-layer .settings-done {
+    transition: none;
+  }
+
+  .mo-settings-theme .settings-layer .settings-card-select:hover,
+  .mo-settings-theme .settings-layer .settings-done:hover:not(:disabled) {
+    transform: none;
+  }
+}
+
+/* ---------- 预设与插件：面板内容层 ---------- */
+
+.settings-presets-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  padding-bottom: 15px;
+  border-bottom: 1px solid var(--line);
+}
+
+.settings-presets-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.settings-presets-kicker {
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: 0.13em;
+  line-height: 1;
+  text-transform: uppercase;
+}
+
+.settings-presets-heading strong {
+  color: var(--gold);
+  font-family: var(--mono);
+  font-size: 17px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1;
+}
+
+.settings-presets-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.mo-settings-theme .settings-layer .settings-presets .button-primary {
+  border-color: var(--gold-fill);
+  background: var(--gold-fill);
+  color: var(--text-on-gold);
+}
+
+.mo-settings-theme .settings-layer .settings-presets .button-primary:hover:not(:disabled) {
+  border-color: var(--gold-fill-hover);
+  background: var(--gold-fill-hover);
+  color: var(--text-on-gold);
+}
+
+.mo-settings-theme .settings-layer .settings-preset-search {
+  width: min(240px, 34vw);
+  min-height: 34px;
+  padding: 6px 10px;
+  border-color: var(--line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface-inset) 64%, transparent);
+}
+
+.settings-preset-notice {
+  margin: 0;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--gold-ghost);
+  color: var(--text-2);
+  font-size: 11.5px;
+}
+
+.settings-presets-empty {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+  padding: 26px 24px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 13px;
+  background:
+    linear-gradient(135deg, color-mix(in srgb, var(--gold) 4%, transparent), transparent 58%),
+    color-mix(in srgb, var(--surface-inset) 54%, transparent);
+}
+
+.settings-presets-empty-mark {
+  display: grid;
+  width: 46px;
+  height: 46px;
+  place-items: center;
+  border: 1px solid var(--line-gold);
+  border-radius: 12px;
+  background: var(--gold-ghost);
+  color: var(--gold);
+  font-size: 19px;
+}
+
+.settings-presets-empty-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.settings-presets-empty-copy h3 {
+  margin: 0;
+  font-size: 14.5px;
+  letter-spacing: -0.01em;
+}
+
+.settings-presets-empty-copy p {
+  max-width: 64ch;
+  margin: 0;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.settings-presets-no-match {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.settings-presets-no-match .settings-note {
+  margin: 0;
+}
+
+.mo-settings-theme .settings-layer .settings-preset-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+}
+
+.mo-settings-theme .settings-layer .settings-preset-facts {
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 7px 12px;
+  margin-top: 2px;
+  padding-top: 10px;
+  border-top: 1px dashed color-mix(in srgb, var(--line) 72%, transparent);
+}
+
+.mo-settings-theme .settings-layer .settings-preset-facts dt {
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.mo-settings-theme .settings-layer .settings-preset-facts dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-2);
+  font-size: 11.5px;
+}
+
+.mo-settings-theme .settings-layer .settings-preset-actions {
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 1px;
+  padding-top: 11px;
+  border-top: 1px dashed color-mix(in srgb, var(--line) 72%, transparent);
+}
+
+/* 能力快照：先给总数与筛选，再按组落成可扫读的清单。 */
+
+.settings-capabilities-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+
+.settings-capabilities-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 15px 17px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background:
+    linear-gradient(120deg, color-mix(in srgb, var(--gold) 4%, transparent), transparent 62%),
+    color-mix(in srgb, var(--surface-inset) 54%, transparent);
+}
+
+.settings-capabilities-summary-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.settings-capabilities-kicker {
+  color: var(--gold);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.settings-capabilities-summary-copy strong {
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.settings-capabilities-summary-copy p {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 10.5px;
+  line-height: 1.55;
+}
+
+.settings-capability-filter {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-inset);
+}
+
+.settings-capability-filter-button {
+  display: inline-flex;
+  min-height: 26px;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-3);
+  font: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.settings-capability-filter-button > span {
+  padding: 0 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface) 64%, transparent);
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 8.5px;
+  line-height: 15px;
+}
+
+.settings-capability-filter-button:hover {
+  color: var(--text);
+}
+
+.settings-capability-filter-button[aria-pressed='true'] {
+  background: var(--surface);
+  color: var(--gold);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--text) 12%, transparent);
+}
+
+.settings-capability-filter-button[aria-pressed='true'] > span {
+  background: var(--gold-ghost);
+  color: var(--gold);
+}
+
+.settings-capability-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.mo-settings-theme .settings-layer .settings-capability-group {
+  padding: 13px 15px;
+}
+
+.mo-settings-theme .settings-layer .settings-capability-group.is-empty {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 13px;
+}
+
+.settings-capability-group.is-empty .settings-list-head {
+  flex: 1 1 auto;
+  margin: 0;
+}
+
+.settings-capability-group.is-empty .settings-list-head h3 {
+  color: var(--text-2);
+}
+
+.settings-capability-group.is-empty > .settings-badge {
+  flex: none;
+}
+
+.settings-capability-group.is-empty .settings-list-count {
+  margin-left: auto;
+}
+
+.mo-settings-theme .settings-layer .settings-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 7px;
+}
+
+.mo-settings-theme .settings-layer .settings-list-head h3 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.settings-list-count {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+}
+
+.mo-settings-theme .settings-layer .settings-list-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 0;
+}
+
+.settings-list-item-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.settings-list-item-head code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mo-settings-theme .settings-layer .settings-list-detail {
+  display: -webkit-box;
+  max-width: 94ch;
+  margin: 0;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 11.5px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.settings-list-item[data-active='false'] .settings-list-detail {
+  color: var(--text-3);
+}
+
+.settings-capability-filter-empty {
+  margin: 2px 0;
+  color: var(--text-3);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+/* 管理块：默认收起，但标题与入口一眼能看到。 */
+
+.mo-settings-theme .settings-layer .settings-capability-admin {
+  gap: 11px;
+  margin-top: 4px;
+  padding-top: 18px;
+}
+
+.settings-admin-head {
+  padding: 15px 17px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background:
+    linear-gradient(120deg, color-mix(in srgb, var(--gold) 4%, transparent), transparent 68%),
+    color-mix(in srgb, var(--surface) 76%, var(--surface-inset));
+}
+
+.settings-admin-head > div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.settings-admin-kicker {
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 500;
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+}
+
+.settings-admin-head h3 {
+  margin: 0;
+  font-size: 14px;
+  letter-spacing: -0.01em;
+}
+
+.settings-admin-head p {
+  max-width: 78ch;
+  margin: 0;
+  color: var(--text-2);
+  font-size: 11.5px;
+  line-height: 1.65;
+}
+
+.mo-settings-theme .settings-layer .settings-capability-block {
+  overflow: clip;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface-inset) 56%, transparent);
+}
+
+.mo-settings-theme .settings-layer .settings-capability-block > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  list-style: none;
+  cursor: pointer;
+}
+
+.settings-capability-block > summary::-webkit-details-marker {
+  display: none;
+}
+
+.settings-capability-block > summary::after {
+  content: '+';
+  color: var(--gold);
+  font-family: var(--mono);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1;
+}
+
+.settings-capability-block[open] > summary::after {
+  content: '−';
+}
+
+.settings-capability-block[open] > summary {
+  border-bottom: 1px dashed var(--line);
+}
+
+.mo-settings-theme .settings-layer .settings-admin-summary {
+  margin: 11px 14px 0;
+  color: var(--text-2);
+  font-size: 11.5px;
+}
+
+.mo-settings-theme .settings-layer .settings-admin-roots {
+  margin: 4px 14px 0;
+  overflow-wrap: anywhere;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  line-height: 1.55;
+}
+
+.mo-settings-theme .settings-layer .settings-admin-empty {
+  margin: 10px 14px 14px;
+  padding: 13px 14px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  color: var(--text-3);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.mo-settings-theme .settings-layer .settings-capability-list {
+  margin: 5px 14px 0;
+}
+
+.mo-settings-theme .settings-layer .settings-admin-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'main actions'
+    'meta actions'
+    'state actions';
+  gap: 3px 12px;
+  align-items: start;
+  padding: 10px 0;
+  border-top: 1px dashed color-mix(in srgb, var(--line) 70%, transparent);
+}
+
+.mo-settings-theme .settings-layer .settings-admin-item:first-child {
+  border-top: 0;
+  padding-top: 6px;
+}
+
+.settings-admin-item-main {
+  display: flex;
+  grid-area: main;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.settings-admin-item-main code {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-admin-item-meta {
+  grid-area: meta;
+  margin: 0;
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: 10.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-admin-readiness {
+  grid-area: state;
+  width: fit-content;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--text-3);
+  font-size: 9.5px;
+  line-height: 16px;
+}
+
+.settings-admin-readiness.is-error {
+  border-color: color-mix(in srgb, var(--danger, #c0564a) 48%, var(--line));
+  background: color-mix(in srgb, var(--danger, #c0564a) 7%, transparent);
+  color: var(--danger, #c0564a);
+}
+
+.settings-admin-actions {
+  display: flex;
+  grid-area: actions;
+  align-items: center;
+  gap: 5px;
+}
+
+.mo-settings-theme .settings-layer .settings-admin-action {
+  min-height: 26px;
+  padding: 2px 8px;
+  border-color: var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 10.5px;
+}
+
+.mo-settings-theme .settings-layer .settings-admin-action:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+.mo-settings-theme .settings-layer .settings-admin-action-danger {
+  color: var(--text-3);
+}
+
+.mo-settings-theme .settings-layer .settings-admin-action-danger:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--danger, #c0564a) 45%, var(--line));
+  color: var(--danger, #c0564a);
+}
+
+.mo-settings-theme .settings-layer .settings-admin-field {
+  display: flex;
+  flex: 1 1 190px;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--text-3);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+.mo-settings-theme .settings-layer .settings-admin-field .input {
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 11.5px;
+}
+
+.mo-settings-theme .settings-layer .settings-capability-form {
+  align-items: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-top: 1px dashed var(--line);
+}
+
+@media (max-width: 760px) {
+  .settings-presets-head {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .settings-presets-tools {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .mo-settings-theme .settings-layer .settings-preset-search {
+    width: min(240px, 100%);
+    flex: 1 1 180px;
+  }
+
+  .settings-presets-empty {
+    grid-template-columns: 38px minmax(0, 1fr);
+    gap: 12px;
+    padding: 18px 16px;
+  }
+
+  .settings-presets-empty-mark {
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+    font-size: 16px;
+  }
+
+  .settings-presets-empty > .button {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+
+  .mo-settings-theme .settings-layer .settings-preset-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .settings-capabilities-summary {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 11px;
+  }
+
+  .settings-capability-filter {
+    width: 100%;
+  }
+
+  .settings-capability-filter-button {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+
+  .mo-settings-theme .settings-layer .settings-admin-item {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      'main'
+      'meta'
+      'state'
+      'actions';
+    gap: 4px;
+  }
+
+  .settings-admin-actions {
+    justify-content: flex-start;
+    margin-top: 2px;
+  }
+
+  .mo-settings-theme .settings-layer .settings-admin-field {
+    flex-basis: 100%;
+  }
+}
+
+/* ---------- 管理面板 v2：块头、统计条与可操作的卡片 ---------- */
+
+.mo-settings-theme .settings-layer .settings-capability-admin {
+  gap: 12px;
+  margin-top: 2px;
+  padding-top: 18px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 74%, transparent);
+}
+
+.mo-settings-theme .settings-layer .settings-admin-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 0 0 15px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: none;
+}
+
+.settings-admin-head > div {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.settings-admin-head h3 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.25;
+}
+
+.settings-admin-head p {
+  max-width: 76ch;
+  margin: 0;
+  color: var(--text-2);
+  font-size: 11.5px;
+  line-height: 1.7;
+}
+
+.mo-settings-theme .settings-layer .settings-capability-block {
+  overflow: clip;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--surface) 86%, var(--surface-inset)), color-mix(in srgb, var(--surface-inset) 62%, var(--surface)));
+  box-shadow: 0 18px 42px -40px color-mix(in srgb, var(--text) 48%, transparent);
+}
+
+.mo-settings-theme .settings-layer .settings-capability-block > summary {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr) auto 14px;
+  align-items: center;
+  justify-content: stretch;
+  gap: 12px;
+  min-height: 66px;
+  padding: 13px 16px;
+  list-style: none;
+  cursor: pointer;
+  transition: background-color 130ms ease;
+}
+
+.mo-settings-theme .settings-layer .settings-capability-block > summary:hover {
+  background: color-mix(in srgb, var(--surface-hover) 42%, transparent);
+}
+
+.settings-admin-block-mark {
+  display: grid;
+  width: 38px;
+  height: 38px;
+  place-items: center;
+  border: 1px solid var(--line-gold);
+  border-radius: 10px;
+  background: var(--gold-ghost);
+  color: var(--gold);
+  font-family: var(--mono);
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  line-height: 1;
+}
+
+.settings-admin-block-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.settings-admin-block-title {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-admin-block-caption {
+  overflow: hidden;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.02em;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-admin-block-state {
+  flex: none;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface) 62%, transparent);
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.settings-admin-block-state.is-loaded {
+  border-color: color-mix(in srgb, var(--patina) 36%, var(--line));
+  background: color-mix(in srgb, var(--patina) 7%, transparent);
+  color: var(--patina);
+}
+
+.mo-settings-theme .settings-layer .settings-capability-block > summary::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-right: 1.5px solid var(--text-3);
+  border-bottom: 1.5px solid var(--text-3);
+  background: none;
+  transform: rotate(45deg);
+  transition: transform 160ms ease, border-color 160ms ease;
+}
+
+.mo-settings-theme .settings-layer .settings-capability-block[open] > summary::after {
+  content: '';
+  border-color: var(--gold);
+  transform: rotate(225deg);
+}
+
+.mo-settings-theme .settings-layer .settings-capability-block[open] > summary {
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface-hover) 28%, transparent);
+}
+
+.settings-admin-panel {
+  padding: 0 16px 16px;
+}
+
+.settings-admin-hint {
+  max-width: 82ch;
+  margin: 12px 0 0;
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1.65;
+}
+
+.settings-admin-empty-state {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  margin-top: 12px;
+  padding: 16px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 12px;
+  background:
+    linear-gradient(130deg, color-mix(in srgb, var(--gold) 4%, transparent), transparent 64%),
+    color-mix(in srgb, var(--surface) 72%, var(--surface-inset));
+}
+
+.settings-admin-empty-mark {
+  display: grid;
+  width: 44px;
+  height: 44px;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--surface);
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.settings-admin-empty-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.settings-admin-empty-copy strong {
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.settings-admin-empty-copy p {
+  max-width: 70ch;
+  margin: 0;
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.mo-settings-theme .settings-layer .settings-admin-primary {
+  min-height: 32px;
+  padding: 5px 12px;
+  border-color: var(--gold-fill);
+  border-radius: 7px;
+  background: var(--gold-fill);
+  color: var(--text-on-gold);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.mo-settings-theme .settings-layer .settings-admin-primary:hover:not(:disabled) {
+  border-color: var(--gold-fill-hover);
+  background: var(--gold-fill-hover);
+  color: var(--text-on-gold);
+}
+
+.settings-admin-toolbar {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface) 76%, var(--surface-inset));
+}
+
+.settings-admin-stats {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+}
+
+.settings-admin-stat {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.settings-admin-stat strong {
+  color: var(--gold);
+  font-family: var(--mono);
+  font-size: 19px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  letter-spacing: -0.04em;
+  line-height: 1;
+}
+
+.settings-admin-stat small {
+  color: var(--text-3);
+  font-size: 9.5px;
+  line-height: 1.2;
+}
+
+.settings-admin-root {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding-left: 14px;
+  border-left: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
+}
+
+.settings-admin-root > span {
+  flex: none;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 8.5px;
+  letter-spacing: 0.05em;
+  line-height: 1.4;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.settings-admin-root > code {
+  min-width: 0;
+  overflow: hidden;
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--surface-inset) 72%, transparent);
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 9px;
+  line-height: 1.55;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mo-settings-theme .settings-layer .settings-admin-refresh {
+  min-height: 30px;
+  padding: 3px 9px;
+  border-color: var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.mo-settings-theme .settings-layer .settings-admin-refresh:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.settings-admin-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.settings-admin-card {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 12px;
+  min-width: 0;
+  padding: 12px 13px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface) 84%, var(--surface-inset));
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.settings-admin-card:hover {
+  border-color: var(--line-strong);
+  background: color-mix(in srgb, var(--surface) 92%, var(--surface-inset));
+}
+
+.settings-admin-state-dot {
+  width: 7px;
+  height: 7px;
+  margin-top: 6px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--text-3);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--text-3) 10%, transparent);
+}
+
+.settings-admin-card.is-enabled .settings-admin-state-dot {
+  background: var(--patina);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--patina) 12%, transparent);
+}
+
+.settings-admin-card.is-disabled .settings-admin-state-dot {
+  opacity: 0.52;
+}
+
+.settings-admin-card-body {
+  min-width: 0;
+}
+
+.settings-admin-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.settings-admin-name {
+  min-width: 0;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.settings-admin-card .settings-badge {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 9px;
+  line-height: 15px;
+  letter-spacing: 0.02em;
+}
+
+.settings-admin-card.is-enabled .settings-badge {
+  border-color: color-mix(in srgb, var(--patina) 38%, var(--line));
+  background: color-mix(in srgb, var(--patina) 7%, transparent);
+  color: var(--patina);
+}
+
+.settings-admin-card.is-disabled .settings-badge {
+  background: color-mix(in srgb, var(--surface-inset) 54%, transparent);
+  color: var(--text-3);
+}
+
+.settings-admin-card-desc {
+  display: -webkit-box;
+  max-width: 88ch;
+  margin: 4px 0 0;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 11.5px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.settings-admin-card-path {
+  display: block;
+  margin-top: 5px;
+  overflow: hidden;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-admin-transport {
+  flex: none;
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 8px;
+  letter-spacing: 0.04em;
+  line-height: 14px;
+  text-transform: uppercase;
+}
+
+.settings-admin-command {
+  display: -webkit-box;
+  max-width: 100%;
+  margin: 5px 0 0;
+  padding: 5px 7px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--surface-inset) 72%, transparent);
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  word-break: break-word;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.settings-admin-readiness {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 5px;
+  max-width: 100%;
+  margin-top: 6px;
+  color: var(--text-3);
+  font-size: 9.5px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.settings-admin-readiness::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  margin-top: 5px;
+  flex: none;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.7;
+}
+
+.settings-admin-readiness.is-error {
+  border: 0;
+  background: none;
+  color: var(--danger, #c0564a);
+}
+
+.settings-admin-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.mo-settings-theme .settings-layer .settings-admin-card-action {
+  min-height: 28px;
+  padding: 3px 10px;
+  border-color: var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.mo-settings-theme .settings-layer .settings-admin-card-action:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+.mo-settings-theme .settings-layer .settings-admin-card-action.is-enable {
+  border-color: color-mix(in srgb, var(--gold) 44%, var(--line));
+  background: var(--gold-ghost);
+  color: var(--gold);
+}
+
+.mo-settings-theme .settings-layer .settings-admin-card-action.is-enable:hover:not(:disabled) {
+  border-color: var(--gold);
+  background: color-mix(in srgb, var(--gold) 12%, transparent);
+}
+
+.mo-settings-theme .settings-layer .settings-admin-action-danger {
+  color: var(--text-3);
+}
+
+.mo-settings-theme .settings-layer .settings-admin-action-danger:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--danger, #c0564a) 45%, var(--line));
+  background: color-mix(in srgb, var(--danger, #c0564a) 6%, transparent);
+  color: var(--danger, #c0564a);
+}
+
+.settings-admin-install {
+  margin-top: 12px;
+  padding: 13px 14px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface-inset) 46%, transparent);
+}
+
+.settings-admin-install-head {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.settings-admin-install-head strong {
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.settings-admin-install-head p {
+  max-width: 78ch;
+  margin: 0;
+  color: var(--text-3);
+  font-size: 10.5px;
+  line-height: 1.6;
+}
+
+.settings-admin-install-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.mo-settings-theme .settings-layer .settings-admin-field {
+  display: flex;
+  flex: 1 1 190px;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  color: var(--text-3);
+  font-size: 9.5px;
+  line-height: 1.4;
+}
+
+.mo-settings-theme .settings-layer .settings-admin-field .input {
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 11.5px;
+}
+
+.settings-admin-install-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+  gap: 9px;
+  margin-top: 10px;
+}
+
+.settings-admin-install-grid .is-wide {
+  grid-column: 1 / -1;
+}
+
+.settings-admin-install-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 9px;
+}
+
+.mo-settings-theme .settings-layer .settings-admin-submit {
+  min-height: 34px;
+  padding: 5px 14px;
+  border-color: var(--gold-fill);
+  border-radius: 7px;
+  background: var(--gold-fill);
+  color: var(--text-on-gold);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.mo-settings-theme .settings-layer .settings-admin-submit:hover:not(:disabled) {
+  border-color: var(--gold-fill-hover);
+  background: var(--gold-fill-hover);
+  color: var(--text-on-gold);
+}
+
+.mo-settings-theme .settings-layer .settings-admin-empty {
+  margin: 12px 0 0;
+  padding: 16px;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface-inset) 46%, transparent);
+  color: var(--text-3);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+@media (max-width: 760px) {
+  .mo-settings-theme .settings-layer .settings-capability-block > summary {
+    grid-template-columns: 32px minmax(0, 1fr) auto 12px;
+    gap: 9px;
+    min-height: 58px;
+    padding: 11px 13px;
+  }
+
+  .settings-admin-block-mark {
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    font-size: 7.5px;
+  }
+
+  .settings-admin-block-state {
+    padding: 2px 6px;
+    font-size: 8px;
+  }
+
+  .settings-admin-panel {
+    padding: 0 13px 13px;
+  }
+
+  .settings-admin-empty-state {
+    grid-template-columns: 36px minmax(0, 1fr);
+    gap: 11px;
+    padding: 13px;
+  }
+
+  .settings-admin-empty-mark {
+    width: 36px;
+    height: 36px;
+    border-radius: 9px;
+    font-size: 7.5px;
+  }
+
+  .settings-admin-empty-state > .settings-admin-primary {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+
+  .settings-admin-toolbar {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 9px;
+    padding: 9px 10px;
+  }
+
+  .settings-admin-root {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    padding-left: 0;
+    border-left: 0;
+  }
+
+  .settings-admin-card {
+    grid-template-columns: 8px minmax(0, 1fr);
+    gap: 8px 10px;
+    padding: 11px;
+  }
+
+  .settings-admin-card > .settings-admin-card-action,
+  .settings-admin-card > .settings-admin-actions {
+    grid-column: 2;
+    justify-self: start;
+    margin-top: 1px;
+  }
+
+  .settings-admin-actions {
+    justify-content: flex-start;
+  }
+
+  .settings-admin-install-row {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .settings-admin-submit {
+    align-self: flex-start;
+  }
+
+  .settings-admin-install-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .settings-admin-install-grid .is-wide {
+    grid-column: auto;
+  }
+
+  .settings-admin-install-actions {
+    justify-content: flex-start;
+  }
+}
+
+/* ---------- 管理面板 v3：搜索、窗口化列表与不可撤销操作 ---------- */
+
+.settings-admin-listbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.settings-admin-search {
+  display: flex;
+  flex: 1 1 220px;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  min-height: 32px;
+  padding: 3px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface) 82%, var(--surface-inset));
+  color: var(--text-3);
+  transition: border-color 130ms ease, box-shadow 130ms ease;
+}
+
+.settings-admin-search:focus-within {
+  border-color: color-mix(in srgb, var(--gold) 52%, var(--line));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--gold) 10%, transparent);
+}
+
+.settings-admin-search > span {
+  flex: none;
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1;
+}
+
+.settings-admin-search > input {
+  width: 100%;
+  min-width: 0;
+  padding: 3px 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.settings-admin-search > input::placeholder {
+  color: var(--text-3);
+}
+
+.settings-admin-limit {
+  flex: none;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.mo-settings-theme .settings-layer .settings-admin-more {
+  align-self: flex-start;
+  min-height: 30px;
+  margin-top: 2px;
+  padding: 3px 11px;
+  border-color: var(--line);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 10.5px;
+}
+
+.mo-settings-theme .settings-layer .settings-admin-more:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.settings-admin-card-mcp.is-confirming {
+  grid-template-columns: 8px minmax(0, 1fr);
+}
+
+.settings-admin-card-mcp.is-confirming > .settings-admin-actions {
+  grid-column: 2;
+  width: 100%;
+  justify-content: flex-start;
+}
+
+.settings-admin-confirm {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--danger, #c0564a) 36%, var(--line));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--danger, #c0564a) 5%, transparent);
+}
+
+.settings-admin-confirm > span {
+  flex: 1 1 220px;
+  color: var(--danger, #c0564a);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+@media (max-width: 760px) {
+  .settings-admin-listbar {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .settings-admin-search {
+    flex-basis: auto;
+    min-height: 36px;
+  }
+
+  .settings-admin-limit {
+    padding-left: 2px;
+  }
+
+  .settings-admin-card-mcp.is-confirming {
+    grid-template-columns: 8px minmax(0, 1fr);
+  }
+
+  .settings-admin-card-mcp.is-confirming > .settings-admin-actions {
+    grid-column: 2;
+  }
+
+  .settings-admin-confirm {
+    flex-basis: 100%;
+    padding: 8px;
+  }
+}

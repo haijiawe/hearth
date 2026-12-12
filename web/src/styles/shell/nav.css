@@ -235,6 +235,44 @@
   white-space: nowrap;
 }
 
+/* 文件夹标题右侧的「在这里新建」：只在宽轨出现，悬停/聚焦前保持安静，   不跟标题抢注意力。 */
+.nav-group-new {
+  display: grid;
+  width: 18px;
+  height: 18px;
+  margin-left: auto;
+  flex: none;
+  place-items: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms ease, color 120ms ease, border-color 120ms ease, background 120ms ease;
+}
+
+.nav-group:hover .nav-group-new,
+.nav-group-new:focus-visible {
+  opacity: 1;
+}
+
+.nav-group-new:hover {
+  border-color: var(--border);
+  background: var(--bg-raised);
+  color: var(--text);
+}
+
+@media (hover: none) {
+  .nav-group-new {
+    opacity: 1;
+  }
+}
+
 /* 文件夹线框图标：13×10 的方框顶上一个小标签，跟 DSH 左栏工作区行同构。   纯 CSS 画出来 —— emoji 在深色底上是彩色的，和这一列的线条图标不是一套。   尺寸固定、flex:0 0 auto，好让标题文字自己截断而不是被图标挤走。 */
 
 .nav-folder {
@@ -861,6 +899,123 @@
   gap: 6px;
 }
 
+/* Folder first: the workspace is a context the page can change, not a line of
+   small print under the form. One bar, one chooser, the recent folders beside it. */
+.nav-start-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(220px, auto);
+  align-items: center;
+  gap: 10px 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-raised) 78%, transparent);
+}
+
+.nav-start-workspace-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.nav-start-workspace-kicker {
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.nav-start-workspace-hint {
+  color: var(--text-muted);
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+.nav-start-workspace-pick {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.nav-start-workspace-pick:hover:not(:disabled) {
+  border-color: var(--text-muted);
+}
+
+.nav-start-workspace-pick.is-empty {
+  border-style: dashed;
+  color: var(--text-muted);
+}
+
+.nav-start-workspace-pick:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.nav-start-workspace-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nav-start-workspace-change {
+  flex: none;
+  color: var(--text-muted);
+  font-size: 9.5px;
+  white-space: nowrap;
+}
+
+.nav-start-workspace-recent {
+  display: flex;
+  grid-column: 1 / -1;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.nav-start-workspace-chip {
+  max-width: 180px;
+  overflow: hidden;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 9.5px;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.nav-start-workspace-chip:hover {
+  border-color: var(--text-muted);
+  color: var(--text);
+}
+
+.nav-start-workspace-error {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--bad);
+  font-size: 10.5px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
 .nav-new-kicker {
   color: var(--accent);
   font-family: var(--mono);
@@ -1053,6 +1208,15 @@
   .nav-new-page {
     max-width: none;
     padding: 30px 18px 40px;
+  }
+
+  .nav-start-workspace {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 11px 12px;
+  }
+
+  .nav-start-workspace-pick {
+    width: 100%;
   }
 
   .nav-start-head h1 {

@@ -8,9 +8,13 @@
 //
 // Sorting is the server's job (directories first, then by name) because the
 // contract says so; re-sorting here would hide a server that got it wrong.
+import { useEffect, useRef, useState } from 'react';
+import type { MouseEvent as ReactMouseEvent } from 'react';
+import { createPortal } from 'react-dom';
 import type { DirListing, FileEntry } from '../../api/workspace/workbench';
 import type { DirState } from '../../state/workspace/workbench';
 import { t as ui } from '../../i18n';
+import './FileTree.css';
 
 
 export interface FileTreeProps {
@@ -27,6 +31,20 @@ export function joinPath(dir: string, name: string): string {
 }
 
 const INDENT_PX = 12;
+
+/**
+ * Keep the menu inside the themed root. A portal to `document.body` would lose
+ * the `--surface`/`--text` tokens and fall back to dark defaults in a light
+ * theme; the root is fixed but a fixed child still positions against the
+ * viewport.
+ */
+function menuHost(): HTMLElement {
+  return (
+    document.querySelector<HTMLElement>('.mo-host-root')
+    ?? document.querySelector<HTMLElement>('.morrow-root')
+    ?? document.body
+  );
+}
 
 function Level({
   dir,
@@ -57,6 +75,8 @@ function Level({
               <button
                 type="button"
                 className="wb-row wb-row-dir"
+                data-wb-path={path}
+                data-wb-kind="dir"
                 aria-expanded={isOpen}
                 title={path}
                 style={{ paddingLeft: `${String(6 + depth * INDENT_PX)}px` }}
@@ -101,6 +121,8 @@ function Level({
             <button
               type="button"
               className={active ? 'wb-row wb-row-file wb-row-active' : 'wb-row wb-row-file'}
+              data-wb-path={path}
+              data-wb-kind="file"
               aria-current={active ? 'true' : undefined}
               title={entry.size === undefined ? path : ui("dyn.c3ca2bf4d5", { v1: path, v2: String(entry.size) })}
               style={{ paddingLeft: `${String(6 + depth * INDENT_PX + INDENT_PX)}px` }}
@@ -120,26 +142,135 @@ function Level({
 export function FileTree({ dirs, expanded, activePath, onToggleDir, onOpenFile }: FileTreeProps) {
   const root = dirs[''];
   const empty = root?.listing != null && root.listing.entries.length === 0;
+  const [menu, setMenu] = useState<
+    { path: string; kind: FileEntry['kind']; x: number; y: number } | null
+  >(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (menu === null) return undefined;
+    const onPointerDown = (event: PointerEvent): void => {
+      if (menuRef.current?.contains(event.target as Node) === true) return;
+      setMenu(null);
+    };
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') setMenu(null);
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [menu]);
+
+  const openMenu = (event: ReactMouseEvent<HTMLElement>): void => {
+    const row = (event.target as HTMLElement).closest<HTMLElement>('[data-wb-path]');
+    const path = row?.dataset['wbPath'];
+    const kind = row?.dataset['wbKind'];
+    if (path === undefined || (kind !== 'file' && kind !== 'dir')) return;
+    event.preventDefault();
+    const width = 200;
+    const left = Math.max(8, Math.min(event.clientX, window.innerWidth - width - 8));
+    const top = Math.max(8, Math.min(event.clientY, window.innerHeight - 150));
+    setMenu({ path, kind, x: left, y: top });
+  };
+
+  const copyPath = async (path: string): Promise<void> => {
+    setMenu(null);
+    try {
+      await navigator.clipboard.writeText(path);
+    } catch {
+      // Clipboard permission is not a file-system failure; leave the tree as is.
+    }
+  };
+
+  const menuAt = menu;
+
+  const menuNode = menuAt === null
+    ? null
+    : createPortal(
+        <div
+          ref={menuRef}
+          className="wb-ctx"
+          role="menu"
+          aria-label={ui('morrow.filetree.menu.aria')}
+          style={{ left: menuAt.x, top: menuAt.y }}
+          onPointerDown={(event) => {
+            event.stopPropagation();
+          }}
+          onContextMenu={(event) => {
+            event.preventDefault();
+          }}
+        >
+          {menuAt.kind === 'file' ? (
+            <button
+              type="button"
+              role="menuitem"
+              autoFocus
+              className="wb-ctx-item"
+              onClick={() => {
+                const path = menuAt.path;
+                setMenu(null);
+                onOpenFile(path);
+              }}
+            >
+              {ui('morrow.filetree.menu.open')}
+            </button>
+          ) : (
+            <button
+              type="button"
+              role="menuitem"
+              autoFocus
+              className="wb-ctx-item"
+              onClick={() => {
+                const path = menuAt.path;
+                setMenu(null);
+                onToggleDir(path);
+              }}
+            >
+              {expanded.includes(menuAt.path)
+                ? ui('morrow.filetree.menu.collapse')
+                : ui('morrow.filetree.menu.expand')}
+            </button>
+          )}
+          <button
+            type="button"
+            role="menuitem"
+            className="wb-ctx-item"
+            onClick={() => {
+              void copyPath(menuAt.path);
+            }}
+          >
+            {ui('morrow.filetree.menu.copyPath')}
+          </button>
+        </div>,
+        menuHost(),
+      );
+
   return (
-    <nav className="wb-tree" aria-label={ui('ui.9af6ab8e7e')}>
-      <h2 className="wb-pane-head">{ui('ui.49deaf7da2')}</h2>
-      {root === undefined && <p className="wb-empty">{ui('ui.d132274d3d')}</p>}
-      {root?.loading === true && <p className="wb-empty">{ui('ui.5d885f0bd4')}</p>}
-      {root?.error != null && <p className="wb-empty wb-error">{root.error}</p>}
-      {empty && (
-        <p className="wb-empty">{ui('ui.00bbaf66cd')}</p>
-      )}
-      {root?.listing != null && !empty && (
-        <Level
-          dir=""
-          depth={0}
-          dirs={dirs}
-          expanded={expanded}
-          activePath={activePath}
-          onToggleDir={onToggleDir}
-          onOpenFile={onOpenFile}
-        />
-      )}
-    </nav>
+    <>
+      <nav className="wb-tree" aria-label={ui('ui.9af6ab8e7e')} onContextMenu={openMenu}>
+        <h2 className="wb-pane-head">{ui('ui.49deaf7da2')}</h2>
+        {root === undefined && <p className="wb-empty">{ui('ui.d132274d3d')}</p>}
+        {root?.loading === true && <p className="wb-empty">{ui('ui.5d885f0bd4')}</p>}
+        {root?.error != null && <p className="wb-empty wb-error">{root.error}</p>}
+        {empty && (
+          <p className="wb-empty">{ui('ui.00bbaf66cd')}</p>
+        )}
+        {root?.listing != null && !empty && (
+          <Level
+            dir=""
+            depth={0}
+            dirs={dirs}
+            expanded={expanded}
+            activePath={activePath}
+            onToggleDir={onToggleDir}
+            onOpenFile={onOpenFile}
+          />
+        )}
+      </nav>
+      {menuNode}
+    </>
   );
 }

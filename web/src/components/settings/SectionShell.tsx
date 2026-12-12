@@ -18,10 +18,12 @@ export interface SectionShellProps {
   lead?: string;
   /** 当前是否被左栏选中。未选中的节隐藏，子组件也不挂载。 */
   active: boolean;
+  /** 这一节在左栏里的序号；只用于视觉定位，读屏不念它。 */
+  index?: number;
   children: ReactNode;
 }
 
-export function SectionShell({ id, title, lead, active, children }: SectionShellProps) {
+export function SectionShell({ id, title, lead, active, index, children }: SectionShellProps) {
   const headingId = `settings-${id}-title`;
   return (
     <section
@@ -34,6 +36,11 @@ export function SectionShell({ id, title, lead, active, children }: SectionShell
       hidden={!active}
     >
       <header className="settings-section-head">
+        {index === undefined ? null : (
+          <span className="settings-section-index" aria-hidden="true">
+            {String(index).padStart(2, '0')}
+          </span>
+        )}
         <h2 id={headingId}>{title}</h2>
         {lead === undefined ? null : <p className="settings-section-lead">{lead}</p>}
       </header>

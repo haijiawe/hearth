@@ -21,7 +21,7 @@
 //
 // 未选中的节不挂载子组件：这是从 DSH 的设置外壳学来的。以前九节全留在 DOM 里，
 // 打开设置会同时发 capabilities、doctor、index 三条读；现在只有当前节发请求。
-import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { Fragment, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { AgentEvolutionClient, captureToken } from '../../api/core/client';
 import { fetchHealth } from '../../api/control/health';
 import type { Health, WorkbenchInfo } from '../../api/core/types';
@@ -63,6 +63,7 @@ import { IndexSection } from './IndexSection';
 import { RuntimeSection } from './RuntimeSection';
 import '../../styles/panels/settings.css';
 import '../../styles/panels/settings-morrow.css';
+import '../../styles/panels/settings-refresh.css';
 import { setLocale, useLocale, t as ui } from '../../i18n';
 
 
@@ -161,12 +162,11 @@ const PROCESS_CHOICES: readonly ProcessChoice[] = [
 ];
 
 const SECTION_LINKS = [
-  { id: 'general', label: 'settings.section.general', glyph: '⚙' },
-  { id: 'models', label: 'settings.section.provider', glyph: '◇' },
-  { id: 'presets', label: 'settings.section.presets', glyph: '◈' },
-  { id: 'workbenches', label: 'settings.section.workbenches', glyph: '▦' },
-  { id: 'plugins', label: 'settings.section.plugins', glyph: '✦' },
-  { id: 'maintenance', label: 'settings.section.maintenance', glyph: '✚' },
+  { id: 'general', label: 'settings.section.general', glyph: '⚙', group: 'settings.nav.group.preferences' },
+  { id: 'models', label: 'settings.section.provider', glyph: '◇', group: 'settings.nav.group.configuration' },
+  { id: 'workbenches', label: 'settings.section.workbenches', glyph: '▦', group: 'settings.nav.group.configuration' },
+  { id: 'plugins', label: 'settings.section.plugins', glyph: '✦', group: 'settings.nav.group.configuration' },
+  { id: 'maintenance', label: 'settings.section.maintenance', glyph: '✚', group: 'settings.nav.group.runtime' },
 ] as const;
 
 type SectionId = (typeof SECTION_LINKS)[number]['id'];
@@ -278,7 +278,7 @@ export function SettingsPage({
   };
 
   useEffect(() => {
-    if (packs !== undefined || (activeSection !== 'workbenches' && activeSection !== 'presets')) return;
+    if (packs !== undefined || activeSection !== 'workbenches') return;
     let live = true;
     setCatalog((current) => ({ ...current, loading: true, error: null }));
     clientFor()
@@ -503,16 +503,25 @@ export function SettingsPage({
         onKeyDown={onDialogKeyDown}
       >
         <header className="settings-dialog-head">
-          <h1 id="settings-dialog-title">{ui('ui.7debf9cb03')}</h1>
-          <button
-            type="button"
-            className="settings-dialog-close"
-            aria-label={ui('close')}
-            data-testid="settings-close"
-            onClick={close}
-          >
-            <span aria-hidden="true">✕</span>
-          </button>
+          <div className="settings-dialog-title">
+            <span className="settings-dialog-eyebrow" aria-hidden="true">AGENT EVOLUTION</span>
+            <h1 id="settings-dialog-title">{ui('ui.7debf9cb03')}</h1>
+          </div>
+          <div className="settings-dialog-head-actions">
+            <span className="settings-dialog-status">
+              <span className="settings-dialog-status-dot" aria-hidden="true" />
+              {ui('settings.modal.autosave')}
+            </span>
+            <button
+              type="button"
+              className="settings-dialog-close"
+              aria-label={ui('close')}
+              data-testid="settings-close"
+              onClick={close}
+            >
+              <span aria-hidden="true">✕</span>
+            </button>
+          </div>
         </header>
 
         <div className="settings-dialog-body">
@@ -525,26 +534,39 @@ export function SettingsPage({
             ref={navRef}
             onKeyDown={onNavKeyDown}
           >
-            {SECTION_LINKS.map((link) => (
-              <button
-                key={link.id}
-                id={`settings-tab-${link.id}`}
-                type="button"
-                role="tab"
-                aria-selected={activeSection === link.id}
-                aria-controls={`settings-${link.id}`}
-                tabIndex={activeSection === link.id ? 0 : -1}
-                className="settings-nav-link"
-                data-testid={`settings-nav-${link.id}`}
-                data-section={link.id}
-                onClick={() => {
-                  setActiveSection(link.id);
-                }}
-              >
-                <span className="settings-nav-glyph" aria-hidden="true">{link.glyph}</span>
-                {ui(link.label)}
-              </button>
-            ))}
+            {SECTION_LINKS.map((link, index) => {
+              const previous = SECTION_LINKS[index - 1];
+              const startsGroup = previous === undefined || previous.group !== link.group;
+              return (
+                <Fragment key={link.id}>
+                  {startsGroup ? (
+                    <div className="settings-nav-group" role="presentation">
+                      {ui(link.group)}
+                    </div>
+                  ) : null}
+                  <button
+                    id={`settings-tab-${link.id}`}
+                    type="button"
+                    role="tab"
+                    aria-selected={activeSection === link.id}
+                    aria-controls={`settings-${link.id}`}
+                    tabIndex={activeSection === link.id ? 0 : -1}
+                    className="settings-nav-link"
+                    data-testid={`settings-nav-${link.id}`}
+                    data-section={link.id}
+                    onClick={() => {
+                      setActiveSection(link.id);
+                    }}
+                  >
+                    <span className="settings-nav-glyph" aria-hidden="true">{link.glyph}</span>
+                    <span className="settings-nav-label">{ui(link.label)}</span>
+                    <span className="settings-nav-index" aria-hidden="true">
+                      {String(index + 1).padStart(2, '0')}
+                    </span>
+                  </button>
+                </Fragment>
+              );
+            })}
             <div className="settings-nav-foot" aria-hidden="true">
               <span className={`settings-nav-foot-dot is-${state.preference}`} />
               <span>{ui(THEME_WORDS[state.preference])}</span>
@@ -554,6 +576,7 @@ export function SettingsPage({
           <div className="settings-panel" ref={panelRef}>
             <SectionShell
               id="general"
+              index={1}
               title={ui('settings.section.general')}
               lead={ui('settings.general.lead')}
               active={activeSection === 'general'}
@@ -922,6 +945,7 @@ export function SettingsPage({
 
             <SectionShell
               id="models"
+              index={2}
               title={ui('settings.section.provider')}
               lead={ui('settings.provider.lead')}
               active={activeSection === 'models'}
@@ -934,6 +958,9 @@ export function SettingsPage({
                 catalog={(provider, account) =>
                   clientFor().providerCatalog(provider, account)
                 }
+                catalogDraft={(request) =>
+                  clientFor().providerCatalogDraft(request)
+                }
                 onRetry={() => {
                   setProvidersSeq((value) => value + 1);
                 }}
@@ -941,21 +968,8 @@ export function SettingsPage({
             </SectionShell>
 
             <SectionShell
-              id="presets"
-              title={ui('settings.section.presets')}
-              lead={ui('settings.presets.lead')}
-              active={activeSection === 'presets'}
-            >
-              <AgentPresetsSection
-                packs={visiblePacks}
-                loading={shownPacksLoading}
-                error={shownPacksError}
-                onRetry={retryShownPacks}
-              />
-            </SectionShell>
-
-            <SectionShell
               id="workbenches"
+              index={3}
               title={ui('settings.section.workbenches')}
               lead={ui('settings.workbenches.lead')}
               active={activeSection === 'workbenches'}
@@ -1004,10 +1018,28 @@ export function SettingsPage({
               ) : (
                 <PacksList packs={visiblePacks} hidden={hiddenBuiltins} source={ui('ui.67a3a784ab')} />
               )}
+
+              <section
+                className="settings-general-block"
+                data-testid="settings-presets-section"
+                aria-labelledby="settings-presets-title"
+              >
+                <div className="settings-general-head">
+                  <h3 id="settings-presets-title">{ui('settings.section.presets')}</h3>
+                  <p>{ui('settings.presets.lead')}</p>
+                </div>
+                <AgentPresetsSection
+                  packs={visiblePacks}
+                  loading={shownPacksLoading}
+                  error={shownPacksError}
+                  onRetry={retryShownPacks}
+                />
+              </section>
             </SectionShell>
 
             <SectionShell
               id="plugins"
+              index={4}
               title={ui('settings.section.plugins')}
               lead={ui('settings.plugins.lead')}
               active={activeSection === 'plugins'}
@@ -1020,11 +1052,17 @@ export function SettingsPage({
                   setReportSeq((n) => n + 1);
                 }}
               />
-              <CapabilityAdmin client={clientFor()} />
+              <CapabilityAdmin
+                client={clientFor()}
+                onChanged={() => {
+                  setReportSeq((n) => n + 1);
+                }}
+              />
             </SectionShell>
 
             <SectionShell
               id="maintenance"
+              index={5}
               title={ui('settings.section.maintenance')}
               lead={ui('settings.maintenance.lead')}
               active={activeSection === 'maintenance'}

@@ -623,3 +623,1247 @@
     display: none;
   }
 }
+
+
+/* ---------- DSH InputBar body (2026-12) ----------
+ * 默认会话页真正可见的是这一层。几何照 DSH 的 InputBar.module.css：
+ * 卡片 28px 圆角、8px 顶部内边距、12px 间距；输入区 4px 8px 0 14px，
+ * 工具条 2px 8px 6px；+ 28px、权限/模型 28px、主按钮 34px 圆形。 */
+.morrow-root .mo-composer {
+  position: relative;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 712px;
+  margin: 0 auto;
+  gap: 12px;
+  padding: 8px 0 0;
+  border: 0;
+  border-radius: 28px;
+  background: var(--surface);
+  box-shadow:
+    0 0 0 0.5px color-mix(in srgb, var(--text) 10%, transparent),
+    0 4px 16px color-mix(in srgb, var(--text) 3%, transparent),
+    0 0 24px color-mix(in srgb, var(--text) 3%, transparent);
+}
+
+.morrow-root .mo-composer:focus-within {
+  border-color: transparent;
+  box-shadow:
+    0 0 0 0.5px color-mix(in srgb, var(--text) 10%, transparent),
+    0 4px 16px color-mix(in srgb, var(--text) 3%, transparent),
+    0 0 24px color-mix(in srgb, var(--text) 3%, transparent);
+}
+
+.morrow-root .mo-composer .composer-input {
+  /* 全局 .composer-input 有 flex:1；纵向卡片里它会把 flex-basis 压成 0，
+   * 高度只剩 min-height，自动增长失效。这里改成由内容撑高。 */
+  flex: 0 0 auto;
+  min-height: 36px;
+  max-height: 360px;
+  padding: 4px 8px 0 14px;
+  border: 0;
+  background: transparent;
+  font-size: var(--fs-md);
+  line-height: 24px;
+  resize: none;
+  overflow-y: hidden;
+}
+
+.morrow-root .mo-composer .composer-input::placeholder {
+  color: var(--text-3);
+}
+
+.morrow-root .mo-composer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: nowrap;
+  gap: 12px;
+  min-height: 34px;
+  padding: 2px 8px 6px;
+}
+
+.morrow-root .mo-composer-tools,
+.morrow-root .mo-composer-trailing {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.morrow-root .mo-composer-tools {
+  flex: 0 1 auto;
+}
+
+.morrow-root .mo-composer-trailing {
+  flex: 0 1 auto;
+  margin-left: auto;
+}
+
+.morrow-root .mo-composer-plus-wrap {
+  flex: none;
+}
+
+.morrow-root .mo-composer-plus {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface-inset);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.morrow-root .mo-composer-plus:hover:not(:disabled),
+.morrow-root .mo-composer-plus[aria-expanded='true'] {
+  background: var(--gold-dim);
+  color: var(--gold-bright);
+}
+
+.morrow-root .mo-composer-plus:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.morrow-root .mo-composer-permission {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  min-width: 0;
+  padding: 0 4px 0 8px;
+  border-radius: 8px;
+  color: var(--text-3);
+  font-size: 13px;
+  font-weight: var(--fw-medium);
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.morrow-root .mo-composer-permission > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.morrow-root .mo-composer-permission svg {
+  flex: none;
+}
+
+.morrow-root .mo-composer-plan-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  min-width: 34px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--gold-dim);
+  color: var(--gold-bright);
+  font-size: 13px;
+  font-weight: var(--fw-medium);
+  line-height: 20px;
+  cursor: pointer;
+}
+
+.morrow-root .mo-composer-plan-chip:hover {
+  background: color-mix(in srgb, var(--gold-dim), var(--gold) 8%);
+}
+
+.morrow-root .mo-composer-primary {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: #4176e6;
+  color: #fff;
+  cursor: pointer;
+  transition: opacity var(--dur-fast) ease, filter var(--dur-fast) ease;
+}
+
+.morrow-root .mo-composer-primary:hover:not(:disabled) {
+  filter: brightness(1.04);
+}
+
+.morrow-root .mo-composer-primary:disabled {
+  background: #4176e6;
+  color: #fff;
+  opacity: 0.4;
+  cursor: default;
+}
+
+.morrow-root .mo-composer-primary.is-stop {
+  background: #4176e6;
+  color: #fff;
+}
+
+.morrow-root .mo-composer-primary.is-stop:hover:not(:disabled) {
+  filter: brightness(1.04);
+}
+
+.morrow-root .mo-composer-primary[aria-busy='true']:disabled {
+  cursor: progress;
+}
+
+.morrow-root .mo-composer-spinner {
+  animation: mo-composer-sending 800ms linear infinite;
+}
+
+@keyframes mo-composer-sending {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .morrow-root .mo-composer-spinner { animation-duration: 2400ms; }
+}
+
+.morrow-root .mo-composer-static-model {
+  overflow: hidden;
+  max-width: 32ch;
+  color: var(--text-3);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 模型席：DSH 的 ModelSelect —— 28px 触发条，上面是 240px 的两级菜单。 */
+.morrow-root .mo-model-wrap {
+  position: relative;
+  min-width: 0;
+}
+
+.morrow-root .mo-model-trigger {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  max-width: 209px;
+  min-width: 0;
+  padding: 0 4px 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-3);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 20px;
+  cursor: pointer;
+}
+
+.morrow-root .mo-model-trigger:hover:not(:disabled),
+.morrow-root .mo-model-trigger[aria-expanded='true'] {
+  background: var(--surface-inset);
+}
+
+.morrow-root .mo-model-trigger:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.morrow-root .mo-model-trigger-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.morrow-root .mo-model-trigger-effort {
+  flex: none;
+  color: var(--text-3);
+}
+
+.morrow-root .mo-model-trigger svg {
+  flex: none;
+}
+
+.morrow-root .mo-model-spinner {
+  animation: mo-model-spin 800ms linear infinite;
+}
+
+@keyframes mo-model-spin {
+  to { transform: rotate(360deg); }
+}
+
+.morrow-root .mo-model-menu {
+  position: absolute;
+  z-index: 40;
+  right: 0;
+  bottom: calc(100% + 8px);
+  box-sizing: border-box;
+  width: 240px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--text) 14%, transparent);
+}
+
+.morrow-root .mo-model-root {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.morrow-root .mo-model-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 34px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.morrow-root .mo-model-cell:hover,
+.morrow-root .mo-model-cell:focus-visible {
+  background: var(--surface-inset);
+}
+
+.morrow-root .mo-model-cell-label {
+  flex: none;
+  color: var(--text-2);
+}
+
+.morrow-root .mo-model-cell-value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-3);
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.morrow-root .mo-model-cell svg {
+  flex: none;
+  color: var(--text-3);
+}
+
+.morrow-root .mo-model-pane {
+  display: flex;
+  flex-direction: column;
+  max-height: 320px;
+  overflow: auto;
+}
+
+.morrow-root .mo-model-search {
+  box-sizing: border-box;
+  width: 100%;
+  height: 30px;
+  margin: 0 0 4px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface-inset);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.morrow-root .mo-model-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 18px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.morrow-root .mo-model-option:hover:not(:disabled),
+.morrow-root .mo-model-option.is-current {
+  background: var(--surface-inset);
+}
+
+.morrow-root .mo-model-option:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.morrow-root .mo-model-option-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.morrow-root .mo-model-check {
+  display: inline-flex;
+  flex: none;
+  color: var(--gold-bright);
+}
+
+.morrow-root .mo-model-error {
+  margin: 2px 4px 4px;
+  color: var(--rust);
+  font-size: 12px;
+  line-height: 17px;
+}
+
+.morrow-root .mo-model-empty {
+  margin: 0;
+  padding: 8px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+/* + 打开的是 DSH 的命令面板：贴着卡片上沿、整张卡片宽，分「添加 / 指令」。 */
+.morrow-root .mo-command-menu {
+  position: absolute;
+  z-index: 30;
+  right: 8px;
+  bottom: calc(100% + 8px);
+  left: 8px;
+  box-sizing: border-box;
+  max-height: min(420px, 56vh);
+  padding: 4px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--text) 14%, transparent);
+}
+
+.morrow-root .mo-command-section {
+  padding: 6px 8px 3px;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.morrow-root .mo-command-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 18px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.morrow-root .mo-command-item:hover,
+.morrow-root .mo-command-item.is-on {
+  background: var(--surface-inset);
+}
+
+.morrow-root .mo-command-icon {
+  display: inline-flex;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--text-3);
+}
+
+.morrow-root .mo-command-name {
+  flex: none;
+  white-space: nowrap;
+}
+
+.morrow-root .mo-command-alias {
+  flex: none;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.morrow-root .mo-command-desc {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: 12px;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 斜杠面板沿用命令面板的宽度和行高。 */
+.morrow-root .mo-composer-popover {
+  position: absolute;
+  z-index: 30;
+  box-sizing: border-box;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--text) 14%, transparent);
+}
+
+.morrow-root .mo-composer-slash {
+  right: 8px;
+  bottom: calc(100% + 8px);
+  left: 8px;
+  min-width: 0;
+  max-width: none;
+}
+
+/* `@` 文件面板：与 DSH 一样贴着输入框上沿，按路径而不是按内容排序。 */
+.morrow-root .mo-composer-mention {
+  right: 8px;
+  bottom: calc(100% + 8px);
+  left: 8px;
+  max-height: 288px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.morrow-root .mo-composer-mention-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 8px 5px;
+  color: var(--text-3);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+}
+
+.morrow-root .mo-composer-mention-cap {
+  flex: none;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.morrow-root .mo-composer-mention-note {
+  padding: 10px 8px 12px;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.morrow-root .mo-composer-mention-item {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) minmax(0, 1.35fr);
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.morrow-root .mo-composer-mention-item:hover,
+.morrow-root .mo-composer-mention-item.is-active {
+  background: var(--surface-inset);
+}
+
+.morrow-root .mo-mention-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.morrow-root .mo-mention-glyph.is-dir {
+  color: var(--accent);
+}
+
+.morrow-root .mo-mention-name,
+.morrow-root .mo-mention-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.morrow-root .mo-mention-name {
+  font-weight: var(--fw-medium);
+}
+
+.morrow-root .mo-mention-path {
+  color: var(--text-3);
+  font-size: 11px;
+  text-align: right;
+}
+
+.morrow-root .mo-composer-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.morrow-root .mo-composer-menu-item:hover,
+.morrow-root .mo-composer-menu-item.is-active {
+  background: var(--surface-inset);
+}
+
+.morrow-root .mo-composer-menu-name {
+  flex: none;
+  font-size: 13px;
+  font-weight: var(--fw-medium);
+}
+
+.morrow-root .mo-composer-menu-desc {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: 12px;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 本机队列：一条条列出来，能删、能重试。 */
+.morrow-root .mo-composer-queue {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 8px;
+  padding: 6px 8px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  background: var(--surface-inset);
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.morrow-root .mo-composer-queue-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.morrow-root .mo-composer-queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.morrow-root .mo-composer-queue-list li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.morrow-root .mo-composer-queue-list li > span {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.morrow-root .mo-composer-queue-error {
+  margin: 0;
+  color: var(--rust);
+}
+
+.morrow-root .mo-composer-queue-error .link-button {
+  margin-left: 6px;
+}
+
+/* 附件条也收进卡片内边距，不贴边。 */
+.morrow-root .mo-composer-strip {
+  margin: 0 8px;
+}
+
+/* 拖拽文件时整张卡片变成投放区。 */
+.morrow-root .mo-composer-dropzone {
+  position: absolute;
+  z-index: 20;
+  inset: 6px;
+  display: grid;
+  place-items: center;
+  border: 1.5px dashed var(--gold);
+  border-radius: 24px;
+  background: color-mix(in srgb, var(--gold) 8%, var(--surface));
+  color: var(--gold-bright);
+  font-size: 12px;
+  pointer-events: none;
+}
+
+@media (max-width: 700px) {
+  .morrow-root .mo-composer {
+    max-width: none;
+  }
+
+  .morrow-root .mo-model-trigger {
+    max-width: 160px;
+  }
+
+  .morrow-root .mo-command-desc {
+    display: none;
+  }
+}
+
+@media (max-width: 430px) {
+  .morrow-root .mo-model-trigger {
+    max-width: 120px;
+  }
+
+  .morrow-root .mo-composer-permission > span {
+    max-width: 74px;
+  }
+}
+
+/* ---- DSH attachment rail and queue dock ------------------------------- */
+
+.morrow-root .mo-composer-stack {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 712px;
+  margin: 0 auto;
+}
+
+.morrow-root .mo-composer-stack .mo-composer {
+  max-width: none;
+  margin: 0;
+}
+
+.morrow-root .mo-composer.mo-composer--queued {
+  border-radius: 28px 28px 14px 14px;
+}
+
+.morrow-root .mo-attachment-rail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 2px 10px 0;
+}
+
+.morrow-root .mo-attachment-image {
+  position: relative;
+  width: 64px;
+  height: 52px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+}
+
+.morrow-root .mo-attachment-image img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.morrow-root .mo-attachment-remove {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, #000 58%, transparent);
+  color: #fff;
+  cursor: pointer;
+}
+
+.morrow-root .mo-attachment-remove svg {
+  width: 12px;
+  height: 12px;
+}
+
+.morrow-root .mo-attachment-remove:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.morrow-root .mo-attachment-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  height: 24px;
+  padding: 0 5px 0 7px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface-2);
+  font-size: 12px;
+}
+
+.morrow-root .mo-attachment-file > span:first-child {
+  max-width: 170px;
+}
+
+.morrow-root .mo-queue-dock {
+  width: 100%;
+  margin: -12px 0 0;
+  padding: 0 8px;
+  box-sizing: border-box;
+}
+
+.morrow-root .mo-queue-panel {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-bottom: 0;
+  border-radius: 14px 14px 0 0;
+  background: var(--surface);
+}
+
+.morrow-root .mo-queue-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 36px;
+  padding: 0 8px;
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.morrow-root .mo-queue-head:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+
+.morrow-root .mo-queue-head:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.morrow-root .mo-queue-head-icon,
+.morrow-root .mo-queue-lead {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-3);
+}
+
+.morrow-root .mo-queue-head-count {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.morrow-root .mo-queue-head-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-3);
+}
+
+.morrow-root .mo-queue-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0 2px 2px;
+  list-style: none;
+  max-height: 190px;
+  overflow-y: auto;
+}
+
+.morrow-root .mo-queue-list[hidden] {
+  display: none;
+}
+
+.morrow-root .mo-queue-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 3px 6px;
+  border-radius: 8px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.morrow-root .mo-queue-row:hover {
+  background: var(--surface-2);
+}
+
+.morrow-root .mo-queue-preview {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.morrow-root .mo-queue-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  flex: 0 0 auto;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.morrow-root .mo-queue-row:hover .mo-queue-actions,
+.morrow-root .mo-queue-row:focus-within .mo-queue-actions {
+  opacity: 1;
+}
+
+.morrow-root .mo-queue-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.morrow-root .mo-queue-action:hover:not(:disabled) {
+  background: var(--surface-3);
+  color: var(--text-1);
+}
+
+.morrow-root .mo-queue-action:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.morrow-root .mo-queue-editor {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.morrow-root .mo-queue-editor-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  background: var(--surface-2);
+  color: var(--text-1);
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+}
+
+.morrow-root .mo-queue-editor-input:focus {
+  border-color: var(--text-3);
+}
+
+.morrow-root .mo-queue-error {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  padding: 4px 10px 8px;
+  color: var(--rust);
+  font-size: 12px;
+}
+
+.morrow-root .mo-queue-error .link-button {
+  margin-left: auto;
+}
+
+@media (max-width: 700px) {
+  .morrow-root .mo-composer-stack {
+    max-width: none;
+  }
+}
+
+/* DSH hides the permission word when its container gets narrow and leaves the
+   glyph, the same trade it makes in `PermissionSelect.module.css`. */
+@media (max-width: 470px) {
+  .morrow-root .mo-composer-permission-label {
+    display: none;
+  }
+}
+
+@media (max-width: 430px) {
+  .morrow-root .mo-queue-actions {
+    opacity: 1;
+  }
+
+  .morrow-root .mo-queue-dock {
+    padding: 0 4px;
+  }
+}
+
+.morrow-root .mo-composer-permission-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.morrow-root button.mo-composer-permission {
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.morrow-root button.mo-composer-permission:hover {
+  background: color-mix(in srgb, var(--text-1) 8%, transparent);
+}
+
+.morrow-root .mo-composer-permission-label {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.morrow-root .mo-chevron {
+  flex: none;
+  transition: transform 0.15s ease;
+}
+
+.morrow-root .mo-composer-permission[aria-expanded='true'] .mo-chevron {
+  transform: rotate(180deg);
+}
+
+.morrow-root .mo-permission-menu {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 136px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 10px 30px color-mix(in srgb, #000 14%, transparent);
+}
+
+.morrow-root .mo-permission-value {
+  padding: 6px 8px;
+  color: var(--text-1);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.morrow-root .mo-permission-note {
+  margin: 2px 0 0;
+  padding: 0 8px 6px;
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.morrow-root .mo-permission-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.morrow-root .mo-permission-option {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 4px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.morrow-root .mo-permission-option:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text-1) 6%, transparent);
+}
+
+.morrow-root .mo-permission-option.is-current {
+  background: color-mix(in srgb, var(--text-1) 7%, transparent);
+  color: var(--text-1);
+}
+
+.morrow-root .mo-permission-option:disabled {
+  cursor: default;
+  opacity: 0.62;
+}
+
+.morrow-root .mo-permission-glyph {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-2);
+}
+
+.morrow-root .mo-permission-option-label {
+  min-width: 0;
+  color: inherit;
+  font-weight: 500;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.morrow-root .mo-permission-check {
+  display: inline-flex;
+  margin-left: auto;
+  color: #4176e6;
+}
+
+/* DSH's RiskConfirmation: a centred card, one acknowledgement checkbox, and
+   the confirm button disabled until it is ticked. */
+.morrow-root .mo-risk-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: color-mix(in srgb, #000 32%, transparent);
+}
+
+.morrow-root .mo-risk-dialog {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(420px, 100%);
+  padding: 18px 20px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: 0 20px 50px color-mix(in srgb, #000 24%, transparent);
+}
+
+.morrow-root .mo-risk-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.morrow-root .mo-risk-close:hover {
+  background: color-mix(in srgb, var(--text-1) 7%, transparent);
+  color: var(--text-1);
+}
+
+.morrow-root .mo-risk-title {
+  padding-right: 28px;
+  color: var(--text-1);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.morrow-root .mo-risk-description {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.morrow-root .mo-risk-ack {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.morrow-root .mo-risk-ack input {
+  margin: 2px 0 0;
+  accent-color: #4176e6;
+}
+
+.morrow-root .mo-risk-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.morrow-root .mo-risk-cancel,
+.morrow-root .mo-risk-confirm {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.morrow-root .mo-risk-cancel {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--text-2);
+}
+
+.morrow-root .mo-risk-confirm {
+  border: 1px solid transparent;
+  background: #4176e6;
+  color: #fff;
+}
+
+.morrow-root .mo-risk-confirm:disabled {
+  background: color-mix(in srgb, #4176e6 40%, transparent);
+  cursor: default;
+}

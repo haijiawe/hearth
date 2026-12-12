@@ -33,16 +33,41 @@ import type {
   MorrowShellModel,
   MorrowStatus,
 } from './types';
+import { permissionLabel, presetOf } from './approval';
+
+/** Normalize a workspace path for the containment test only. */
+function normalizedPath(value: string): string {
+  return value.replace(/\\/g, '/').replace(/\/+$/, '');
+}
+
+/**
+ * `presented.jsonl` does not record a session id, only the absolute path. A
+ * handoff belongs to this session when it is inside this session's workspace;
+ * remote rows keep their own host/workspace pair and are left to the viewer.
+ */
+function presentInWorkspace(path: string, workspace: string): boolean {
+  const target = normalizedPath(path);
+  const root = normalizedPath(workspace);
+  if (root === '') return true;
+  const windows = /^[A-Za-z]:\//.test(target) || target.startsWith('//');
+  const left = windows ? target.toLowerCase() : target;
+  const right = windows ? root.toLowerCase() : root;
+  return left === right || left.startsWith(`${right}/`);
+}
 
 /** 左栏一行：Agent Evolution 的会话摘要里能如实给出的字段。 */
 export interface AdapterSession {
   id: string;
   title: string;
   group: string;
+  /** Folder the session runs in; the sidebar's first-class navigation key. */
+  workspace?: string;
   /** 已归档：不再开始新工作，但仍然列在这里。 */
   archived?: boolean;
   /** 最近一次更新时间（毫秒）。Morrow 的左栏按它分成今天/昨天/更早。 */
   updatedAt?: number;
+  /** 已折叠进日志的回合数；0 且没有标题就是还没有提示词的空白会话。 */
+  turns?: number;
   /** 运行中的会话有金色呼吸点；等审批的变 rust 色。 */
   running?: boolean;
   attention?: boolean;
@@ -58,6 +83,19 @@ export interface AdapterInput {
   workspace: string;
   /** The session's starting pack; absent is a fact, not an empty string. */
   workbench?: string;
+  /**
+   * 这个会话的审批模式（`session/start.approve` 折出来的 id）。缺省表示日志没记，
+   * 这时不能拿界面的默认顶上去冒充事实。
+   */
+  approve?: string;
+  /** 这个会话的沙箱模式（`session/start.sandbox` + `sandbox/mode` 折出来的 id）。 */
+  sandbox?: string;
+  /** 进程提供的权限预设；来自 GET /api/permissions。 */
+  permissionPresets?: readonly import('../../api/core/protocol').PermissionPreset[];
+  /** 日志没记时进程的默认沙箱；来自同一个目录。 */
+  defaultSandbox?: string;
+  /** 日志没记时进程的默认审批；来自同一个目录。 */
+  defaultApprove?: string;
   model: string;
   version: string;
   sessions: readonly AdapterSession[];
@@ -106,6 +144,11 @@ function execGroup(rows: readonly ToolRow[]): MorrowMessage | null {
     id: row.key,
     label: row.tool,
     status: toolStatus(row),
+    ...(row.args === undefined ? {} : { args: row.args }),
+    ...(row.output === undefined ? {} : { output: row.output }),
+    ...(row.ok === undefined ? {} : { ok: row.ok }),
+    ...(row.durationMs === undefined ? {} : { durationMs: row.durationMs }),
+    ...(row.errorCode === undefined ? {} : { errorCode: row.errorCode }),
   }));
   const anyRunning = items.some((item) => item.status === 'running');
   const anyError = items.some((item) => item.status === 'error');
@@ -130,6 +173,12 @@ function execGroup(rows: readonly ToolRow[]): MorrowMessage | null {
 export function rowsToMessages(rows: readonly Row[]): MorrowMessage[] {
   const out: MorrowMessage[] = [];
   let pending: ToolRow[] = [];
+  // A turn divider is drawn at its start, but "branch here" needs the end row
+  // that closes it. Index the ends first so the divider can carry that seq.
+  const endByTurn = new Map<number, number>();
+  for (const row of rows) {
+    if (row.kind === 'turn' && row.phase === 'end') endByTurn.set(row.turn, row.seq);
+  }
   const flush = (): void => {
     if (pending.length === 0) return;
     const group = execGroup(pending);
@@ -144,7 +193,16 @@ export function rowsToMessages(rows: readonly Row[]): MorrowMessage[] {
     flush();
     if (row.kind === 'turn') {
       // 只画每轮的起点：结尾那条 turn/end 是本轮的收尾，画出来就是重复的分隔线。
-      if (row.phase === 'start') out.push({ kind: 'turn', id: row.key, turn: row.turn });
+      if (row.phase === 'start') {
+        const endSeq = endByTurn.get(row.turn);
+        out.push({
+          kind: 'turn',
+          id: row.key,
+          turn: row.turn,
+          ...(row.seq === undefined ? {} : { seq: row.seq }),
+          ...(endSeq === undefined ? {} : { endSeq }),
+        });
+      }
     } else if (row.kind === 'error') {
       out.push({
         kind: 'error',
@@ -153,7 +211,24 @@ export function rowsToMessages(rows: readonly Row[]): MorrowMessage[] {
         ...(row.retryable === true ? { retryable: true } : {}),
       });
     } else if (row.kind === 'user') {
-      out.push({ kind: 'user', id: row.key, text: row.text });
+      out.push({
+        kind: 'user',
+        id: row.key,
+        text: row.text,
+        seq: row.seq,
+        ...(row.attachmentItems === undefined
+          ? {}
+          : {
+              attachments: row.attachmentItems.map((attachment) => ({
+                ...(attachment.id === undefined ? {} : { id: attachment.id }),
+                kind: attachment.kind,
+                ...(attachment.name === undefined ? {} : { name: attachment.name }),
+                ...(attachment.path === undefined ? {} : { path: attachment.path }),
+                bytes: attachment.bytes,
+                ...(attachment.mediaType === undefined ? {} : { mediaType: attachment.mediaType }),
+              })),
+            }),
+      });
     } else if (row.kind === 'assistant') {
       // 思考与正文分开：思考不是答案，不能并进正文里冒充一段话。
       if (row.reasoning !== undefined && row.reasoning.trim() !== '') {
@@ -169,6 +244,7 @@ export function rowsToMessages(rows: readonly Row[]): MorrowMessage[] {
           kind: 'assistant',
           id: row.key,
           text: row.text,
+          seq: row.seq,
           ...(row.streaming ? { streaming: true } : {}),
         });
       }
@@ -205,7 +281,9 @@ function sessionsToNav(sessions: readonly AdapterSession[]): MorrowShellModel['s
       id: session.id,
       title: session.title === '' ? t('未命名') : session.title,
       group: session.group === '' ? '更早' : session.group,
+      ...(session.workspace === undefined ? {} : { workspace: session.workspace }),
       ...(session.title === '' ? { untitled: true } : {}),
+      ...(session.turns === 0 && session.title === '' && session.archived !== true ? { blank: true } : {}),
       ...(session.archived === true ? { archived: true } : {}),
       ...(session.running === true ? { running: true } : {}),
       ...(session.attention === true ? { attention: true } : {}),
@@ -379,6 +457,22 @@ function canvasFor(open: boolean, document: CanvasDoc | null): MorrowCanvasModel
   };
 }
 
+/**
+ * 权限预设：沙箱与审批一起决定当前是哪一档。日志没记时用进程默认；两处都
+ * 没有就报「未记录」，不写死一个「每次询问」冒充。
+ */
+function permissionState(input: AdapterInput): { value: string; label: string } {
+  const presets = input.permissionPresets ?? [];
+  if (presets.length === 0) {
+    return { value: '', label: t('morrow.composer.permission.unknown') };
+  }
+  const sandbox = (input.sandbox ?? '').trim() || (input.defaultSandbox ?? '').trim();
+  const approve = (input.approve ?? '').trim() || (input.defaultApprove ?? '').trim();
+  const value = presetOf(presets, sandbox, approve);
+  const preset = presets.find((option) => option.value === value);
+  return { value, label: permissionLabel(value, preset?.name ?? '') };
+}
+
 /** 纯函数：同样的输入产出同样的模型，所以测试不需要 DOM。 */
 export function adapt(input: AdapterInput): MorrowShellModel {
   const plan = latestPlan(input.rows);
@@ -387,12 +481,13 @@ export function adapt(input: AdapterInput): MorrowShellModel {
   const done = counts === null ? 0 : counts.completed;
   return {
     source: 'agent-evolution',
+    sessionId: input.sessionId,
     workspace: input.workspace,
     workbench: input.workbench ?? '',
     version: input.version,
     sessions: sessionsToNav(input.sessions),
     activeSessionId: input.sessionId,
-    title: input.title === '' ? '未命名会话' : input.title,
+    title: input.title === '' ? t('dyn.16abc19987') : input.title,
     status: adapterStatus(input),
     messages: rowsToMessages(input.rows),
     plan: plan === null ? null : { done, total },
@@ -407,7 +502,11 @@ export function adapt(input: AdapterInput): MorrowShellModel {
       // 模式：Agent Evolution 的会话有 plan 模式（输入 /plan 切），日志里没有单独字段时
       // 就报「默认」。这里不去猜，也不读 store —— 只映射日志能证明的事实。
       mode: '默认',
-      permission: '每次询问',
+      // 权限读沙箱+审批的组合，日志没记时退到进程默认；两边都没有就报
+      //「未记录」，不写死一个「每次询问」冒充。
+      permission: permissionState(input).label,
+      permissionValue: permissionState(input).value,
+      permissionOptions: input.permissionPresets ?? [],
     },
     canvas: canvasFor(input.canvasOpen, input.canvasDocument ?? null),
     goal: input.goal ?? null,
@@ -438,8 +537,14 @@ export interface LiveModel extends MorrowShellModel {
     attachments: readonly OutgoingAttachment[],
     plan: boolean,
   ): Promise<boolean>;
+  /** Append text to the running turn; false when nothing is running. */
+  steer(text: string): Promise<boolean>;
   stop(): Promise<boolean>;
   retryLastTurn(): Promise<boolean>;
+  /** Copy the log through a completed turn; the app navigates to the child. */
+  forkAt(seq: number): Promise<void>;
+  /** Record a like/dislike on one assistant message; true when persisted. */
+  recordFeedback(targetSeq: number, rating: 'like' | 'dislike'): Promise<boolean>;
   clearActionError(): void;
   toggleCanvas(): void;
   /** Live upstream catalogue for the running line, used by the model picker. */
@@ -452,6 +557,12 @@ export interface LiveModel extends MorrowShellModel {
   effortSupported: boolean;
   /** Change it for the next turn without a restart. */
   setEffort(level: string): Promise<ProviderEffortReply>;
+  /**
+   * Switch this session to a permission preset. Widening the sandbox needs
+   * `confirm` — the risk gate the UI showed — and the change applies from the
+   * next turn.
+   */
+  selectPermission(preset: string, confirm?: boolean): Promise<boolean>;
   /** 追加一条 session/renamed；返回服务端折叠后的标题，失败抛错。 */
   rename(id: string, title: string): Promise<string>;
   /** 追加一条 session/archived，并把左栏那一行标成已归档。 */
@@ -479,6 +590,15 @@ export function useAgentEvolutionModel(sessionId: string | null, version = ''): 
   // 画布文档：这份预览自己读一份（Workbench 是组件内部构造的 store，没有单例）。
   // 两条界面各读各的同一个文件是允许的：真相在磁盘上，不在谁的内存里。
   const [canvasDocument, setCanvasDocument] = useState<CanvasDoc | null>(null);
+  const [permissionCatalog, setPermissionCatalog] = useState<{
+    presets: readonly import('../../api/core/protocol').PermissionPreset[];
+    defaultSandbox: string;
+    defaultApprove: string;
+  }>({ presets: [], defaultSandbox: '', defaultApprove: '' });
+  // `GET /api/presents` is process-wide; keep only the rows whose local path is
+  // inside this session's workspace. That is the closest session scope the
+  // manifest actually records.
+  const [presents, setPresents] = useState<readonly MorrowPresent[]>([]);
   useEffect(() => {
     setModelOverride(null);
   }, [sessionId]);
@@ -522,6 +642,29 @@ export function useAgentEvolutionModel(sessionId: string | null, version = ''): 
       live = false;
     };
   }, [api, sessionId]);
+  // 权限预设：会话自己记的沙箱/审批在 state.session；进程提供的预设表在
+  // GET /api/permissions。两处都要，菜单才能既标出当前值、又只画这个进程
+  // 真的提供的预设。
+  useEffect(() => {
+    if (sessionId === null) return undefined;
+    let live = true;
+    api.permissions().then(
+      (report) => {
+        if (!live) return;
+        setPermissionCatalog({
+          presets: report.presets,
+          defaultSandbox: report.defaultSandbox,
+          defaultApprove: report.defaultApprove,
+        });
+      },
+      () => {
+        // 读不到就不画选项：菜单只解释当前值，不猜进程提供什么。
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [api, sessionId]);
   useEffect(() => {
     if (sessionId === null) return undefined;
     let live = true;
@@ -548,10 +691,12 @@ export function useAgentEvolutionModel(sessionId: string | null, version = ''): 
           page.sessions.map((session) => ({
             id: session.id,
             title: session.title ?? '',
-            // 分组按时间，不按 workspace —— 这是 Morrow 左栏的实际规则
-            // （features/shell.tsx::groupSessions），而 Agent Evolution 的摘要里正好有 updatedAt。
+            // 分组仍保留时间档，作为没有 workspace 的旧数据的回退；左栏在有
+            // workspace 时按文件夹分组，时间只留在每行的 meta 里。
             group: sessionGroup(session.updatedAt, Date.now()),
+            workspace: session.workspace ?? '',
             updatedAt: session.updatedAt,
+            turns: session.turns ?? 0,
             ...(session.status === 'running' ? { running: true } : {}),
             ...(session.archived === true ? { archived: true } : {}),
           })),
@@ -587,6 +732,46 @@ export function useAgentEvolutionModel(sessionId: string | null, version = ''): 
   const read = useCallback(() => (store === null ? null : store.getSnapshot()), [store]);
   const state = useSyncExternalStore(subscribe, read, read);
 
+  const sessionWorkspace = state?.session?.workspace ?? '';
+  useEffect(() => {
+    // `/api/presents` is a process-wide manifest with no session id. Until the
+    // session's workspace is known, filtering is impossible and showing the raw
+    // list would leak other sessions' handoffs into this one.
+    if (sessionId === null || sessionWorkspace === '') {
+      setPresents([]);
+      return undefined;
+    }
+    let live = true;
+    setPresents([]);
+    api.presents().then(
+      (report) => {
+        if (!live) return;
+        setPresents(
+          report.presents
+            .filter((item) =>
+              item.remote !== undefined
+              || presentInWorkspace(item.path, sessionWorkspace),
+            )
+            .map((item) => ({
+              ts: item.ts,
+              path: item.path,
+              size: item.size,
+              description: item.description,
+              ...(item.remote === undefined ? {} : { remote: item.remote }),
+            })),
+        );
+      },
+      () => {
+        // A failed manifest is not an empty delivery: leave the list empty but
+        // let the run page's own delivery report carry its error banner.
+        if (live) setPresents([]);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [api, sessionId, sessionWorkspace]);
+
   if (store === null || state === null || sessionId === null) return null;
   const base = adapt({
     sessionId,
@@ -597,6 +782,11 @@ export function useAgentEvolutionModel(sessionId: string | null, version = ''): 
     title: state.session?.title ?? '',
     workspace: state.session?.workspace ?? '',
     workbench: state.session?.workbench ?? '',
+    approve: state.session?.approve ?? '',
+    sandbox: state.session?.sandbox ?? '',
+    permissionPresets: permissionCatalog.presets,
+    defaultSandbox: permissionCatalog.defaultSandbox,
+    defaultApprove: permissionCatalog.defaultApprove,
     model: modelOverride ?? state.session?.model ?? '',
     version,
     sessions: nav,
@@ -605,6 +795,7 @@ export function useAgentEvolutionModel(sessionId: string | null, version = ''): 
     turnChanges: state.turnChanges,
     agentWrite: state.agentWrite,
     toolNames: state.toolNames,
+    presents,
   });
   return {
     ...base,
@@ -615,8 +806,15 @@ export function useAgentEvolutionModel(sessionId: string | null, version = ''): 
     send: (text: string) => store.sendMessage(text, [], false),
     sendMessage: (text: string, attachments: readonly OutgoingAttachment[], plan: boolean) =>
       store.sendMessage(text, attachments, plan),
+    steer: (text: string) => store.steerTurn(text),
     stop: () => store.cancelTurn(),
     retryLastTurn: () => store.retryLastTurn(),
+    forkAt: (seq: number) => store.forkAt(seq),
+    recordFeedback: (targetSeq: number, rating: 'like' | 'dislike') =>
+      api.recordFeedback(sessionId, targetSeq, rating).then(
+        () => true,
+        () => false,
+      ),
     clearActionError: () => store.clearActionError(),
     modelCatalog: () => api.providerCatalog('', ''),
     effort,
@@ -626,6 +824,7 @@ export function useAgentEvolutionModel(sessionId: string | null, version = ''): 
         setEffortState(reply.effort);
         return reply;
       }),
+    selectPermission: (preset: string, confirm = false) => store.setPermission(preset, confirm),
     selectModel: (model: string) =>
       api.selectModel(model).then((reply) => {
         if (reply.model !== '') setModelOverride(reply.model);

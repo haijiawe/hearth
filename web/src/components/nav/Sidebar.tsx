@@ -30,6 +30,8 @@ export interface SidebarProps {
   error: string | null;
   onOpen: (id: string) => void;
   onNew: () => void;
+  /** Start the next conversation in one folder, not in the global chip. */
+  onNewInWorkspace?: (workspace: string) => void;
   onSettings: () => void;
   onRetry: () => void;
   version: string;
@@ -690,6 +692,20 @@ export function Sidebar(props: SidebarProps) {
                     和这一列的线条图标不是一套。 */}
                 <span className="nav-folder" aria-hidden="true" />
                 <span className="nav-group-name">{workspaceName(group.workspace) || ui('dyn.2a5a3f2383')}</span>
+                {!collapsed && props.onNewInWorkspace !== undefined && group.workspace !== '' && (
+                  <button
+                    type="button"
+                    className="nav-group-new"
+                    data-testid="nav-group-new"
+                    title={ui('在这个文件夹新建对话')}
+                    aria-label={ui('在 {v1} 新建对话', {
+                      v1: workspaceName(group.workspace) || group.workspace,
+                    })}
+                    onClick={() => props.onNewInWorkspace?.(group.workspace)}
+                  >
+                    +
+                  </button>
+                )}
               </h2>
               <ul className="nav-list">{group.sessions.map(renderRow)}</ul>
             </section>

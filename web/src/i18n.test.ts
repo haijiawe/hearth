@@ -41,7 +41,7 @@ describe('i18n table', () => {
       expect(t('morrow.sidebar.teams.one', { v1: '1' })).toBe('1 board');
       expect(t('morrow.sidebar.teams.many', { v1: '2' })).toBe('2 boards');
       expect(t('morrow.status.live')).toBe('Connected');
-      expect(t('morrow.composer.send')).toBe('Send');
+      expect(t('morrow.composer.send')).toBe('Send message');
       await setLocale('zh');
       expect(t('morrow.preview.title')).toBe('Morrow 预览');
       expect(t('morrow.sidebar.teams.one', { v1: '1' })).toBe('1 块');

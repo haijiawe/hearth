@@ -22,6 +22,63 @@ export interface ProviderLine {
   auth: string;
   active: boolean;
   accounts: ProviderAccount[];
+  /** True for an operator-defined platform, not a compiled-in line. */
+  custom?: boolean;
+  /** Models declared by a custom platform; empty for built-in lines. */
+  models?: string[];
+  /** Environment variable the custom platform references, if any. */
+  apiKeyEnv?: string;
+}
+
+/** One model on an operator-defined platform. */
+export interface CustomProviderModel {
+  id: string;
+  name: string;
+}
+
+/** A platform defined in `config.json`, never carrying its key. */
+export interface CustomProvider {
+  id: string;
+  label: string;
+  api: string;
+  baseUrl: string;
+  apiKeyEnv: string;
+  models: CustomProviderModel[];
+  active: boolean;
+  /** The model the running config asks for; empty when this row is inactive. */
+  activeModel?: string;
+  /** `token-file`, `environment`, `global-environment` or `missing`. */
+  credential: string;
+}
+
+/** The write shape for creating or updating one custom platform. */
+export interface CustomProviderRequest {
+  id: string;
+  label: string;
+  api: string;
+  baseUrl: string;
+  apiKeyEnv: string;
+  models: CustomProviderModel[];
+}
+
+/**
+ * The draft shape for "fetch models" in a form that has not been saved yet.
+ * The key is request-only; the server never echoes it and never writes it to
+ * `config.json`.
+ */
+export interface ProviderCatalogDraftRequest {
+  provider: string;
+  api: string;
+  baseUrl: string;
+  apiKeyEnv: string;
+  key: string;
+}
+
+/** The list returned by `GET/POST /api/providers/custom`. */
+export interface CustomProvidersReply {
+  providers: CustomProvider[];
+  restartRequired: boolean;
+  message: string;
 }
 
 /** One ordered fallback route. */
@@ -234,6 +291,11 @@ function lines(value: unknown): ProviderLine[] {
       auth: text(row.auth),
       active: row.active === true,
       accounts: accounts(row.accounts),
+      custom: row.custom === true,
+      models: Array.isArray(row.models)
+        ? row.models.filter((model): model is string => typeof model === 'string')
+        : [],
+      apiKeyEnv: text(row.apiKeyEnv),
     });
   }
   return out;
@@ -328,6 +390,52 @@ export function parseProviderProbe(value: unknown): ProviderProbe {
     model: text(body.model),
     status: typeof body.status === 'number' ? body.status : 0,
     latencyMs: number,
+    message: text(body.message),
+  };
+}
+
+function customModels(value: unknown): CustomProviderModel[] {
+  if (!Array.isArray(value)) return [];
+  const out: CustomProviderModel[] = [];
+  for (const raw of value) {
+    if (typeof raw !== 'object' || raw === null) continue;
+    const row = raw as Record<string, unknown>;
+    const id = text(row.id).trim();
+    if (id === '') continue;
+    out.push({ id, name: text(row.name).trim() });
+  }
+  return out;
+}
+
+function customProvider(value: unknown): CustomProvider | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const row = value as Record<string, unknown>;
+  const id = text(row.id).trim();
+  if (id === '') return null;
+  return {
+    id,
+    label: text(row.label),
+    api: text(row.api),
+    baseUrl: text(row.baseUrl),
+    apiKeyEnv: text(row.apiKeyEnv),
+    models: customModels(row.models),
+    active: row.active === true,
+    activeModel: text(row.activeModel),
+    credential: text(row.credential),
+  };
+}
+
+/** Decode the custom-platform list; unknown rows are skipped, not fatal. */
+export function parseCustomProviders(value: unknown): CustomProvidersReply {
+  const body = typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+  const providers = Array.isArray(body.providers)
+    ? body.providers
+        .map(customProvider)
+        .filter((provider): provider is CustomProvider => provider !== null)
+    : [];
+  return {
+    providers,
+    restartRequired: body.restartRequired === true,
     message: text(body.message),
   };
 }

@@ -186,13 +186,50 @@
 }
 
 .morrow-root .mo-exec-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
   min-width: 0;
   color: var(--text-3);
   font-size: var(--agent-evolution-font-size-text, var(--fs-sm-plus));
-  transition: color var(--dur-fast) ease;
+}
+
+.morrow-root .mo-exec-item-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 4px 2px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: color var(--dur-fast) ease, background var(--dur-fast) ease;
+}
+
+.morrow-root .mo-exec-item-head:disabled {
+  cursor: default;
+}
+
+.morrow-root .mo-exec-item-name {
+  flex: 1;
+  min-width: 0;
+}
+
+.morrow-root .mo-exec-item-time {
+  flex: none;
+  color: var(--text-3);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.morrow-root .mo-exec-item-chevron {
+  flex: none;
+  width: 12px;
+  color: var(--text-3);
+  font-size: 12px;
+  text-align: center;
 }
 
 /* 跑完/失败的那一行在正文里要能一眼分清。
@@ -201,8 +238,58 @@
   box-shadow: 0 0 0 2px var(--rust-dim);
 }
 
-.morrow-root .mo-exec-item:hover {
+.morrow-root .mo-exec-item-head:hover {
   color: var(--text-2);
+  background: var(--surface-inset);
+}
+
+.morrow-root .mo-exec-detail {
+  margin: 2px 0 8px 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface-inset);
+}
+
+.morrow-root .mo-exec-section {
+  min-width: 0;
+}
+
+.morrow-root .mo-exec-section + .mo-exec-section {
+  margin-top: 8px;
+}
+
+.morrow-root .mo-exec-section-label {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--text-3);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.morrow-root .mo-exec-pre {
+  box-sizing: border-box;
+  max-height: 220px;
+  margin: 0;
+  overflow: auto;
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.morrow-root .mo-exec-error-code,
+.morrow-root .mo-exec-empty {
+  margin: 0;
+  color: var(--rust);
+  font-size: 11px;
+}
+
+.morrow-root .mo-exec-empty {
+  color: var(--text-3);
 }
 
 .morrow-root .mo-plan-bar {
@@ -298,6 +385,44 @@
   color: var(--text);
 }
 
+/* A path in prose is an affordance, not decoration: it opens the file at the
+ * line named after the colon. The underline stays quiet until hover so a
+ * paragraph full of paths does not read as a link farm. */
+.morrow-root .mo-inline-file {
+  display: inline;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent, var(--mauve));
+  font: inherit;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.morrow-root .mo-inline-file-code {
+  padding: 1px 4px;
+  border-radius: var(--r-xs);
+  background: var(--code-bg);
+  font-family: var(--font-code);
+  font-size: 0.92em;
+  color: var(--text);
+  text-decoration-color: color-mix(in srgb, var(--accent, var(--mauve)) 55%, transparent);
+}
+
+.morrow-root .mo-inline-file:hover {
+  color: var(--accent, var(--mauve));
+  text-decoration-thickness: 2px;
+}
+
+.morrow-root .mo-inline-file:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: 2px;
+  border-radius: var(--r-xs);
+}
+
 /* ── 思考行：折叠成一行，展开见内容 ── */
 .morrow-root .mo-thinking-head {
   display: flex;
@@ -382,6 +507,38 @@
   letter-spacing: 0.04em;
 }
 
+.morrow-root .mo-turn-changes {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-2, transparent);
+  font-family: var(--font-code);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+
+.morrow-root .mo-turn-changes:hover {
+  border-color: var(--line-strong);
+  background: var(--code-bg);
+}
+
+.morrow-root .mo-turn-changes:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: 2px;
+}
+
+.morrow-root .mo-turn-added {
+  color: var(--sage, #7f9f7a);
+}
+
+.morrow-root .mo-turn-removed {
+  color: var(--rust, #a35f4a);
+}
+
 .morrow-root .mo-msg-error {
   display: flex;
   align-items: flex-start;
@@ -415,4 +572,194 @@
   color: var(--rust);
   font-size: var(--fs-xs);
   white-space: nowrap;
+}
+
+/* ---------- 历史附件：用户气泡下的画廊 ---------- */
+
+.morrow-root .mo-attachment-gallery {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  max-width: 78%;
+  margin-top: 6px;
+}
+
+.morrow-root .mo-gallery-image {
+  position: relative;
+  box-sizing: border-box;
+  width: 76px;
+  height: 76px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-inset);
+  cursor: zoom-in;
+}
+
+.morrow-root .mo-gallery-image:disabled {
+  cursor: default;
+}
+
+.morrow-root .mo-gallery-image img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.morrow-root .mo-gallery-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 6px;
+  color: var(--text-3);
+  font-size: 10px;
+  line-height: 1.35;
+  text-align: center;
+}
+
+.morrow-root .mo-gallery-placeholder[data-failed='true'] {
+  color: var(--rust);
+}
+
+.morrow-root .mo-gallery-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface-inset);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.morrow-root .mo-gallery-file:disabled {
+  cursor: default;
+}
+
+.morrow-root .mo-gallery-file-kind {
+  flex: none;
+  color: var(--text-3);
+  font-size: 9px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.morrow-root .mo-gallery-file-name {
+  min-width: 0;
+}
+
+.morrow-root .mo-gallery-file-size {
+  flex: none;
+  color: var(--text-3);
+  font-size: 10px;
+}
+
+.morrow-root .mo-lightbox {
+  position: fixed;
+  z-index: 1200;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 40px;
+  background: rgb(0 0 0 / 78%);
+  cursor: zoom-out;
+}
+
+.morrow-root .mo-lightbox img {
+  max-width: min(92vw, 1400px);
+  max-height: 88vh;
+  border-radius: 8px;
+  box-shadow: 0 24px 64px rgb(0 0 0 / 45%);
+  object-fit: contain;
+}
+
+.morrow-root .mo-lightbox-close {
+  position: absolute;
+  top: 18px;
+  right: 22px;
+  width: 34px;
+  height: 34px;
+  border: 1px solid rgb(255 255 255 / 24%);
+  border-radius: 999px;
+  background: rgb(0 0 0 / 35%);
+  color: #fff;
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.morrow-root .mo-message-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-top: 6px;
+  min-height: 22px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.morrow-root .mo-msg-assistant:hover .mo-message-actions,
+.morrow-root .mo-message-actions:focus-within {
+  opacity: 1;
+}
+
+.morrow-root .mo-message-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mo-muted, #8b8b8b);
+  cursor: pointer;
+}
+
+.morrow-root .mo-message-action:hover:not(:disabled),
+.morrow-root .mo-message-action.is-on {
+  background: var(--mo-hover, rgba(127, 127, 127, 0.12));
+  color: var(--mo-fg, currentColor);
+}
+
+.morrow-root .mo-message-action:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.morrow-root .mo-message-action-error {
+  margin-left: 6px;
+  color: var(--mo-danger, #d14343);
+  font-size: 11px;
+}
+
+.morrow-root .mo-turn-branch {
+  border: 0;
+  background: transparent;
+  color: var(--mo-muted, #8b8b8b);
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.morrow-root .mo-turn-branch:hover:not(:disabled) {
+  background: var(--mo-hover, rgba(127, 127, 127, 0.12));
+  color: var(--mo-fg, currentColor);
+}
+
+.morrow-root .mo-turn-branch:disabled {
+  cursor: default;
+  opacity: 0.65;
 }

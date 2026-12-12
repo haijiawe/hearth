@@ -51,7 +51,7 @@ function report(overrides: Partial<ProviderReport> = {}): ProviderReport {
         endpoint: 'open.bigmodel.cn',
         auth: 'api-key',
         active: false,
-        accounts: [],
+        accounts: [{ id: '', label: '默认', active: false }],
       },
     ],
     note: 'snapshot',
@@ -120,6 +120,21 @@ function writer(overrides: Partial<ProviderWriter> = {}): ProviderWriter {
       restartRequired: true,
       message: 'saved; restart',
     })),
+    customProviders: vi.fn(async () => ({
+      providers: [],
+      restartRequired: true,
+      message: 'loaded',
+    })),
+    saveCustomProvider: vi.fn(async () => ({
+      providers: [],
+      restartRequired: true,
+      message: 'saved',
+    })),
+    deleteCustomProvider: vi.fn(async () => ({
+      providers: [],
+      restartRequired: true,
+      message: 'deleted',
+    })),
     ...overrides,
   };
 }
@@ -175,6 +190,14 @@ describe('ProviderSection', () => {
     const body = text(live.container);
     expect(body).toContain('内置线路');
     expect(body).toContain('当前');
+    const activeCard = live.container.querySelector(
+      '[data-testid="settings-provider-line-anthropic"]',
+    );
+    expect(activeCard?.classList.contains('is-active')).toBe(true);
+    expect(activeCard?.querySelector('.settings-provider-line-facts')?.textContent).toContain(
+      'api.anthropic.com',
+    );
+    expect(live.container.querySelector('.settings-provider-block .settings-list')).toBeNull();
     const button = live.container.querySelector<HTMLButtonElement>(
       '[data-testid="settings-provider-switch-glm-coding-plan-key"]',
     );
@@ -202,14 +225,22 @@ describe('ProviderSection', () => {
         onRetry={() => undefined}
       />,
     );
+    const configure = live.container.querySelector<HTMLButtonElement>(
+      '[data-testid="settings-provider-configure-glm-coding-plan-key"]',
+    );
+    expect(configure).not.toBeNull();
+    interact(() => {
+      configure?.click();
+    });
+    await flush();
     const input = live.container.querySelector<HTMLInputElement>(
-      '[data-testid="settings-provider-key"]',
+      '[data-testid="settings-provider-setup-key"]',
     );
     expect(input).not.toBeNull();
     if (input === null) return;
     typeInto(input, 'sk-test-secret');
     const submit = live.container.querySelector<HTMLButtonElement>(
-      '[data-testid="settings-provider-key-submit"]',
+      '[data-testid="settings-provider-setup-save"]',
     );
     expect(submit).not.toBeNull();
     interact(() => {
@@ -222,7 +253,6 @@ describe('ProviderSection', () => {
       'claude-sonnet-4',
       '',
     );
-    expect(input.value).toBe('');
     expect(text(live.container)).not.toContain('sk-test-secret');
     expect(text(live.container)).toContain('key written; restart');
   });
@@ -274,20 +304,28 @@ describe('ProviderSection', () => {
     await flush();
     expect(api.selectProvider).toHaveBeenCalledWith('anthropic', 'claude-sonnet-4', 'work');
 
-    const keyAccount = live.container.querySelector<HTMLInputElement>(
-      '[data-testid="settings-provider-key-account"]',
+    interact(() => {
+      live?.container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="settings-provider-configure-glm-coding-plan-key"]',
+        )
+        ?.click();
+    });
+    await flush();
+    const keyAccount = live?.container.querySelector<HTMLInputElement>(
+      '[data-testid="settings-provider-setup-account"]',
     );
-    const key = live.container.querySelector<HTMLInputElement>(
-      '[data-testid="settings-provider-key"]',
+    const key = live?.container.querySelector<HTMLInputElement>(
+      '[data-testid="settings-provider-setup-key"]',
     );
     expect(keyAccount).not.toBeNull();
     expect(key).not.toBeNull();
-    if (keyAccount === null || key === null) return;
+    if (keyAccount === null || key === undefined || key === null) return;
     typeInto(keyAccount, 'team-b');
     typeInto(key, 'sk-account-key');
     interact(() => {
       live?.container
-        .querySelector<HTMLButtonElement>('[data-testid="settings-provider-key-submit"]')
+        .querySelector<HTMLButtonElement>('[data-testid="settings-provider-setup-save"]')
         ?.click();
     });
     await flush();
@@ -525,6 +563,13 @@ describe('ProviderSection', () => {
     expect(temperature?.value).toBe('0.2');
     expect(maxOutput?.value).toBe('1024');
     expect(reasoning?.disabled).toBe(false);
+    expect(reasoning?.closest('label')?.querySelector('span')?.textContent).toBe(
+      'Reasoning effort',
+    );
+    const reasoningLabels = Array.from(reasoning?.options ?? []).map((option) => option.textContent);
+    expect(reasoningLabels).toEqual(
+      expect.arrayContaining(['Provider default', 'Minimal', 'Low', 'Medium', 'High']),
+    );
     expect(Array.from(reasoning?.options ?? []).map((option) => option.value)).toEqual([
       '',
       'low',
@@ -642,5 +687,401 @@ describe('ProviderSection', () => {
       'high',
     ]);
     expect(text(live.container)).toContain('标准档位');
+  });
+
+  it('shows custom platforms as cards and activates one with its first model', async () => {
+    const api = writer({
+      customProviders: vi.fn(async () => ({
+        providers: [
+          {
+            id: 'company-gateway',
+            label: '公司网关',
+            api: 'openai',
+            baseUrl: 'https://gateway.example.com/v1',
+            apiKeyEnv: '',
+            models: [
+              { id: 'deepseek-chat', name: 'DeepSeek Chat' },
+              { id: 'deepseek-reasoner', name: '' },
+            ],
+            active: false,
+            credential: 'missing',
+          },
+        ],
+        restartRequired: true,
+        message: 'loaded',
+      })),
+    });
+    live = mount(
+      <ProviderSection
+        report={report()}
+        loading={false}
+        error={null}
+        onRetry={() => undefined}
+        writer={api}
+      />,
+    );
+    await flush();
+
+    const card = live.container.querySelector('[data-testid="settings-custom-card-company-gateway"]');
+    expect(card).not.toBeNull();
+    expect(card?.textContent).toContain('公司网关');
+    expect(card?.textContent).toContain('deepseek-chat');
+    expect(card?.textContent).toContain('未发现凭据');
+
+    const activate = live.container.querySelector<HTMLButtonElement>(
+      '[data-testid="settings-custom-activate-company-gateway"]',
+    );
+    interact(() => {
+      activate?.click();
+    });
+    await flush();
+    expect(api.selectProvider).toHaveBeenCalledWith('company-gateway', 'deepseek-chat', '');
+
+    const second = live.container.querySelector<HTMLButtonElement>(
+      '[data-testid="settings-custom-model-company-gateway-deepseek-reasoner"]',
+    );
+    expect(second).not.toBeNull();
+    interact(() => {
+      second?.click();
+    });
+    await flush();
+    expect(api.selectProvider).toHaveBeenLastCalledWith(
+      'company-gateway',
+      'deepseek-reasoner',
+      '',
+    );
+
+    const probe = live.container.querySelector<HTMLButtonElement>(
+      '[data-testid="settings-custom-probe-company-gateway"]',
+    );
+    expect(probe).not.toBeNull();
+    interact(() => {
+      probe?.click();
+    });
+    await flush();
+    expect(api.probeProvider).toHaveBeenCalledWith('company-gateway', 'deepseek-chat', '');
+    expect(text(live.container)).toContain('线路已响应');
+    expect(text(live.container)).toContain('HTTP 200');
+  });
+
+  it('hot-switches a model on the active custom platform without re-selecting the line', async () => {
+    const api = writer({
+      customProviders: vi.fn(async () => ({
+        providers: [
+          {
+            id: 'company-gateway',
+            label: '公司网关',
+            api: 'openai',
+            baseUrl: 'https://gateway.example.com/v1',
+            apiKeyEnv: '',
+            models: [
+              { id: 'deepseek-chat', name: 'DeepSeek Chat' },
+              { id: 'deepseek-reasoner', name: '' },
+            ],
+            active: true,
+            activeModel: 'deepseek-chat',
+            credential: 'token-file',
+          },
+        ],
+        restartRequired: true,
+        message: 'loaded',
+      })),
+    });
+    live = mount(
+      <ProviderSection
+        report={report()}
+        loading={false}
+        error={null}
+        onRetry={() => undefined}
+        writer={api}
+      />,
+    );
+    await flush();
+
+    const chat = live.container.querySelector<HTMLButtonElement>(
+      '[data-testid="settings-custom-model-company-gateway-deepseek-chat"]',
+    );
+    const reasoner = live.container.querySelector<HTMLButtonElement>(
+      '[data-testid="settings-custom-model-company-gateway-deepseek-reasoner"]',
+    );
+    expect(chat?.getAttribute('aria-pressed')).toBe('true');
+    expect(reasoner?.getAttribute('aria-pressed')).toBe('false');
+
+    interact(() => {
+      reasoner?.click();
+    });
+    await flush();
+    expect(api.selectModel).toHaveBeenCalledWith('deepseek-reasoner');
+    expect(api.selectProvider).not.toHaveBeenCalled();
+  });
+
+  it('fetches models from an unsaved custom form and only writes after save', async () => {
+    const api = writer();
+    const catalogDraft = vi.fn(async () => ({
+      ok: true,
+      provider: 'company-gateway',
+      account: '',
+      status: 200,
+      latencyMs: 7,
+      models: [
+        {
+          id: 'deepseek-chat',
+          name: 'DeepSeek Chat',
+          contextWindowTokens: 128000,
+          maxOutputTokens: 8192,
+          reasoning: false,
+          reasoningEfforts: [],
+          capabilities: ['tools'],
+          configured: false,
+        },
+        {
+          id: 'deepseek-reasoner',
+          name: 'DeepSeek Reasoner',
+          contextWindowTokens: 128000,
+          maxOutputTokens: 8192,
+          reasoning: true,
+          reasoningEfforts: ['low', 'high'],
+          capabilities: ['tools'],
+          configured: false,
+        },
+      ],
+      truncated: false,
+      message: '已从上游获取 2 个模型',
+    }));
+    live = mount(
+      <ProviderSection
+        report={report()}
+        loading={false}
+        error={null}
+        onRetry={() => undefined}
+        writer={api}
+        catalogDraft={catalogDraft}
+      />,
+    );
+    await flush();
+    interact(() => {
+      live?.container
+        .querySelector<HTMLButtonElement>('[data-testid="settings-custom-add"]')
+        ?.click();
+    });
+    await flush();
+    expect(live.container.querySelectorAll('.settings-model-tab')).toHaveLength(2);
+    const keyField = live.container.querySelector<HTMLInputElement>(
+      '[data-testid="settings-custom-key"]',
+    )!;
+    expect(keyField.type).toBe('password');
+    interact(() => {
+      live?.container
+        .querySelector<HTMLButtonElement>('[data-testid="settings-custom-key-toggle"]')
+        ?.click();
+    });
+    expect(keyField.type).toBe('text');
+    typeInto(
+      live.container.querySelector<HTMLInputElement>('[data-testid="settings-custom-id"]')!,
+      'company-gateway',
+    );
+    typeInto(
+      live.container.querySelector<HTMLInputElement>('[data-testid="settings-custom-label"]')!,
+      '公司网关',
+    );
+    typeInto(
+      live.container.querySelector<HTMLInputElement>('[data-testid="settings-custom-base-url"]')!,
+      'https://gateway.example.com/v1',
+    );
+    typeInto(
+      live.container.querySelector<HTMLInputElement>('[data-testid="settings-custom-key"]')!,
+      'sk-draft-only',
+    );
+    interact(() => {
+      live?.container
+        .querySelector<HTMLButtonElement>('[data-testid="settings-custom-discover"]')
+        ?.click();
+    });
+    await flush();
+
+    expect(catalogDraft).toHaveBeenCalledWith({
+      provider: 'company-gateway',
+      api: 'openai',
+      baseUrl: 'https://gateway.example.com/v1',
+      apiKeyEnv: '',
+      key: 'sk-draft-only',
+    });
+    expect(api.saveCustomProvider).not.toHaveBeenCalled();
+    const picker = document.querySelector('[data-testid="settings-model-picker"]');
+    expect(picker).not.toBeNull();
+    interact(() => {
+      picker
+        ?.querySelector<HTMLInputElement>(
+          '[data-testid="settings-model-picker-row-deepseek-reasoner"] input',
+        )
+        ?.click();
+    });
+    interact(() => {
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-model-picker-apply"]')
+        ?.click();
+    });
+    await flush();
+
+    const modelInput = live.container.querySelector<HTMLInputElement>(
+      '[data-testid="settings-custom-model-id-0"]',
+    );
+    expect(modelInput?.value).toBe('deepseek-reasoner');
+    expect(api.saveCustomProvider).not.toHaveBeenCalled();
+    expect(text(live.container)).not.toContain('sk-draft-only');
+
+    interact(() => {
+      live?.container
+        .querySelector<HTMLButtonElement>('[data-testid="settings-custom-save"]')
+        ?.click();
+    });
+    await flush();
+    expect(api.saveCustomProvider).toHaveBeenCalledWith({
+      id: 'company-gateway',
+      label: '公司网关',
+      api: 'openai',
+      baseUrl: 'https://gateway.example.com/v1',
+      apiKeyEnv: '',
+      models: [{ id: 'deepseek-reasoner', name: 'DeepSeek Reasoner' }],
+    });
+    expect(api.setProviderKey).toHaveBeenCalledWith(
+      'company-gateway',
+      'sk-draft-only',
+      'deepseek-reasoner',
+      '',
+    );
+  });
+
+  it('refuses a new custom platform without an API key or environment reference', async () => {
+    const api = writer();
+    const view = mount(
+      <ProviderSection
+        report={report()}
+        loading={false}
+        error={null}
+        onRetry={() => undefined}
+        writer={api}
+      />,
+    );
+    live = view;
+    await flush();
+    interact(() => {
+      view.container.querySelector<HTMLButtonElement>('[data-testid="settings-custom-add"]')?.click();
+    });
+    await flush();
+    typeInto(
+      view.container.querySelector<HTMLInputElement>('[data-testid="settings-custom-id"]')!,
+      'company-gateway',
+    );
+    typeInto(
+      view.container.querySelector<HTMLInputElement>('[data-testid="settings-custom-label"]')!,
+      '公司网关',
+    );
+    typeInto(
+      view.container.querySelector<HTMLInputElement>('[data-testid="settings-custom-base-url"]')!,
+      'https://gateway.example.com/v1',
+    );
+    interact(() => {
+      view.container
+        .querySelector<HTMLButtonElement>('[data-testid="settings-custom-add-model"]')
+        ?.click();
+    });
+    typeInto(
+      view.container.querySelector<HTMLInputElement>('[data-testid="settings-custom-model-id-0"]')!,
+      'deepseek-chat',
+    );
+    interact(() => {
+      view.container.querySelector<HTMLButtonElement>('[data-testid="settings-custom-save"]')?.click();
+    });
+    await flush();
+
+    expect(api.saveCustomProvider).not.toHaveBeenCalled();
+    expect(text(view.container)).toContain('凭据');
+  });
+
+  it('creates a custom platform and stores its key without keeping it in the form', async () => {
+    const saved = {
+      id: 'company-gateway',
+      label: '公司网关',
+      api: 'openai',
+      baseUrl: 'https://gateway.example.com/v1',
+      apiKeyEnv: '',
+      models: [{ id: 'deepseek-chat', name: '' }],
+      active: true,
+      credential: 'token-file',
+    };
+    const api = writer({
+      saveCustomProvider: vi.fn(async () => ({
+        providers: [saved],
+        restartRequired: true,
+        message: 'saved',
+      })),
+    });
+    live = mount(
+      <ProviderSection
+        report={report()}
+        loading={false}
+        error={null}
+        onRetry={() => undefined}
+        writer={api}
+      />,
+    );
+    await flush();
+
+    const add = live.container.querySelector<HTMLButtonElement>(
+      '[data-testid="settings-custom-add"]',
+    );
+    interact(() => {
+      add?.click();
+    });
+    typeInto(
+      live.container.querySelector<HTMLInputElement>('[data-testid="settings-custom-id"]')!,
+      'company-gateway',
+    );
+    typeInto(
+      live.container.querySelector<HTMLInputElement>('[data-testid="settings-custom-label"]')!,
+      '公司网关',
+    );
+    typeInto(
+      live.container.querySelector<HTMLInputElement>('[data-testid="settings-custom-base-url"]')!,
+      'https://gateway.example.com/v1',
+    );
+    interact(() => {
+      live?.container
+        .querySelector<HTMLButtonElement>('[data-testid="settings-custom-add-model"]')
+        ?.click();
+    });
+    typeInto(
+      live.container.querySelector<HTMLInputElement>('[data-testid="settings-custom-model-id-0"]')!,
+      'deepseek-chat',
+    );
+    typeInto(
+      live.container.querySelector<HTMLInputElement>('[data-testid="settings-custom-key"]')!,
+      'custom-secret-key',
+    );
+    const save = live.container.querySelector<HTMLButtonElement>(
+      '[data-testid="settings-custom-save"]',
+    );
+    interact(() => {
+      save?.click();
+    });
+    await flush();
+
+    expect(api.saveCustomProvider).toHaveBeenCalledWith({
+      id: 'company-gateway',
+      label: '公司网关',
+      api: 'openai',
+      baseUrl: 'https://gateway.example.com/v1',
+      apiKeyEnv: '',
+      models: [{ id: 'deepseek-chat', name: '' }],
+    });
+    expect(api.setProviderKey).toHaveBeenCalledWith(
+      'company-gateway',
+      'custom-secret-key',
+      'deepseek-chat',
+      '',
+    );
+    expect(live.container.querySelector('[data-testid="settings-custom-editor"]')).toBeNull();
+    expect(text(live.container)).toContain('已保存并写入 key');
   });
 });

@@ -40,6 +40,20 @@ export const LINK_OPENINGS: readonly LinkOpening[] = ['new-tab', 'sidebar'];
 
 export const DEFAULT_LINK_OPENING: LinkOpening = 'new-tab';
 
+/** 左栏怎么组织：按工作区分组，或一张扁平会话表。 */
+export type SidebarGroupBy = 'workspace' | 'flat';
+
+export const SIDEBAR_GROUP_BY: readonly SidebarGroupBy[] = ['workspace', 'flat'];
+
+export const DEFAULT_SIDEBAR_GROUP_BY: SidebarGroupBy = 'workspace';
+
+/** 已归档会话的显隐：默认藏起来，可混排，也可只看归档。 */
+export type SidebarArchived = 'hide' | 'show' | 'only';
+
+export const SIDEBAR_ARCHIVED: readonly SidebarArchived[] = ['hide', 'show', 'only'];
+
+export const DEFAULT_SIDEBAR_ARCHIVED: SidebarArchived = 'hide';
+
 /** 新会话页的默认值；只存本机，不改服务端契约。
  *
  * 工作台与模型不在这里：它们由「智能体预设」管理，避免同一件事有两套默认值。
@@ -63,6 +77,25 @@ export interface PreferencesState {
   readonly notifyOnComplete: boolean;
   readonly notifyOnApproval: boolean;
   readonly newSession: NewSessionDefaults;
+  /**
+   * 已经登记过的工作区目录。DSH 的工作区是会话的父级：一个目录被打开过，
+   * 即使还没有会话，也要在左栏保留；它和「记住上次工作区」是两个独立开关，
+   * 后者只决定新会话表单是否预填最后路径。
+   */
+  readonly workspaceFolders: readonly string[];
+  /**
+   * 已从侧栏移除的工作区路径。会话仍留在磁盘上，但不再自动把目录加回左栏，
+   * 它们在侧栏落到「未分组」。重新打开该目录会把它从这份排除表里清掉。
+   */
+  readonly removedWorkspaceFolders: readonly string[];
+  /**
+   * 工作区的显示名。DSH 把标题持久化在 Host；这里落在同一份 UI 偏好里，
+   * 路径仍是身份，标题只影响左栏怎么读。没有条目的目录按 basename 显示。
+   */
+  readonly workspaceTitles: Readonly<Record<string, string>>;
+  /** 左栏视图选项：分组方式和归档显隐。 */
+  readonly sidebarGroupBy: SidebarGroupBy;
+  readonly sidebarArchived: SidebarArchived;
 }
 
 /** 一次完整的默认状态。每次新建，调用方改了也不会污染别人。 */
@@ -74,6 +107,11 @@ export function defaultPreferencesState(): PreferencesState {
     notifyOnComplete: false,
     notifyOnApproval: false,
     newSession: defaultNewSessionDefaults(),
+    workspaceFolders: [],
+    removedWorkspaceFolders: [],
+    workspaceTitles: {},
+    sidebarGroupBy: DEFAULT_SIDEBAR_GROUP_BY,
+    sidebarArchived: DEFAULT_SIDEBAR_ARCHIVED,
   };
 }
 
@@ -89,6 +127,14 @@ export interface PreferencesStore {
   setNewSession(patch: Partial<NewSessionDefaults>): void;
   /** 记住刚创建成功的绝对路径；未开启「记住上次工作区」时什么也不做。 */
   rememberWorkspace(path: string): void;
+  /** 登记一个工作区目录。空目录也会保留，重复登记不发布新快照。 */
+  rememberWorkspaceFolder(path: string): void;
+  /** 从工作区树里移除登记；只移除记录，不碰磁盘上的文件。 */
+  forgetWorkspaceFolder(path: string): void;
+  /** 给一个已登记的工作区起名；空标题恢复 basename。 */
+  renameWorkspaceFolder(path: string, title: string): void;
+  setSidebarGroupBy(mode: SidebarGroupBy): void;
+  setSidebarArchived(mode: SidebarArchived): void;
   reset(): void;
 }
 
@@ -105,6 +151,14 @@ export function normalizeLinkOpening(value: unknown): LinkOpening {
   return LINK_OPENINGS.includes(value as LinkOpening) ? (value as LinkOpening) : DEFAULT_LINK_OPENING;
 }
 
+export function normalizeSidebarGroupBy(value: unknown): SidebarGroupBy {
+  return SIDEBAR_GROUP_BY.includes(value as SidebarGroupBy) ? (value as SidebarGroupBy) : DEFAULT_SIDEBAR_GROUP_BY;
+}
+
+export function normalizeSidebarArchived(value: unknown): SidebarArchived {
+  return SIDEBAR_ARCHIVED.includes(value as SidebarArchived) ? (value as SidebarArchived) : DEFAULT_SIDEBAR_ARCHIVED;
+}
+
 function normalizeString(value: unknown): string {
   return typeof value === 'string' ? value : '';
 }
@@ -118,6 +172,33 @@ function normalizeNewSession(raw: unknown): NewSessionDefaults {
     rememberWorkspace: record['rememberWorkspace'] === true,
     lastWorkspace: normalizeString(record['lastWorkspace']),
   };
+}
+
+/** 工作区登记只接受非空字符串；顺序保留第一次出现的顺序，坏项直接丢弃。 */
+export function normalizeWorkspaceFolders(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const folders: string[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string') continue;
+    const path = item.trim();
+    if (path === '' || folders.includes(path)) continue;
+    folders.push(path);
+  }
+  return folders;
+}
+
+/** 工作区标题只保留非空字符串；键必须是路径字符串，坏项直接丢弃。 */
+export function normalizeWorkspaceTitles(value: unknown): Record<string, string> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return {};
+  const titles: Record<string, string> = {};
+  for (const [path, title] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof title !== 'string') continue;
+    const key = path.trim();
+    const label = title.trim();
+    if (key === '' || label === '') continue;
+    titles[key] = label;
+  }
+  return titles;
 }
 
 /** localStorage 里承载这份偏好的键。 */
@@ -148,6 +229,11 @@ export function loadPreferences(storage?: Storage | null): PreferencesState {
       notifyOnComplete: record['notifyOnComplete'] === true,
       notifyOnApproval: record['notifyOnApproval'] === true,
       newSession: normalizeNewSession(record['newSession']),
+      workspaceFolders: normalizeWorkspaceFolders(record['workspaceFolders']),
+      removedWorkspaceFolders: normalizeWorkspaceFolders(record['removedWorkspaceFolders']),
+      workspaceTitles: normalizeWorkspaceTitles(record['workspaceTitles']),
+      sidebarGroupBy: normalizeSidebarGroupBy(record['sidebarGroupBy']),
+      sidebarArchived: normalizeSidebarArchived(record['sidebarArchived']),
     };
   } catch {
     return defaultPreferencesState();
@@ -168,6 +254,10 @@ function sameNewSession(a: NewSessionDefaults, b: NewSessionDefaults): boolean {
   return a.approve === b.approve
     && a.rememberWorkspace === b.rememberWorkspace
     && a.lastWorkspace === b.lastWorkspace;
+}
+
+function sameWorkspaceFolders(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((path, index) => path === b[index]);
 }
 
 export function createPreferencesStore(storage?: Storage | null): PreferencesStore {
@@ -203,6 +293,16 @@ export function createPreferencesStore(storage?: Storage | null): PreferencesSto
       if (linkOpening === state.linkOpening) return;
       publish({ ...state, linkOpening });
     },
+    setSidebarGroupBy(mode: SidebarGroupBy): void {
+      const sidebarGroupBy = normalizeSidebarGroupBy(mode);
+      if (sidebarGroupBy === state.sidebarGroupBy) return;
+      publish({ ...state, sidebarGroupBy });
+    },
+    setSidebarArchived(mode: SidebarArchived): void {
+      const sidebarArchived = normalizeSidebarArchived(mode);
+      if (sidebarArchived === state.sidebarArchived) return;
+      publish({ ...state, sidebarArchived });
+    },
     setNotify(kind: 'complete' | 'approval', enabled: boolean): void {
       const key = kind === 'complete' ? 'notifyOnComplete' : 'notifyOnApproval';
       if (state[key] === enabled) return;
@@ -218,6 +318,52 @@ export function createPreferencesStore(storage?: Storage | null): PreferencesSto
       if (!state.newSession.rememberWorkspace || trimmed === '') return;
       if (state.newSession.lastWorkspace === trimmed) return;
       publish({ ...state, newSession: { ...state.newSession, lastWorkspace: trimmed } });
+    },
+    rememberWorkspaceFolder(path: string): void {
+      const trimmed = path.trim();
+      if (trimmed === '') return;
+      const workspaceFolders = normalizeWorkspaceFolders([...state.workspaceFolders, trimmed]);
+      const removedWorkspaceFolders = state.removedWorkspaceFolders.filter((folder) => folder !== trimmed);
+      const foldersSame = sameWorkspaceFolders(state.workspaceFolders, workspaceFolders);
+      const removedSame = sameWorkspaceFolders(state.removedWorkspaceFolders, removedWorkspaceFolders);
+      if (foldersSame && removedSame) return;
+      publish({ ...state, workspaceFolders, removedWorkspaceFolders });
+    },
+    forgetWorkspaceFolder(path: string): void {
+      const trimmed = path.trim();
+      if (trimmed === '') return;
+      const workspaceFolders = state.workspaceFolders.filter((folder) => folder !== trimmed);
+      const removedWorkspaceFolders = normalizeWorkspaceFolders([...state.removedWorkspaceFolders, trimmed]);
+      const clearLast = state.newSession.lastWorkspace === trimmed;
+      const hadTitle = state.workspaceTitles[trimmed] !== undefined;
+      const foldersSame = sameWorkspaceFolders(state.workspaceFolders, workspaceFolders);
+      const removedSame = sameWorkspaceFolders(state.removedWorkspaceFolders, removedWorkspaceFolders);
+      if (foldersSame && removedSame && !hadTitle && !clearLast) return;
+      const workspaceTitles = { ...state.workspaceTitles };
+      delete workspaceTitles[trimmed];
+      publish({
+        ...state,
+        workspaceFolders,
+        removedWorkspaceFolders,
+        workspaceTitles,
+        ...(clearLast ? { newSession: { ...state.newSession, lastWorkspace: '' } } : {}),
+      });
+    },
+    renameWorkspaceFolder(path: string, title: string): void {
+      const trimmed = path.trim();
+      if (trimmed === '') return;
+      const registered = state.workspaceFolders.includes(trimmed);
+      const workspaceFolders = registered
+        ? state.workspaceFolders
+        : normalizeWorkspaceFolders([...state.workspaceFolders, trimmed]);
+      const removedWorkspaceFolders = state.removedWorkspaceFolders.filter((folder) => folder !== trimmed);
+      const label = title.trim();
+      const current = state.workspaceTitles[trimmed] ?? '';
+      if (registered && current === label) return;
+      const workspaceTitles = { ...state.workspaceTitles };
+      if (label === '') delete workspaceTitles[trimmed];
+      else workspaceTitles[trimmed] = label;
+      publish({ ...state, workspaceFolders, removedWorkspaceFolders, workspaceTitles });
     },
     reset(): void {
       const next = defaultPreferencesState();

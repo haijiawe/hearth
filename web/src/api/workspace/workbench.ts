@@ -40,6 +40,21 @@ export interface FileEntry {
   size?: number;
 }
 
+/** One row the composer's `@` menu can offer. */
+export interface PathHit {
+  path: string;
+  name: string;
+  kind: 'file' | 'dir';
+}
+
+export interface PathSearchResult {
+  query: string;
+  entries: PathHit[];
+  visited: number;
+  /** True when the walk hit its own cap; absence of a hit is not proof. */
+  truncated: boolean;
+}
+
 export interface DirListing {
   path: string;
   entries: FileEntry[];
@@ -128,6 +143,54 @@ export async function listDir(sessionId: string, path: string): Promise<DirListi
   const query = path === '' ? '' : `?path=${encodeURIComponent(path)}`;
   const value = await http().getJson<unknown>(sessionPath(sessionId, `/files${query}`));
   return parseListing(value, path);
+}
+
+/**
+ * Path search for `@` references. The server walks the workspace with its own
+ * caps and says whether it stopped early, so the menu never presents a prefix
+ * of the tree as the whole answer.
+ */
+/** The session's raw log, used by the composer's `/download-log` command. */
+export function downloadSessionLog(sessionId: string): Promise<Blob> {
+  return http().downloadLog(sessionId);
+}
+
+/** `/compact`: the server decides whether there is anything to fold. */
+export function compactSession(sessionId: string): Promise<{ sessionId: string; compacted: boolean }> {
+  return http().compactSession(sessionId);
+}
+
+export async function searchPaths(
+  sessionId: string,
+  query: string,
+  limit = 20,
+): Promise<PathSearchResult> {
+  const value = await http().getJson<unknown>(
+    sessionPath(
+      sessionId,
+      `/files?q=${encodeURIComponent(query)}&limit=${encodeURIComponent(String(limit))}`,
+    ),
+  );
+  const record = asRecord(value);
+  if (record === null) return { query, entries: [], visited: 0, truncated: false };
+  const entries: PathHit[] = [];
+  const raw = record['entries'];
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      const hit = asRecord(item);
+      if (hit === null) continue;
+      const path = text(hit['path']);
+      const name = text(hit['name']);
+      const kind = hit['kind'] === 'dir' ? 'dir' : 'file';
+      if (path !== '' && name !== '') entries.push({ path, name, kind });
+    }
+  }
+  return {
+    query: text(record['query']),
+    entries,
+    visited: count(record['visited']),
+    truncated: record['truncated'] === true,
+  };
 }
 
 /** One file's text. `path` must be relative to the session's workspace. */

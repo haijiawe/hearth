@@ -12,16 +12,15 @@ export type HostDock = 'right' | 'bottom';
 
 export type HostPanelId =
   | 'files'
-  | 'plan'
-  | 'team'
+  | 'run'
+  | 'work'
+  | 'trajectory'
+  | 'jobs'
   | 'git'
-  | 'search'
-  | 'checkpoints'
   | 'preview'
-  | 'presents'
   | 'terminal';
 
-export type HostPreset = 'general' | 'coding' | 'team';
+export type HostPreset = 'general' | 'coding';
 
 export interface HostPanelMeta {
   id: HostPanelId;
@@ -33,16 +32,20 @@ export interface HostPanelMeta {
   pinned?: boolean;
 }
 
-/** The panel registry. Order is the menu order, not the dock order. */
+/**
+ * The panel registry is deliberately small: this is the infrastructure surface,
+ * not a catalogue of product features. Files, changes, preview and terminal are
+ * the workbench; run is the one place that rolls up plan, tools, subagents,
+ * delivery, cost and team boards.
+ */
 export const HOST_PANELS: readonly HostPanelMeta[] = [
   { id: 'files', labelKey: 'morrow.host.files', glyph: '▤', defaultDock: 'right' },
-  { id: 'team', labelKey: 'morrow.host.team', glyph: '♟', defaultDock: 'right' },
-  { id: 'plan', labelKey: 'morrow.host.plan', glyph: '☰', defaultDock: 'right' },
+  { id: 'run', labelKey: 'morrow.host.run', glyph: '◉', defaultDock: 'right' },
+  { id: 'work', labelKey: 'morrow.host.work', glyph: '◎', defaultDock: 'right' },
+  { id: 'trajectory', labelKey: 'morrow.host.trajectory', glyph: '⌁', defaultDock: 'right' },
+  { id: 'jobs', labelKey: 'morrow.host.jobs', glyph: '⧉', defaultDock: 'right' },
   { id: 'git', labelKey: 'morrow.git.title', glyph: '◆', defaultDock: 'right' },
-  { id: 'search', labelKey: 'morrow.search.title', glyph: '⌕', defaultDock: 'right' },
-  { id: 'checkpoints', labelKey: 'morrow.checkpoints.title', glyph: '⚑', defaultDock: 'right' },
   { id: 'preview', labelKey: 'morrow.host.preview', glyph: '◫', defaultDock: 'right' },
-  { id: 'presents', labelKey: 'morrow.presents.title', glyph: '▧', defaultDock: 'right' },
   { id: 'terminal', labelKey: 'morrow.terminal.title', glyph: '❯', defaultDock: 'bottom' },
 ];
 
@@ -89,9 +92,8 @@ export interface WorkspaceHostApi {
 }
 
 export const HOST_STORAGE_KEY = 'agent-evolution.morrow.host.v2';
-// v2 removed the old separate team / delivery / schedule / goal panels. The
-// Team page is one dockable panel again, but it is a single view over those
-// same routes, so the stored layout shape does not need another version bump.
+// v2 is kept so existing custom layouts survive. Normalization maps the retired
+// team / plan / presents tabs into 'run' and drops search / checkpoints.
 const HOST_STORAGE_VERSION = 2;
 
 export const HOST_SIZE_LIMITS = {
@@ -120,20 +122,13 @@ export const HOST_PRESETS: Record<HostPreset, {
     activeRight: 'files',
     activeBottom: 'terminal',
   },
-  team: {
-    right: ['team', 'presents', 'files', 'git'],
-    bottom: ['terminal'],
-    activeRight: 'team',
-    activeBottom: 'terminal',
-  },
 };
 
-export const HOST_PRESET_ORDER: readonly HostPreset[] = ['general', 'coding', 'team'];
+export const HOST_PRESET_ORDER: readonly HostPreset[] = ['general', 'coding'];
 
 export const HOST_PRESET_LABEL_KEYS: Record<HostPreset, string> = {
   general: 'morrow.host.general',
   coding: 'morrow.host.coding',
-  team: 'morrow.host.team',
 };
 
 export function clampHostSize(value: number, min: number, max: number): number {
@@ -174,21 +169,38 @@ export function defaultHostLayout(preset: HostPreset = 'general'): HostLayoutSta
   };
 }
 
+/**
+ * The old shell exposed plan, team and delivery as separate dock tabs. They now
+ * collapse into one run panel; old saved layouts are migrated instead of being
+ * discarded (search and checkpoints have no basic-panel home, so they drop).
+ */
+const LEGACY_PANEL_IDS: Readonly<Record<string, HostPanelId>> = {
+  team: 'run',
+  plan: 'run',
+  presents: 'run',
+};
+
+function migratePanelId(value: unknown): HostPanelId | null {
+  if (typeof value !== 'string') return null;
+  const legacy = LEGACY_PANEL_IDS[value];
+  if (legacy !== undefined) return legacy;
+  return (HOST_PANEL_IDS as readonly string[]).includes(value)
+    ? (value as HostPanelId)
+    : null;
+}
+
 function dedupeKnown(ids: readonly unknown[]): HostPanelId[] {
   const out: HostPanelId[] = [];
   for (const value of ids) {
-    if (typeof value !== 'string') continue;
-    if (!(HOST_PANEL_IDS as readonly string[]).includes(value)) continue;
-    const id = value as HostPanelId;
-    if (!out.includes(id)) out.push(id);
+    const id = migratePanelId(value);
+    if (id === null || out.includes(id)) continue;
+    out.push(id);
   }
   return out;
 }
 
 function knownOrNull(value: unknown): HostPanelId | null {
-  return typeof value === 'string' && (HOST_PANEL_IDS as readonly string[]).includes(value)
-    ? (value as HostPanelId)
-    : null;
+  return migratePanelId(value);
 }
 
 /**
@@ -210,19 +222,12 @@ export function normalizeHostLayout(raw: unknown, fallback: HostPreset = 'genera
   const preset = HOST_PRESET_ORDER.includes(record['preset'] as HostPreset)
     ? (record['preset'] as HostPreset)
     : 'custom';
-  // The Team preset did not exist when the first v2 layouts were saved. Add its
-  // page at the front so a restored Team layout still opens on the team view;
-  // custom layouts are left alone.
-  const addedTeam = preset === 'team' && !right.includes('team');
-  if (addedTeam) right.unshift('team');
   const activeRightCandidate = knownOrNull(record['activeRight']);
   const activeBottomCandidate = knownOrNull(record['activeBottom']);
   const activeRight =
-    addedTeam
-      ? 'team'
-      : activeRightCandidate !== null && right.includes(activeRightCandidate)
-        ? activeRightCandidate
-        : (right[0] ?? null);
+    activeRightCandidate !== null && right.includes(activeRightCandidate)
+      ? activeRightCandidate
+      : (right[0] ?? null);
   const activeBottom =
     activeBottomCandidate !== null && bottom.includes(activeBottomCandidate)
       ? activeBottomCandidate
@@ -360,7 +365,7 @@ export function moveHostPanel(
 
 export function setHostDockOpen(state: HostLayoutState, dock: HostDock, open: boolean): HostLayoutState {
   if (open && (dock === 'right' ? state.right.length === 0 : state.bottom.length === 0)) {
-    return openHostPanel(state, dock === 'right' ? 'git' : 'terminal');
+    return openHostPanel(state, dock === 'right' ? 'files' : 'terminal');
   }
   return {
     ...state,

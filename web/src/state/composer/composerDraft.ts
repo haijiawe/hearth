@@ -89,7 +89,12 @@ export interface ComposerDraft {
   queueing: boolean;
   /** True while the input must refuse both typing and sending. */
   blocked: boolean;
-  submit: () => Promise<void>;
+  /**
+   * Submit the current draft, or an explicit text (a command picked from a menu).
+   * `accelerated` is DSH's exact Ctrl/Cmd+Enter chord: while a turn is running
+   * it chooses steer even when plain Enter is configured to queue.
+   */
+  submit: (text?: string, gesture?: 'enter' | 'accelerated') => Promise<void>;
   stop: () => Promise<void>;
 }
 
@@ -102,11 +107,16 @@ export interface ComposerDraft {
 export interface SubmitKeyEvent {
   key: string;
   shiftKey: boolean;
-  nativeEvent: { isComposing: boolean };
+  /** A held key repeats keydown; one held Enter must not fire a burst of turns. */
+  repeat?: boolean;
+  nativeEvent: { isComposing: boolean; keyCode?: number };
 }
 
 export function isSubmitKey(event: SubmitKeyEvent): boolean {
-  return event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing;
+  // keyCode 229 is the legacy IME sentinel Safari still emits after a
+  // compositionend; isComposing alone misses it on that path.
+  if (event.nativeEvent.keyCode === 229) return false;
+  return event.key === 'Enter' && !event.shiftKey && event.repeat !== true && !event.nativeEvent.isComposing;
 }
 
 export function useComposerDraft(options: ComposerDraftOptions): ComposerDraft {
@@ -211,11 +221,12 @@ export function useComposerDraft(options: ComposerDraftOptions): ComposerDraft {
   const queueing = running && onQueue !== undefined;
   const blocked = disabled || sending;
 
-  const submit = async (): Promise<void> => {
-    if (sendingRef.current || blocked || reading || draft.trim() === '') return;
+  const submit = async (override?: string, gesture: 'enter' | 'accelerated' = 'enter'): Promise<void> => {
+    const text = override ?? draft;
+    if (sendingRef.current || blocked || reading || text.trim() === '') return;
     // 斜杠命令在附件之前处理：命令没有「附带文件」这回事，先把它挡在门外，
     // 免得一份附件跟着一条不发送的命令被静默丢掉。
-    const command = runSlash(draft, plan);
+    const command = runSlash(text, plan);
     if (command.handled) {
       if (command.command !== undefined && onCommand !== undefined) {
         // The log is the only truth: record the command before applying it.
@@ -243,10 +254,14 @@ export function useComposerDraft(options: ComposerDraftOptions): ComposerDraft {
       return;
     }
     const files = toAttachments(attachmentsRef.current);
+    // DSH's accelerated chord selects steer while busy, even when plain Enter
+    // is configured to queue. With no steer face the chord falls back to the
+    // surface's only delivery verb instead of becoming a dead key.
+    const steerNow = steering && (gesture === 'accelerated' || !queueing);
     // A steer has no attachments on the wire (SteerRequest carries only text),
     // so steering with a file attached would drop it without a word. Refuse
     // instead: a sentence is recoverable, a lost screenshot is not.
-    if (steering && files.length > 0) {
+    if (steerNow && files.length > 0) {
       setRefusals([
         {
           name: null,
@@ -261,12 +276,11 @@ export function useComposerDraft(options: ComposerDraftOptions): ComposerDraft {
       // 引导是往运行中的回合里塞一句话，它没有 plan 这个概念：那一回合的权限
       // 早已按它自己的消息决定了，所以只有新消息才带这个意图。排队不同，它是
       // 下一条新消息，附件与 plan 都跟着它走。
-      const accepted =
-        queueing && onQueue !== undefined
-          ? await onQueue(draft, files, plan)
-          : steering && onSteer !== undefined
-            ? await onSteer(draft)
-            : await onSend(draft, files, plan);
+      const accepted = steerNow
+        ? await onSteer?.(text) ?? false
+        : queueing && onQueue !== undefined
+          ? await onQueue(text, files, plan)
+          : await onSend(text, files, plan);
       if (accepted) {
         // Cleared on acceptance only. A failed send keeps the text and the
         // files: the store reports the failure in its own banner, and a file

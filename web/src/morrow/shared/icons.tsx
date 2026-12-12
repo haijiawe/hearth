@@ -45,6 +45,15 @@ export function FolderIcon({ size = 14, strokeWidth = 1.5 }: IconProps): JSX.Ele
   );
 }
 
+/** 工作区树的展开箭头：与 lucide 的 chevron-down 同形。 */
+export function ChevronDownIcon({ size = 12, strokeWidth = 1.6 }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="m6 9 6 6 6-6" />
+    </svg>
+  );
+}
+
 export function MenuIcon({ size = 15, strokeWidth = 1.5 }: IconProps): JSX.Element {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -60,6 +69,34 @@ export function CloseIcon({ size = 14, strokeWidth = 1.5 }: IconProps): JSX.Elem
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M6 6l12 12" />
       <path d="M18 6 6 18" />
+    </svg>
+  );
+}
+
+/** 视图选项：两排滑块，和 DSH 的 view-options 同一语义。 */
+export function SlidersIcon({ size = 14, strokeWidth = 1.5 }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M4 6h9" />
+      <path d="M17 6h3" />
+      <circle cx="15" cy="6" r="2" />
+      <path d="M4 12h3" />
+      <path d="M11 12h9" />
+      <circle cx="9" cy="12" r="2" />
+      <path d="M4 18h9" />
+      <path d="M17 18h3" />
+      <circle cx="15" cy="18" r="2" />
+    </svg>
+  );
+}
+
+/** 添加工作区：带加号的文件夹。 */
+export function FolderPlusIcon({ size = 15, strokeWidth = 1.5 }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
+      <path d="M12 10v6" />
+      <path d="M9 13h6" />
     </svg>
   );
 }

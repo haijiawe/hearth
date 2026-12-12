@@ -6,19 +6,33 @@
  *   @deepseek-ai/dsh-client-ui-conversation  src/client/input/editor/ComposerContentEditable.tsx
  */
 
-/* 输入区在纸卡上独占一行，工具条（附件在左、发送在右）在下方按需换行。 */
+/* 输入区是 DSH 式卡片：草稿在上、工具条在下。草稿随内容长高，最多 14 行；
+ * 主按钮只有一枚圆形按钮，空草稿 + 运行中时它就是 Stop。 */
 form.composer {
+  position: relative;
+  display: flex;
   flex-direction: column;
   align-items: stretch;
   flex-wrap: nowrap;
+  gap: 2px;
   width: calc(100% - 40px);
   max-width: var(--chat-content-width);
   margin: 5px auto 9px;
   padding: 8px 10px 7px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 18px;
   background: var(--bg-raised);
-  box-shadow: 0 2px 10px color-mix(in srgb, var(--text) 5%, transparent);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--text) 7%, transparent);
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+form.composer:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--border));
+}
+
+form.composer.is-dragging {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
 }
 
 /* 排队提示：不属于 composer 表单本身，放在它上面一行，说明下一条会等回合结束。 */
@@ -32,7 +46,7 @@ form.composer {
   margin: 0 auto 4px;
   padding: 5px 10px;
   border: 1px dashed var(--border);
-  border-radius: 6px;
+  border-radius: 8px;
   background: color-mix(in srgb, var(--bg-raised) 72%, transparent);
   color: var(--text-muted);
   font-size: 11.5px;
@@ -60,14 +74,18 @@ form.composer > .composer-strip {
 form.composer > .composer-input {
   flex: 0 0 auto;
   width: 100%;
-  min-height: 42px;
-  padding: 5px 5px 4px;
+  min-height: 44px;
+  max-height: calc(1.6em * 14 + 12px);
+  padding: 4px 6px 3px;
   border: none;
   border-radius: 0;
   background: transparent;
   color: var(--text);
-  font-size: 13px;
+  font-family: var(--ui-font-family-text);
+  font-size: 13.5px;
   line-height: 1.6;
+  resize: none;
+  overflow-y: hidden;
 }
 
 form.composer > .composer-input:focus {
@@ -86,7 +104,10 @@ form.composer > .composer-input::placeholder {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  /* 窄屏时右侧按钮组整体换到下一行，而不是把附件控件压成一条缝。 */
+  min-width: 0;
+  padding-top: 1px;
+  border-top: none;
+  /* 窄屏时右侧按钮组整体换到下一行，而不是把控件压成一条缝。 */
   flex-wrap: wrap;
 }
 
@@ -99,88 +120,45 @@ form.composer > .composer-input::placeholder {
 
 .composer-toolbar-left {
   flex: 1 1 auto;
-  /* 小字说明放不下时换到附件控件下方，胜过被省略号吃掉——快捷键说明是
-   * 读者真会找的东西。 */
   flex-wrap: wrap;
 }
 
 .composer-toolbar-right {
   flex: 0 0 auto;
+  gap: 8px;
   /* 换行后仍然靠右：发送是这一行的主操作，不该跟着换行跑到左边去。 */
   margin-left: auto;
 }
 
-.composer-toolbar-right .button {
+.composer-plus-wrap {
+  position: relative;
   flex: none;
 }
 
-form.composer .composer-toolbar-right .button,
-form.composer .composer-toolbar-right .button-primary {
-  border-radius: 4px;
-}
-
-form.composer .composer-toolbar-right .button-primary {
-  padding: 5px 14px;
-  font-size: 11.5px;
-}
-
-/* 完整快捷键说明的小字副本（textarea 的 title 里还有一份全文）。 */
-.composer-hint {
-  white-space: nowrap;
-}
-
-form.composer .composer-hint {
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-/* 计划模式开关用强调色标出开启状态。 */
-form.composer .composer-plan {
-  flex: none;
-  padding: 2px 10px;
-  font-size: 11px;
-  line-height: 17px;
-  letter-spacing: 0.02em;
-  border: 1px solid var(--border-strong);
-  border-radius: 3px;
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-}
-
-form.composer .composer-plan[aria-pressed="true"] {
-  border-color: var(--accent);
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-}
-
-form.composer .composer-plan:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-/* 文件选择器的可见入口是这枚按钮；原生 input 只保留在 DOM 里接收 change，
- * 因为它的「选择文件 / 未选择文件」文案跟浏览器语言走，不跟界面语言走。 */
-form.composer .composer-attach {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 180px;
-  padding: 3px 9px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-muted);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-form.composer .composer-attach:hover:not(:disabled) {
-  border-color: var(--border-strong);
+/* DSH 的 + 是 28px 圆形入口，不是带文字的附件按钮。 */
+form.composer .composer-plus {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: var(--overlay-1);
   color: var(--text);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
 }
 
-form.composer .composer-attach:disabled {
+form.composer .composer-plus:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+}
+
+form.composer .composer-plus[aria-expanded='true'] {
+  background: color-mix(in srgb, var(--text) 12%, transparent);
+}
+
+form.composer .composer-plus:disabled {
   opacity: 0.5;
   cursor: default;
 }
@@ -192,6 +170,210 @@ form.composer .composer-attach-input {
   overflow: hidden;
   opacity: 0;
   pointer-events: none;
+}
+
+/* 计划模式是 28px 的 chip；开与关都写在按钮状态里。 */
+form.composer .composer-plan {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  min-height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+form.composer .composer-plan:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+form.composer .composer-plan[aria-pressed='true'] {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
+
+form.composer .composer-plan:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* 完整快捷键说明的小字副本（textarea 的 title 里还有一份全文）。 */
+.composer-hint {
+  min-width: 0;
+  max-width: 34ch;
+  padding-left: 2px;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-hint.is-notice {
+  max-width: none;
+  color: var(--text);
+}
+
+/* 主操作：34px 圆形按钮。空草稿的运行中回合把它变成 Stop；发送中显示
+ * spinner。旧的矩形「发送 ↵」把输入台读成了设置行，这里收敛成一枚动作。 */
+form.composer .composer-primary {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: var(--action-primary);
+  color: var(--action-primary-text);
+  cursor: pointer;
+  transition: background 100ms ease, opacity 100ms ease;
+}
+
+form.composer .composer-primary:hover:not(:disabled) {
+  background: var(--action-primary-hover);
+}
+
+form.composer .composer-primary:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+form.composer .composer-primary[aria-busy='true']:disabled {
+  opacity: 1;
+  cursor: progress;
+}
+
+.composer-spinner {
+  animation: composer-sending 800ms linear infinite;
+}
+
+@keyframes composer-sending {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-spinner { animation-duration: 2400ms; }
+}
+
+/* 菜单浮层：+ 菜单贴按钮上方，斜杠菜单贴整张卡片上方。 */
+.composer-popover {
+  position: absolute;
+  z-index: 30;
+  box-sizing: border-box;
+  min-width: 260px;
+  max-width: min(420px, calc(100vw - 32px));
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-pop);
+}
+
+.composer-plus-wrap > .composer-popover {
+  bottom: calc(100% + 8px);
+  left: 0;
+}
+
+form.composer > .composer-slash {
+  right: 8px;
+  bottom: calc(100% + 8px);
+  left: 8px;
+  min-width: 0;
+  max-width: none;
+}
+
+.composer-menu-item {
+  display: grid;
+  grid-template-columns: minmax(58px, auto) minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 9px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.composer-menu-item:hover,
+.composer-menu-item.is-active {
+  background: var(--overlay-1);
+}
+
+.composer-menu-name {
+  overflow: hidden;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-menu-desc {
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  line-height: 15px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-menu-sep {
+  height: 1px;
+  margin: 5px 5px;
+  background: var(--border);
+}
+
+.composer-menu-label {
+  padding: 3px 9px 4px;
+  color: var(--text-muted);
+  font-size: 10.5px;
+  letter-spacing: 0.03em;
+}
+
+/* 拖拽文件时整张卡片变成投放区。 */
+.composer-dropzone {
+  position: absolute;
+  z-index: 20;
+  inset: 6px;
+  display: grid;
+  place-items: center;
+  border: 1.5px dashed var(--accent);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg-raised));
+  color: var(--accent);
+  font-size: 13px;
+  pointer-events: none;
+}
+
+@media (max-width: 560px) {
+  form.composer {
+    width: calc(100% - 20px);
+  }
+
+  .composer-hint {
+    display: none;
+  }
+
+  form.composer > .composer-slash {
+    right: 4px;
+    left: 4px;
+  }
 }
 
 /* --- 状态栏：一行小字 ---

@@ -60,6 +60,7 @@ const TOOL_LABELS: Readonly<Record<string, string>> = Object.freeze({
   present: 'tool.present',
   worktree: 'tool.worktree',
   ask_user: 'tool.ask_user',
+  ask_user_question: 'tool.ask_user_question',
   goal_end: 'tool.goal_end',
   session_trace: 'tool.session_trace',
   web_fetch: 'tool.web_fetch',
@@ -132,6 +133,7 @@ export function toolGlyph(tool: string): string {
     case 'worktree':
       return '⑂';
     case 'ask_user':
+    case 'ask_user_question':
       return '?';
     case 'goal_end':
       return '◎';

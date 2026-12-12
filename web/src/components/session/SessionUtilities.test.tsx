@@ -27,6 +27,7 @@ function report(): ScheduleReport {
         startMs: 1,
         paused: false,
         runRequestedMs: null,
+        sandbox: 'workspace-write',
       },
     ],
     path: '/data/schedules.json',

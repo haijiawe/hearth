@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  parseCustomProviders,
   parseModelDefaults,
   parseModelSwitch,
   parseCurrentModel,
@@ -62,6 +63,53 @@ describe('parseProviders', () => {
     expect(parseProviders({ contextWindowTokens: -1 }).contextWindowTokens).toBe(0);
     expect(parseProviders({ contextWindowTokens: 'big' }).contextWindowTokens).toBe(0);
     expect(parseProviders({ maxOutputTokens: Number.POSITIVE_INFINITY }).maxOutputTokens).toBe(0);
+  });
+
+  it('keeps custom flags, declared models and the credential source', () => {
+    const report = parseProviders({
+      lines: [
+        {
+          id: 'company-gateway',
+          label: '公司网关',
+          api: 'anthropic',
+          endpoint: 'gateway.example.com',
+          auth: 'api-key',
+          active: false,
+          custom: true,
+          models: ['deepseek-v4', 42, 'deepseek-reasoner'],
+          apiKeyEnv: 'COMPANY_KEY',
+        },
+        { id: 'builtin', label: 'Built-in', custom: 'yes' },
+      ],
+    });
+    expect(report.lines[0]?.custom).toBe(true);
+    expect(report.lines[0]?.models).toEqual(['deepseek-v4', 'deepseek-reasoner']);
+    expect(report.lines[0]?.apiKeyEnv).toBe('COMPANY_KEY');
+    expect(report.lines[1]?.custom).toBe(false);
+  });
+});
+
+describe('parseCustomProviders', () => {
+  it('drops nameless rows and never invents a credential', () => {
+    const reply = parseCustomProviders({
+      providers: [
+        {
+          id: 'company-gateway',
+          label: '公司网关',
+          api: 'openai',
+          baseUrl: 'https://gateway.example.com/v1',
+          models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }, { id: '' }],
+          active: true,
+          activeModel: 'deepseek-chat',
+        },
+        { label: 'no id' },
+      ],
+    });
+    expect(reply.providers).toHaveLength(1);
+    expect(reply.providers[0]?.models.map((model) => model.id)).toEqual(['deepseek-chat']);
+    expect(reply.providers[0]?.activeModel).toBe('deepseek-chat');
+    expect(reply.providers[0]?.credential).toBe('');
+    expect(reply.restartRequired).toBe(false);
   });
 });
 

@@ -52,13 +52,12 @@ describe('morrowHostLayout', () => {
     expect(new Set(HOST_PANEL_IDS).size).toBe(HOST_PANEL_IDS.length);
     expect(HOST_PANEL_IDS).toEqual([
       'files',
-      'team',
-      'plan',
+      'run',
+      'work',
+      'trajectory',
+      'jobs',
       'git',
-      'search',
-      'checkpoints',
       'preview',
-      'presents',
       'terminal',
     ]);
   });
@@ -71,19 +70,19 @@ describe('morrowHostLayout', () => {
   });
 
   it('opens a right panel once and only activates it the second time', () => {
-    const first = openHostPanel(state(), 'search');
-    expect(first.right.filter((id) => id === 'search')).toHaveLength(1);
-    const second = openHostPanel(first, 'search');
-    expect(second.right.filter((id) => id === 'search')).toHaveLength(1);
-    expect(second.activeRight).toBe('search');
+    const first = openHostPanel(state(), 'git');
+    expect(first.right.filter((id) => id === 'git')).toHaveLength(1);
+    const second = openHostPanel(first, 'git');
+    expect(second.right.filter((id) => id === 'git')).toHaveLength(1);
+    expect(second.activeRight).toBe('git');
   });
 
   it('closing the active tab falls back to the next tab and closes an empty dock', () => {
     const closed = closeHostPanel(state({ right: ['files', 'git'], activeRight: 'files', rightOpen: true }), 'files');
     expect(closed.activeRight).toBe('git');
     expect(closed.rightOpen).toBe(true);
-    const only = state({ right: ['checkpoints'], activeRight: 'checkpoints' });
-    const empty = closeHostPanel(only, 'checkpoints');
+    const only = state({ right: ['preview'], activeRight: 'preview' });
+    const empty = closeHostPanel(only, 'preview');
     expect(empty.right).toEqual([]);
     expect(empty.activeRight).toBeNull();
     expect(empty.rightOpen).toBe(false);
@@ -103,7 +102,7 @@ describe('morrowHostLayout', () => {
     expect(moved.activeRight).toBe('git');
   });
 
-  it('applies the three product presets as complete layouts', () => {
+  it('applies the two product presets as complete layouts', () => {
     const coding = applyHostPreset(state(), 'coding');
     expect(coding.right).toEqual(['files', 'git', 'preview']);
     expect(coding.bottom).toEqual(['terminal']);
@@ -111,14 +110,7 @@ describe('morrowHostLayout', () => {
     expect(coding.activeBottom).toBe('terminal');
     expect(coding.rightOpen).toBe(true);
     expect(coding.bottomOpen).toBe(true);
-    const team = applyHostPreset(coding, 'team');
-    expect(team.right).toEqual(['team', 'presents', 'files', 'git']);
-    expect(team.bottom).toEqual(['terminal']);
-    expect(team.activeRight).toBe('team');
-    expect(team.activeBottom).toBe('terminal');
-    expect(team.rightOpen).toBe(true);
-    expect(team.bottomOpen).toBe(true);
-    const general = applyHostPreset(team, 'general');
+    const general = applyHostPreset(coding, 'general');
     expect(general.right).toEqual([]);
     expect(general.bottom).toEqual([]);
     expect(general.rightOpen).toBe(false);
@@ -128,9 +120,9 @@ describe('morrowHostLayout', () => {
   it('activates a panel only when it is already in that dock', () => {
     const layout = setHostActive(state({ right: ['git'], activeRight: 'git' }), 'right', 'git');
     expect(layout.activeRight).toBe('git');
-    const opened = setHostActive(state(), 'right', 'search');
-    expect(opened.right).toContain('search');
-    expect(opened.activeRight).toBe('search');
+    const opened = setHostActive(state(), 'right', 'preview');
+    expect(opened.right).toContain('preview');
+    expect(opened.activeRight).toBe('preview');
   });
 
   it('clamps sizes and ignores malformed saved layouts', () => {
@@ -164,19 +156,20 @@ describe('morrowHostLayout', () => {
     expect(loaded.preset).toBe('coding');
     const dirty = normalizeHostLayout({
       v: 2,
-      right: ['git', 'not-a-panel', 'git', 'presents'],
-      bottom: ['git', 'terminal'],
-      activeRight: 'not-a-panel',
-      activeBottom: 'git',
+      right: ['git', 'not-a-panel', 'git', 'presents', 'team', 'search', 'checkpoints', 'files'],
+      bottom: ['plan', 'git', 'terminal'],
+      activeRight: 'team',
+      activeBottom: 'plan',
       rightOpen: true,
       bottomOpen: true,
-      preset: 'general',
+      preset: 'team',
       sizes: { left: 260, right: 380, bottom: 200 },
     });
-    expect(dirty.right).toEqual(['git', 'presents']);
+    expect(dirty.right).toEqual(['git', 'run', 'files']);
     expect(dirty.bottom).toEqual(['terminal']);
-    expect(dirty.activeRight).toBe('git');
+    expect(dirty.activeRight).toBe('run');
     expect(dirty.activeBottom).toBe('terminal');
+    expect(dirty.preset).toBe('custom');
 
     // A Coding layout saved before the preview panel existed gains the new tab;
     // a custom layout keeps exactly what the reader arranged.

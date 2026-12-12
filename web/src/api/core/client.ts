@@ -12,8 +12,14 @@
 //     on a status number.
 
 import { decodeFrame, HeaderVersion, IdempotencyKeyHeader, Version } from './protocol';
+import type {
+  PermissionCatalog,
+  SetPermissionRequest,
+  SetPermissionResponse,
+} from './protocol';
 import { parseReport, type CapabilityReport } from '../control/capabilities';
 import {
+  parseCustomProviders,
   parseModelSwitch,
   parseCurrentModel,
   parseProviderDefaults,
@@ -23,6 +29,9 @@ import {
   parseProviderOAuthStatus,
   parseProviderProbe,
   parseProviders,
+  type CustomProviderRequest,
+  type CustomProvidersReply,
+  type ProviderCatalogDraftRequest,
   type ProviderDefaultsReply,
   type ProviderDefaultsRequest,
   type ProviderEffortReply,
@@ -134,8 +143,12 @@ import type {
   CreateSessionResponse,
   SwitchWorkbenchRequest,
   SwitchWorkbenchResponse,
+  SetApproveRequest,
+  SetApproveResponse,
   CommandRequest,
   CommandResponse,
+  FeedbackRequest,
+  FeedbackResponse,
   WorkbenchCatalog,
   Activity,
   MemoryEntry,
@@ -425,6 +438,10 @@ export interface AgentEvolutionApi {
   listSessions(options?: ListSessionsOptions): Promise<SessionList>;
   getSession(id: string): Promise<SessionDetail>;
   events(id: string, after: number, limit?: number, before?: number): Promise<EventsPage>;
+  /** The session's raw JSONL log, for the `/download-log` command. */
+  downloadLog(id: string): Promise<Blob>;
+  /** Fold older history into a summary; false means nothing was worth folding. */
+  compactSession(id: string): Promise<{ sessionId: string; compacted: boolean }>;
   postMessage(
     id: string,
     text: string,
@@ -444,6 +461,13 @@ export interface AgentEvolutionApi {
   steer(id: string, text: string): Promise<SteerResponse>;
   /** Record a slash command the surface accepted; one row per command. */
   runCommand(id: string, command: string): Promise<CommandResponse>;
+  /** Record an operator verdict on one assistant message. */
+  recordFeedback(
+    id: string,
+    targetSeq: number,
+    rating: 'like' | 'dislike',
+    note?: string,
+  ): Promise<FeedbackResponse>;
   renameSession(id: string, title: string): Promise<RenameSessionResponse>;
   archiveSession(id: string, reason?: string): Promise<ArchiveSessionResponse>;
   deleteSession(id: string): Promise<DeleteSessionResponse>;
@@ -465,6 +489,8 @@ export interface AgentEvolutionApi {
   rebuildIndex(): Promise<IndexReport>;
   /** Live `GET {base}/models` for the selected line; failures are 200 with ok:false. */
   providerCatalog(provider: string, account: string): Promise<ProviderCatalog>;
+  /** Live `/models` for an unsaved form; uses its address/protocol/key. */
+  providerCatalogDraft(request: ProviderCatalogDraftRequest): Promise<ProviderCatalog>;
   /** Save one model's generation defaults; restart is required before it applies. */
   saveProviderDefaults(request: ProviderDefaultsRequest): Promise<ProviderDefaultsReply>;
   /** Switch the running process's model; the next turn uses it, no restart. */
@@ -637,6 +663,22 @@ export interface AgentEvolutionApi {
   forkSession?(id: string, atSeq?: number): Promise<CreateSessionResponse>;
   /** Change the pack a session runs under. A running turn refuses with 409. */
   switchWorkbench(id: string, workbench: string): Promise<SwitchWorkbenchResponse>;
+  /**
+   * Change the approval mode a session runs under. Only a mode this process
+   * exposed at startup is accepted; the change applies from the next turn.
+   * Optional so a fake written before this route existed still compiles.
+   */
+  setApprove?(id: string, approve: string): Promise<SetApproveResponse>;
+  /**
+   * Switch this session to a named permission preset: the sandbox and the
+   * approval mode move together, and widening the sandbox needs `confirm`.
+   * Optional for the same reason as `setApprove`.
+   */
+  setPermission?(
+    id: string,
+    preset: string,
+    confirm?: boolean,
+  ): Promise<SetPermissionResponse>;
   /** 当前计划：从会话日志折出的最新一次带可读列表的 todo_write（§4.35）。 */
   todos(id: string): Promise<Plan>;
   /** 工具活动：每条调用及日志记下的结局，按 seq 降序（§4.36）。 */
@@ -743,6 +785,30 @@ export class AgentEvolutionClient implements AgentEvolutionApi {
     const query = new URLSearchParams({ after: String(after), limit: String(limit) });
     if (before !== undefined) query.set('before', String(before));
     return this.request<EventsPage>(`/api/sessions/${encodeURIComponent(id)}/events?${query.toString()}`);
+  }
+
+  downloadLog(id: string): Promise<Blob> {
+    const response = this.fetchImpl(
+      `${this.baseUrl}/api/sessions/${encodeURIComponent(id)}/log`,
+      { headers: this.headers() },
+    );
+    return response.then(async (answer) => {
+      if (!answer.ok) {
+        throw new ApiError(
+          `http_${String(answer.status)}`,
+          answer.statusText === '' ? 'could not download the session log' : answer.statusText,
+          answer.status,
+        );
+      }
+      return new Blob([await answer.text()], { type: 'application/x-ndjson' });
+    });
+  }
+
+  compactSession(id: string): Promise<{ sessionId: string; compacted: boolean }> {
+    return this.request<{ sessionId: string; compacted: boolean }>(
+      `/api/sessions/${encodeURIComponent(id)}/compact`,
+      { method: 'POST', body: '{}' },
+    );
   }
 
   postMessage(
@@ -892,6 +958,26 @@ export class AgentEvolutionClient implements AgentEvolutionApi {
     return this.request<unknown>('/api/providers').then(parseProviders);
   }
 
+  /** Operator-defined platforms. The answer never contains a key. */
+  customProviders(): Promise<CustomProvidersReply> {
+    return this.request<unknown>('/api/providers/custom').then(parseCustomProviders);
+  }
+
+  /** Create or update one custom platform; the `id` is the stable key. */
+  saveCustomProvider(request: CustomProviderRequest): Promise<CustomProvidersReply> {
+    return this.request<unknown>('/api/providers/custom', {
+      method: 'POST',
+      body: JSON.stringify(request),
+    }).then(parseCustomProviders);
+  }
+
+  /** Delete a custom platform and its stored credential. */
+  deleteCustomProvider(id: string): Promise<CustomProvidersReply> {
+    return this.request<unknown>(`/api/providers/custom/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }).then(parseCustomProviders);
+  }
+
   doctor(): Promise<DoctorReport> {
     // The doctor runs on demand and may take a second; the panel owns the
     // loading state. A 501 from a server embedded without a CLI is an error
@@ -916,6 +1002,13 @@ export class AgentEvolutionClient implements AgentEvolutionApi {
     if (account.trim() !== '') query.set('account', account.trim());
     const suffix = query.toString() === '' ? '' : `?${query.toString()}`;
     return this.request<unknown>(`/api/providers/catalog${suffix}`).then(parseCatalog);
+  }
+
+  providerCatalogDraft(request: ProviderCatalogDraftRequest): Promise<ProviderCatalog> {
+    return this.request<unknown>('/api/providers/catalog/draft', {
+      method: 'POST',
+      body: JSON.stringify(request),
+    }).then(parseCatalog);
   }
 
   saveProviderDefaults(request: ProviderDefaultsRequest): Promise<ProviderDefaultsReply> {
@@ -1497,6 +1590,38 @@ export class AgentEvolutionClient implements AgentEvolutionApi {
     );
   }
 
+  setApprove(id: string, approve: string): Promise<SetApproveResponse> {
+    const body: SetApproveRequest = { approve };
+    return this.request<SetApproveResponse>(
+      '/api/sessions/' + encodeURIComponent(id) + '/approve',
+      {
+        method: 'POST',
+        headers: { [IdempotencyKeyHeader]: newIdempotencyKey() },
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  setPermission(
+    id: string,
+    preset: string,
+    confirm = false,
+  ): Promise<SetPermissionResponse> {
+    const body: SetPermissionRequest = { preset, confirm };
+    return this.request<SetPermissionResponse>(
+      '/api/sessions/' + encodeURIComponent(id) + '/permission',
+      {
+        method: 'POST',
+        headers: { [IdempotencyKeyHeader]: newIdempotencyKey() },
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  permissions(): Promise<PermissionCatalog> {
+    return this.request<PermissionCatalog>('/api/permissions');
+  }
+
   /**
    * Give a session a name the operator chose.
    *
@@ -1550,6 +1675,27 @@ export class AgentEvolutionClient implements AgentEvolutionApi {
     const body: CommandRequest = { command };
     return this.request<CommandResponse>(
       '/api/sessions/' + encodeURIComponent(id) + '/command',
+      {
+        method: 'POST',
+        headers: { [IdempotencyKeyHeader]: newIdempotencyKey() },
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  recordFeedback(
+    id: string,
+    targetSeq: number,
+    rating: 'like' | 'dislike',
+    note?: string,
+  ): Promise<FeedbackResponse> {
+    const body: FeedbackRequest = {
+      targetSeq,
+      rating,
+      ...(note === undefined || note === '' ? {} : { note }),
+    };
+    return this.request<FeedbackResponse>(
+      '/api/sessions/' + encodeURIComponent(id) + '/feedback',
       {
         method: 'POST',
         headers: { [IdempotencyKeyHeader]: newIdempotencyKey() },

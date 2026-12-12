@@ -407,6 +407,8 @@ export function MorrowShell({
                   model={model.composer.model}
                   mode={model.composer.mode}
                   permission={model.composer.permission}
+                  permissionValue={model.composer.permissionValue}
+                  permissionOptions={model.composer.permissionOptions}
                 />
               </div>
             </div>

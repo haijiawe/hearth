@@ -351,6 +351,26 @@ describe('Workbench', () => {
     view.unmount();
   });
 
+  it('consumes a file request that arrives before the pane has mounted', async () => {
+    // 右栏是 lazy 的：宿主点聊天里的路径时 Workbench 可能还没挂载。请求存在
+    // prop 里，挂载后的第一个 effect 就要把它打开，不能丢。
+    const view = mount(
+      <Workbench
+        openRequest={{ seq: 1, path: 'src/main.ts', line: 1 }}
+        sessionId={SESSION}
+        head={<span>head</span>}
+        agent={<span>agent</span>}
+        connecting={false}
+        needsResync={false}
+        api={workspace()}
+      />,
+    );
+    await waitFor(() => view.container.textContent?.includes('export const x = 1;') === true);
+    const active = view.container.querySelector('.wb-tab-active .wb-tab-label');
+    expect(active?.textContent).toContain('main.ts');
+    view.unmount();
+  });
+
 
   it('opens the per-turn changes at the turn the footer named', async () => {
     const turns: TurnChangeTurn[] = [

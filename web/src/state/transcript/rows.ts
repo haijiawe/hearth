@@ -326,6 +326,14 @@ function num(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
+/** `tool/result.meta.durationMs` is the tool's own measurement; it wins over the
+ * timestamp gap, which is only what the two log rows can prove. */
+function metaDurationMs(value: unknown): number | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const duration = num((value as Record<string, unknown>)['durationMs']);
+  return duration !== undefined && duration >= 0 ? duration : undefined;
+}
+
 /** A seq in the shape the log writes it: a safe integer of at least 1. */
 function seqNumber(value: unknown): number | undefined {
   const parsed = num(value);
@@ -597,7 +605,8 @@ export function rowFromEvent(
         truncated: false,
         done: false,
       };
-    case 'tool/result':
+    case 'tool/result': {
+      const durationMs = metaDurationMs(payload['meta']);
       return {
         ...base,
         kind: 'tool',
@@ -610,8 +619,10 @@ export function rowFromEvent(
         truncated: payload['truncated'] === true,
         ...(str(payload['code']) === undefined ? {} : { errorCode: str(payload['code']) }),
         ...(payload['meta'] === undefined ? {} : { meta: payload['meta'] }),
+        ...(durationMs === undefined ? {} : { durationMs }),
         done: true,
       };
+    }
     case 'progress/update': {
       const text = str(payload['text'])?.trim();
       if (text === undefined || text === '') return null;
@@ -777,10 +788,15 @@ function mergeRows(existing: Row, incoming: Row): Row {
       ...(incoming.errorCode === undefined ? {} : { errorCode: incoming.errorCode }),
       ...(incoming.meta === undefined ? {} : { meta: incoming.meta }),
       done: existing.done || incoming.done,
-      // Call and result share a row. Their timestamps are the only duration
-      // the transcript itself can prove; a non-positive gap is left out rather
-      // than rendered as a fake "0 ms" measurement.
-      ...(incoming.ts > existing.ts ? { durationMs: incoming.ts - existing.ts } : {}),
+      // Call and result share a row. The tool's own `meta.durationMs` is the
+      // measurement; the timestamp gap is only a fallback for logs that did not
+      // record one. A non-positive gap is left out rather than rendered as a
+      // fake "0 ms" measurement.
+      ...(incoming.durationMs !== undefined
+        ? { durationMs: incoming.durationMs }
+        : incoming.ts > existing.ts
+          ? { durationMs: incoming.ts - existing.ts }
+          : {}),
     };
     return merged;
   }

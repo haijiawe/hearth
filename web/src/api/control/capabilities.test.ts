@@ -85,7 +85,6 @@ describe('configuredGroups', () => {
         plugins: [entry],
         experts: [entry],
         teams: [entry],
-        bundles: [entry],
         mcp: [entry],
         skills: [entry],
       }),
@@ -94,7 +93,6 @@ describe('configuredGroups', () => {
       'plugins',
       'experts',
       'teams',
-      'bundles',
       'mcp',
       'skills',
     ]);

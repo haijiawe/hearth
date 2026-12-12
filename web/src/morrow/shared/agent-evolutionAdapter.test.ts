@@ -1,5 +1,6 @@
 // agent-evolutionAdapter 的纯函数测试：输入是投影行，输出是 Morrow 模型，不需要 DOM。
 import { describe, expect, it } from 'vitest';
+import { setLocale } from '../../i18n';
 import {
   adapt,
   adapterStatus,
@@ -42,6 +43,13 @@ const base: AdapterInput = {
   version: '0.4.0',
   sessions: [],
   canvasOpen: true,
+  permissionPresets: [
+    { value: 'read-only', name: 'read-only', sandbox: 'read-only', approve: 'web' },
+    { value: 'workspace-write', name: 'workspace-write', sandbox: 'workspace-write', approve: 'web' },
+    { value: 'danger-full-access', name: 'danger-full-access', sandbox: 'full-access', approve: 'never' },
+  ],
+  defaultSandbox: 'workspace-write',
+  defaultApprove: 'web',
 };
 
 describe('agent-evolutionAdapter', () => {
@@ -52,11 +60,20 @@ describe('agent-evolutionAdapter', () => {
     expect(adapterStatus({ status: 'running', connecting: false, needsResync: false })).toBe('live');
   });
 
+  it('localizes the unnamed session title instead of hard-coding Chinese', async () => {
+    await setLocale('en');
+    try {
+      expect(adapt(base).title).toBe('Untitled session');
+    } finally {
+      await setLocale('zh');
+    }
+  });
+
   it('keeps user and assistant rows, and folds a run of tool rows into one group', () => {
     const rows: Row[] = [
       row({ kind: 'user', key: 'u1', seq: 1, text: 'hello', attachments: 0, attachmentLabels: [] }),
-      row({ kind: 'tool', key: 't1', seq: 2, callId: 'c1', tool: 'read', args: {}, truncated: false, done: true, ok: true }),
-      row({ kind: 'tool', key: 't2', seq: 3, callId: 'c2', tool: 'grep', args: {}, truncated: false, done: false }),
+      row({ kind: 'tool', key: 't1', seq: 2, callId: 'c1', tool: 'read', args: { path: 'a.ts' }, output: 'const a = 1', truncated: false, done: true, ok: true, durationMs: 42 }),
+      row({ kind: 'tool', key: 't2', seq: 3, callId: 'c2', tool: 'grep', args: { q: 'a' }, truncated: false, done: false }),
       row({ kind: 'assistant', key: 'a1', seq: 4, text: 'hi', streaming: true }),
     ];
     const messages = rowsToMessages(rows);
@@ -64,6 +81,12 @@ describe('agent-evolutionAdapter', () => {
     const exec = messages[1];
     if (exec === undefined || exec.kind !== 'exec') throw new Error('expected an exec group');
     expect(exec.items.map((item) => item.status)).toEqual(['done', 'running']);
+    expect(exec.items[0]).toMatchObject({
+      label: 'read',
+      args: { path: 'a.ts' },
+      output: 'const a = 1',
+      durationMs: 42,
+    });
     expect(exec.status).toBe('running');
     const assistant = messages[2];
     if (assistant === undefined || assistant.kind !== 'assistant') throw new Error('expected assistant');
@@ -76,6 +99,31 @@ describe('agent-evolutionAdapter', () => {
     ];
     const messages = rowsToMessages(rows);
     expect(messages.map((message) => message.kind)).toEqual(['thinking', 'assistant']);
+  });
+
+  it('keeps the attachments and seq a user row recorded', () => {
+    const rows: Row[] = [
+      row({
+        kind: 'user',
+        key: 'u1',
+        seq: 7,
+        text: '看这张图',
+        attachments: 1,
+        attachmentLabels: ['shot.png'],
+        attachmentItems: [
+          { id: 'blob1', kind: 'image', name: 'shot.png', bytes: 32, mediaType: 'image/png' },
+          { kind: 'file', path: 'README.md', name: 'README.md', bytes: 10 },
+        ],
+      }),
+    ];
+    const messages = rowsToMessages(rows);
+    const user = messages[0];
+    if (user === undefined || user.kind !== 'user') throw new Error('expected user');
+    expect(user.seq).toBe(7);
+    expect(user.attachments).toEqual([
+      { id: 'blob1', kind: 'image', name: 'shot.png', bytes: 32, mediaType: 'image/png' },
+      { kind: 'file', path: 'README.md', name: 'README.md', bytes: 10 },
+    ]);
   });
 
   it('reads the plan out of todo_write instead of counting messages', () => {
@@ -108,14 +156,20 @@ describe('agent-evolutionAdapter', () => {
     expect(adapt({ ...base, status: 'idle' }).composer.running).toBe(false);
   });
 
-  it('draws a turn separator only at the start of a turn', () => {
+  it('draws a turn separator only at the start of a turn, carrying its end seq', () => {
     const rows: Row[] = [
       row({ kind: 'turn', key: 't1', seq: 1, turn: 1, phase: 'start' }),
       row({ kind: 'user', key: 'u1', seq: 2, text: '你好' }),
-      row({ kind: 'turn', key: 't2', seq: 3, turn: 1, phase: 'end', reason: 'ok' }),
+      row({ kind: 'assistant', key: 'a1', seq: 3, text: '答案', streaming: false }),
+      row({ kind: 'turn', key: 't2', seq: 4, turn: 1, phase: 'end', reason: 'ok' }),
     ];
-    const kinds = rowsToMessages(rows).map((m) => m.kind);
+    const messages = rowsToMessages(rows);
+    const kinds = messages.map((m) => m.kind);
     expect(kinds.filter((k) => k === 'turn').length).toBe(1);
+    const turn = messages.find((m) => m.kind === 'turn');
+    expect(turn?.kind === 'turn' ? turn.endSeq : undefined).toBe(4);
+    const assistant = messages.find((m) => m.kind === 'assistant');
+    expect(assistant?.kind === 'assistant' ? assistant.seq : undefined).toBe(3);
   });
 
   it('keeps an error row instead of dropping it', () => {
@@ -129,6 +183,20 @@ describe('agent-evolutionAdapter', () => {
 
   it('says 未记录 for a model the log never recorded', () => {
     expect(adapt(base).composer.model).toBe('未记录');
+  });
+
+  it('names the permission preset the log recorded instead of hard-coding one', () => {
+    expect(adapt({ ...base, sandbox: 'workspace-write', approve: 'web' }).composer.permission).toBe('工作区内修改');
+    expect(adapt({ ...base, sandbox: 'read-only', approve: 'web' }).composer.permission).toBe('仅可查看');
+    expect(adapt({ ...base, sandbox: 'full-access', approve: 'never' }).composer.permission).toBe('完全权限');
+    // 日志没记时才退到进程默认——那是建会话时真正落下的组合。
+    expect(adapt(base).composer.permission).toBe('工作区内修改');
+    expect(adapt({ ...base, sandbox: 'full-access', approve: 'never' }).composer.permission).toBe('完全权限');
+    // 不是任何预设的组合就是自定义，不硬套到最近的一档。
+    expect(adapt({ ...base, sandbox: 'workspace-write', approve: 'never' }).composer.permission).toBe('自定义');
+    expect(adapt({ ...base, sandbox: 'workspace-write', approve: 'never' }).composer.permissionValue).toBe('custom');
+    // 进程没给预设表：不写死「每次询问」冒充事实。
+    expect(adapt({ ...base, permissionPresets: [] }).composer.permission).toBe('未记录');
   });
 
   it('lists the sessions it was given instead of claiming there are none', () => {

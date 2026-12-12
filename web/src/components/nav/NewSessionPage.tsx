@@ -16,6 +16,7 @@ import type { AgentPreset } from '../../state/presets/agentPresets';
 import type { NewSessionDefaults } from '../../state/preferences/preferences';
 import { visibleWorkbenches } from '../../state/workspace/workbenchPolicy';
 import { ModelChip } from '../ui/ModelChip';
+import { workspaceName } from './format';
 import '../../styles/shell/nav.css';
 import { t as ui, workbenchDescription, workbenchName } from '../../i18n';
 
@@ -50,6 +51,13 @@ export interface NewSessionPageProps {
    * there is no second box that could disagree with the column.
    */
   workspace: string;
+  /** Folders the app already knows, offered as one-click context switches. */
+  workspaces?: string[];
+  /** Opens the platform folder chooser from this page, not only the sidebar. */
+  onPickWorkspace?: () => void;
+  workspacePicking?: boolean;
+  workspaceError?: string | null;
+  onChooseWorkspace?: (path: string) => void;
   defaultSlug: string;
   /** 本机保存的智能体预设；空数组表示没有预设，页面不画这一项。 */
   presets?: readonly AgentPreset[];
@@ -229,6 +237,65 @@ export function NewSessionPage(props: NewSessionPageProps) {
           <h1>{ui('想做什么？')}</h1>
         </header>
 
+        {props.onPickWorkspace === undefined ? null : (
+          <section className="nav-start-workspace" data-testid="new-workspace">
+            <div className="nav-start-workspace-copy">
+              <span className="nav-start-workspace-kicker">{ui('工作区')}</span>
+              <span className="nav-start-workspace-hint">
+                {trimmed === ''
+                  ? ui('先选一个文件夹；之后每条会话都在其中读写文件。')
+                  : ui('这个会话将在这个文件夹里工作。')}
+              </span>
+            </div>
+            <button
+              type="button"
+              className={`nav-start-workspace-pick${trimmed === '' ? ' is-empty' : ''}`}
+              data-testid="new-workspace-pick"
+              title={trimmed === '' ? ui('选择一个文件夹作为工作区') : trimmed}
+              aria-label={
+                trimmed === ''
+                  ? ui('选择工作区文件夹')
+                  : ui('当前工作区 {v1}，点击更换', { v1: trimmed })
+              }
+              disabled={props.workspacePicking === true}
+              onClick={props.onPickWorkspace}
+            >
+              <span className="nav-folder" aria-hidden="true" />
+              <span className="nav-start-workspace-name">
+                {trimmed === '' ? ui('选择文件夹') : workspaceName(trimmed) || trimmed}
+              </span>
+              <span className="nav-start-workspace-change">
+                {props.workspacePicking === true
+                  ? ui('等待选择…')
+                  : trimmed === ''
+                    ? ui('选择')
+                    : ui('更换文件夹')}
+              </span>
+            </button>
+            {(props.workspaces ?? []).filter((path) => path !== trimmed).length > 0 && (
+              <div className="nav-start-workspace-recent" aria-label={ui('最近使用')}>
+                {(props.workspaces ?? [])
+                  .filter((path) => path !== trimmed)
+                  .slice(0, 3)
+                  .map((path) => (
+                    <button
+                      key={path}
+                      type="button"
+                      className="nav-start-workspace-chip mono"
+                      title={path}
+                      onClick={() => props.onChooseWorkspace?.(path)}
+                    >
+                      {workspaceName(path) || path}
+                    </button>
+                  ))}
+              </div>
+            )}
+            {props.workspaceError === undefined || props.workspaceError === null ? null : (
+              <p className="nav-start-workspace-error" role="alert">{props.workspaceError}</p>
+            )}
+          </section>
+        )}
+
         {loading && (
           <p className="nav-note" role="status">{ui('ui.52797eab69')}</p>
         )}
@@ -369,20 +436,24 @@ export function NewSessionPage(props: NewSessionPageProps) {
             </div>
 
             <p className="nav-start-note muted">
-              <span
-                className={`nav-start-where${trimmed === '' ? ' is-empty' : ''}${workspaceInvalid ? ' is-invalid' : ''}`}
-                title={trimmed === '' ? undefined : trimmed}
-                data-testid="new-where"
-              >
-                {trimmed === ''
-                  ? ui('dyn.b7b2e99bcf')
-                  : workspaceInvalid
-                    ? ui('ui.aecbe52138')
-                    : trimmed}
-              </span>
+              {props.onPickWorkspace === undefined ? (
+                <span
+                  className={`nav-start-where${trimmed === '' ? ' is-empty' : ''}${workspaceInvalid ? ' is-invalid' : ''}`}
+                  title={trimmed === '' ? undefined : trimmed}
+                  data-testid="new-where"
+                >
+                  {trimmed === ''
+                    ? ui('dyn.b7b2e99bcf')
+                    : workspaceInvalid
+                      ? ui('ui.aecbe52138')
+                      : trimmed}
+                </span>
+              ) : null}
               {selected !== undefined && (
                 <>
-                  <span className="nav-start-dot" aria-hidden="true">·</span>
+                  {props.onPickWorkspace === undefined && (
+                    <span className="nav-start-dot" aria-hidden="true">·</span>
+                  )}
                   <span className="nav-start-desc" title={packDescription(selected)}>
                     {packDescription(selected)}
                   </span>

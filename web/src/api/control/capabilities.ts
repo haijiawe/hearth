@@ -28,9 +28,12 @@ export interface CapabilityReport {
   mcp: CapabilityEntry[];
 }
 
-/** One group of entries, ready to render. */
+/** One group of entries, ready to render. `bundles` is deliberately not a
+ * visible group: a pack is itself a plugin, so it already appears under
+ * `plugins`; showing it twice is a marketplace-shaped duplicate, not a
+ * capability of this project. */
 export interface ConfiguredGroup {
-  group: keyof Omit<CapabilityReport, 'mode' | 'workspace' | 'model'>;
+  group: Exclude<keyof Omit<CapabilityReport, 'mode' | 'workspace' | 'model'>, 'bundles'>;
   title: string;
   detail: string;
   entries: CapabilityEntry[];
@@ -40,7 +43,6 @@ const GROUP_ORDER: readonly ConfiguredGroup['group'][] = [
   'plugins',
   'experts',
   'teams',
-  'bundles',
   'mcp',
   'skills',
 ];
@@ -57,10 +59,6 @@ const GROUP_TEXT: Record<ConfiguredGroup['group'], { title: string; detail: stri
   teams: {
     title: 'ui.21d7042ff0',
     detail: 'dyn.ed14915217',
-  },
-  bundles: {
-    title: 'dyn.1ee334b1f1',
-    detail: 'dyn.7ddb76d08a',
   },
   mcp: {
     title: 'cap.servers',

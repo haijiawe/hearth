@@ -900,6 +900,35 @@ textarea.input {
   word-break: break-all;
 }
 
+.approval-choices {
+  display: grid;
+  gap: 6px;
+  margin: 10px 0;
+}
+
+.approval-choice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 7px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  text-align: left;
+}
+
+.approval-choice strong {
+  font-size: 12px;
+}
+.approval-choice span {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+.approval-choice.is-on {
+  border-color: var(--accent);
+  background: var(--bg-raised);
+}
+
 .approval-note {
   display: block;
   margin: 10px 0;

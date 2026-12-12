@@ -71,6 +71,14 @@ function editorNotice(tab: FileTab): string | null {
   return null;
 }
 
+/** A host-level request to open one file, optionally at a line. */
+export interface WorkbenchOpenRequest {
+  /** Monotonic: two clicks on the same path are two requests. */
+  seq: number;
+  path: string;
+  line?: number;
+}
+
 export interface WorkbenchProps {
   sessionId: string;
   /** The session header, built by SessionView so both layouts share one node. */
@@ -116,6 +124,12 @@ export interface WorkbenchProps {
    */
   changesTurn?: number | null;
   /**
+   * A file reference clicked in the conversation. Unlike the global
+   * `openInWorkbench` event, this request is also honoured when the panel was
+   * closed at click time and mounts a moment later.
+   */
+  openRequest?: WorkbenchOpenRequest | null;
+  /**
    * What each turn wrote, folded by the session store.
    *
    * The workbench does not read the log itself — it has no session store — so
@@ -148,6 +162,7 @@ export function Workbench({
   terminal,
   changesRequest,
   changesTurn,
+  openRequest = null,
   turnChanges = [],
   agentWrite = null,
 }: WorkbenchProps) {
@@ -177,6 +192,14 @@ export function Workbench({
     if (request.line === undefined) store.openFile(request.path);
     else store.openHit(request.path, request.line);
   }), [sessionId, store]);
+
+  // 面板可能是在点击之后才挂载的（右栏原来关着）。这条 prop 走和全局事件
+  // 相同的两条路径，但请求由宿主持有，lazy chunk 加载完也不会丢。
+  useEffect(() => {
+    if (openRequest === null) return;
+    if (openRequest.line === undefined) store.openFile(openRequest.path);
+    else store.openHit(openRequest.path, openRequest.line);
+  }, [openRequest, store]);
 
   // A write in the log is the only signal this pane gets that the disk moved.
   // The seq is in the dependency list because two writes to one file are two

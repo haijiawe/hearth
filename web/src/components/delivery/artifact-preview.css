@@ -102,5 +102,5 @@
   width: 100%;
   height: 320px;
   border: 0;
-  background: #fff;
+  background: var(--bg-raised);
 }

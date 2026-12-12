@@ -23,7 +23,7 @@
   --static-neutral-bluish-100: rgb(236, 232, 221);
   --static-neutral-bluish-200: rgb(221, 215, 200);
   --static-neutral-bluish-300: rgb(191, 184, 167);
-  --static-neutral-bluish-700: rgb(109, 112, 103);
+  --static-neutral-bluish-700: rgb(100, 103, 94);
   --static-neutral-bluish-800: rgb(86, 92, 83);
   --static-neutral-bluish-850: rgb(65, 71, 63);
   --static-neutral-bluish-875: rgb(48, 54, 47);
@@ -34,15 +34,15 @@
 
   --static-green-500: rgb(45, 116, 83);
   --static-amber-100: rgb(251, 241, 220);
-  --static-amber-500: rgb(154, 106, 31);
+  --static-amber-500: rgb(140, 95, 26);
   --static-amber-900: rgb(95, 67, 20);
   --static-red-400: rgb(226, 154, 134);
-  --static-red-600: rgb(177, 78, 61);
+  --static-red-600: rgb(165, 70, 54);
   --static-blue-75: rgb(223, 242, 238);
   --static-blue-500: rgb(15, 122, 116);
   /* 强调色：陶土铜。深色主题换成更亮的一档，保证在深林底上仍能读。 */
   --static-deepseek-400: rgb(244, 160, 112);
-  --static-deepseek-500: rgb(172, 79, 41);
+  --static-deepseek-500: rgb(160, 72, 37);
 
   /* 两种动作色：主按钮用深林，悬停抬到浅一档的林绿。 */
   --static-forest-900: rgb(20, 53, 42);

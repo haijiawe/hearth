@@ -66,6 +66,7 @@ export function MorrowTitlebar({
 }: MorrowTitlebarProps): JSX.Element {
   const railOpen = rightOpen ?? (model.canvas !== null && model.canvas.open);
   const status = ui(STATUS_KEY[model.status]);
+  const product = ui('app.title');
   return (
     <header className="titlebar tb-root">
       <div className="tb-left">
@@ -103,8 +104,8 @@ export function MorrowTitlebar({
             Agent Evolution 的 activeSessionId 为 null 就是「没有活动会话」那一支；
             品牌字是静态文本，不是链接也不是按钮。 */}
         {model.activeSessionId === null ? (
-          <span className="tb-brand" aria-label="Morrow">
-            Morrow
+          <span className="tb-brand" aria-label={product}>
+            {product}
           </span>
         ) : (
           <span className="tb-title" title={model.title}>
@@ -133,7 +134,7 @@ export function MorrowTitlebar({
           {status}
         </span>
         <span className="tb-sep" aria-hidden="true" />
-        <span className="mo-mono mo-muted">{model.composer.model}</span>
+        <span className="tb-product" title={model.composer.model} aria-label={product}>{product}</span>
         {onToggleCanvas === undefined ? null : (
           <button
             type="button"

@@ -1,10 +1,10 @@
 
 // assistant 正文的 Markdown 块：本树原来把整段文本塞进一个 <p>，代码块与标题
 // 都会变成字面量。这些用例钉住「真的按块渲染」，而不是钉住某段文案。
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MorrowConversation } from './MorrowConversation';
 import { demoModel } from '../shared/demo';
-import { interact, mount } from '../../test/render';
+import { interact, mount, waitFor } from '../../test/render';
 import type { MorrowShellModel } from '../shared/types';
 import { preferencesStore } from '../../state/preferences/preferences';
 
@@ -90,6 +90,109 @@ describe('MorrowConversation markdown', () => {
     );
     view.unmount();
   });
+
+  it('opens a tool item into its real arguments and result', () => {
+    const model = modelWith([
+      {
+        kind: 'exec',
+        id: 'e1',
+        title: 'read',
+        status: 'done',
+        items: [
+          {
+            id: 'i1',
+            label: 'read',
+            status: 'done',
+            args: { path: 'README.md' },
+            output: '# Hearth',
+            durationMs: 42,
+          },
+        ],
+      },
+    ]);
+    const view = mount(<MorrowConversation model={model} />);
+    const group = view.container.querySelector<HTMLButtonElement>('.mo-exec-head');
+    if (group === null) throw new Error('missing exec group');
+    interact(() => group.click());
+    const item = view.container.querySelector<HTMLButtonElement>('.mo-exec-item-head');
+    if (item === null) throw new Error('missing exec item');
+    expect(item.textContent).toContain('42 ms');
+    interact(() => item.click());
+    const detail = view.container.querySelector('.mo-exec-detail');
+    expect(detail?.textContent).toContain('"path": "README.md"');
+    expect(detail?.textContent).toContain('# Hearth');
+    view.unmount();
+  });
+
+  it('draws historical attachments under the user message', () => {
+    const onOpenFile = vi.fn();
+    const model = modelWith([
+      {
+        kind: 'user',
+        id: 'u1',
+        text: '看这两个',
+        attachments: [
+          { id: 'blob1', kind: 'image', name: 'shot.png', bytes: 32, mediaType: 'image/png' },
+          { kind: 'file', path: 'README.md', name: 'README.md', bytes: 10 },
+        ],
+      },
+    ]);
+    const view = mount(<MorrowConversation model={model} onOpenFile={onOpenFile} />);
+    const gallery = view.container.querySelector('.mo-attachment-gallery');
+    expect(gallery).not.toBeNull();
+    expect(view.container.querySelector('.mo-gallery-image')?.getAttribute('aria-label')).toContain('shot.png');
+    const file = view.container.querySelector<HTMLButtonElement>('.mo-gallery-file');
+    if (file === null) throw new Error('missing file attachment');
+    interact(() => file.click());
+    expect(onOpenFile).toHaveBeenCalledWith({ path: 'README.md' });
+    view.unmount();
+  });
+
+  it('opens a file path from assistant prose at the named line', () => {
+    const onOpenFile = vi.fn();
+    const view = mount(
+      <MorrowConversation
+        model={modelWith([{ kind: 'assistant', id: 'a5', text: '看 `web/src/App.tsx:42` 这一行' }])}
+        onOpenFile={onOpenFile}
+      />,
+    );
+    const file = view.container.querySelector<HTMLButtonElement>('button.mo-inline-file');
+    if (file === null) throw new Error('missing file button');
+    interact(() => file.click());
+    expect(onOpenFile).toHaveBeenCalledWith({ path: 'web/src/App.tsx', line: 42 });
+    view.unmount();
+  });
+
+  it('turns the turn +/− badge into the per-turn changes entry', () => {
+    const onOpenChanges = vi.fn();
+    const view = mount(
+      <MorrowConversation
+        model={modelWith([{ kind: 'turn', id: 'r1', turn: 1 }])}
+        turnChanges={[{
+          turn: 1,
+          files: [{
+            path: 'web/src/App.tsx',
+            added: 5,
+            removed: 2,
+            ranges: [],
+            coarse: false,
+            cut: false,
+            writes: 1,
+          }],
+          added: 5,
+          removed: 2,
+        }]}
+        onOpenChanges={onOpenChanges}
+      />,
+    );
+    const badge = view.container.querySelector<HTMLButtonElement>('.mo-turn-changes');
+    expect(badge?.textContent).toContain('+5');
+    expect(badge?.textContent).toContain('−2');
+    if (badge === null) throw new Error('missing turn changes badge');
+    interact(() => badge.click());
+    expect(onOpenChanges).toHaveBeenCalledWith(1);
+    view.unmount();
+  });
 });
 
 describe('MorrowConversation process visibility', () => {
@@ -128,6 +231,78 @@ describe('MorrowConversation process visibility', () => {
     interact(() => preferencesStore().setProcess('brief'));
     expect(view.container.querySelector('.mo-msg-exec')).toBeNull();
     expect(view.container.querySelector('.mo-msg-thinking')).toBeNull();
+    view.unmount();
+  });
+});
+
+describe('MorrowConversation message actions', () => {
+  it('copies the assistant text through the clipboard', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    const view = mount(
+      <MorrowConversation model={modelWith([{ kind: 'assistant', id: 'a1', text: '把这段复制走' }])} />,
+    );
+    const copy = view.container.querySelector<HTMLButtonElement>('[aria-label="复制消息"]');
+    expect(copy).not.toBeNull();
+    interact(() => copy?.click());
+    await waitFor(() => writeText.mock.calls.length > 0);
+    expect(writeText).toHaveBeenCalledWith('把这段复制走');
+    expect(copy?.title).toBe('已复制');
+    view.unmount();
+  });
+
+  it('records a like against the real assistant seq, and toggles it off', async () => {
+    const onFeedback = vi.fn().mockResolvedValue(true);
+    const view = mount(
+      <MorrowConversation
+        model={modelWith([{ kind: 'assistant', id: 'a1', text: '答案', seq: 12 }])}
+        onFeedback={onFeedback}
+      />,
+    );
+    const like = view.container.querySelector<HTMLButtonElement>('[aria-label="这条回答有帮助"]');
+    expect(like).not.toBeNull();
+    interact(() => like?.click());
+    await waitFor(() => onFeedback.mock.calls.length > 0);
+    expect(onFeedback).toHaveBeenCalledWith(12, 'like');
+    await waitFor(() => like?.getAttribute('aria-pressed') === 'true');
+    interact(() => like?.click());
+    await waitFor(() => like?.getAttribute('aria-pressed') === 'false');
+    expect(onFeedback).toHaveBeenLastCalledWith(12, 'like');
+    view.unmount();
+  });
+
+  it('does not draw feedback when the message has no seq', () => {
+    const view = mount(
+      <MorrowConversation
+        model={modelWith([{ kind: 'assistant', id: 'a1', text: '演示消息' }])}
+        onFeedback={vi.fn().mockResolvedValue(true)}
+      />,
+    );
+    expect(view.container.querySelector('[aria-label="这条回答有帮助"]')).toBeNull();
+    expect(view.container.querySelector('[aria-label="复制消息"]')).not.toBeNull();
+    view.unmount();
+  });
+
+  it('branches at the end seq of a completed turn', async () => {
+    const onBranch = vi.fn().mockResolvedValue(true);
+    const view = mount(
+      <MorrowConversation
+        model={modelWith([
+          { kind: 'turn', id: 'r1', turn: 1, seq: 3, endSeq: 9 },
+          { kind: 'user', id: 'u1', text: '问题' },
+          { kind: 'assistant', id: 'a1', text: '答案' },
+        ])}
+        onBranch={onBranch}
+      />,
+    );
+    const branch = view.container.querySelector<HTMLButtonElement>('.mo-turn-branch');
+    expect(branch).not.toBeNull();
+    interact(() => branch?.click());
+    await waitFor(() => onBranch.mock.calls.length > 0);
+    expect(onBranch).toHaveBeenCalledWith(9);
     view.unmount();
   });
 });

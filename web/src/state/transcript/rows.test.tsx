@@ -152,6 +152,39 @@ describe('RowAccumulator', () => {
     });
   });
 
+  it('keeps the call arguments and prefers the tool-reported duration', () => {
+    const accumulator = new RowAccumulator();
+    accumulator.push(
+      envelope({
+        type: 'tool/call',
+        seq: 1,
+        ts: 1_700_000_000_000,
+        payload: { callId: 'c1', tool: 'fs_read', args: { path: 'a.ts' } },
+      }),
+    );
+    accumulator.push(
+      envelope({
+        type: 'tool/result',
+        seq: 2,
+        ts: 1_700_000_000_001,
+        payload: {
+          callId: 'c1',
+          tool: 'fs_read',
+          ok: true,
+          output: 'const a = 1',
+          meta: { durationMs: 42 },
+        },
+      }),
+    );
+    expect(accumulator.rows[0]).toMatchObject({
+      kind: 'tool',
+      callId: 'c1',
+      args: { path: 'a.ts' },
+      output: 'const a = 1',
+      durationMs: 42,
+    });
+  });
+
   it('keeps row keys stable when a row is updated', () => {
     const accumulator = new RowAccumulator();
     accumulator.push(envelope({ type: 'tool/call', seq: 1, payload: { callId: 'c1', tool: 'shell' } }));

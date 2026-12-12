@@ -259,6 +259,10 @@ describe('MorrowTitlebar', () => {
     // 有活动会话时中列是标题，不是品牌字。
     expect(view.container.querySelector('.tb-center .tb-title')).not.toBeNull();
     expect(view.container.querySelector('.tb-brand')).toBeNull();
+    // The product still names itself in the right cluster; the raw model id
+    // lives in the tooltip, not as the app's visible name.
+    expect(view.container.querySelector('.tb-product')?.textContent).toBe('Agent Evolution');
+    expect(view.container.querySelector('.tb-product')?.getAttribute('title')).toBe(model.composer.model);
     view.unmount();
   });
 
@@ -266,7 +270,7 @@ describe('MorrowTitlebar', () => {
     const model = { ...demoModel(DEMO_PRIMARY_ID), activeSessionId: null };
     const view = mount(<MorrowTitlebar model={model} onLeave={() => {}} />);
     const brand = view.container.querySelector('.tb-brand');
-    expect(brand?.textContent).toBe('Morrow');
+    expect(brand?.textContent).toBe('Agent Evolution');
     // 品牌字是静态文本：既不是链接也不是按钮。
     expect(brand?.tagName).toBe('SPAN');
     expect(view.container.querySelector('.tb-center .tb-title')).toBeNull();

@@ -31,6 +31,23 @@ export interface MorrowHostPageProps {
   onOpenSettings: () => void;
   /** 新会话仍由 App 接管（真实路由要建日志）。 */
   onNewSession: () => void;
+  /** 在指定文件夹里新建；App 会把它设为全局工作区再交给新会话页。 */
+  onNewSessionIn?: (workspace: string) => void;
+  workspaces?: string[];
+  workspaceTitles?: Readonly<Record<string, string>>;
+  removedWorkspaces?: readonly string[];
+  workspace?: string;
+  onPickWorkspace?: () => Promise<string | null>;
+  onRemoveWorkspace?: (path: string) => void;
+  onRenameWorkspace?: (path: string, title: string) => void;
+  sidebarGroupBy?: import('../../state/preferences/preferences').SidebarGroupBy;
+  onSidebarGroupBy?: (mode: import('../../state/preferences/preferences').SidebarGroupBy) => void;
+  sidebarArchived?: import('../../state/preferences/preferences').SidebarArchived;
+  onSidebarArchived?: (mode: import('../../state/preferences/preferences').SidebarArchived) => void;
+  pins?: ReadonlySet<string>;
+  onTogglePin?: (id: string) => void;
+  workspacePicking?: boolean;
+  workspaceError?: string | null;
   /** `/healthz` 报的版本。空串表示没读到，侧栏就不画版本号。 */
   version?: string;
 }
@@ -39,6 +56,22 @@ export function MorrowHostPage({
   onLeave,
   onOpenSettings,
   onNewSession,
+  onNewSessionIn,
+  workspaces = [],
+  workspaceTitles,
+  removedWorkspaces,
+  workspace = '',
+  onPickWorkspace,
+  onRemoveWorkspace,
+  onRenameWorkspace,
+  sidebarGroupBy,
+  onSidebarGroupBy,
+  sidebarArchived,
+  onSidebarArchived,
+  pins,
+  onTogglePin,
+  workspacePicking = false,
+  workspaceError = null,
   version = '',
 }: MorrowHostPageProps): JSX.Element {
   const [query, setQuery] = useState<MorrowQuery>(readMorrowQuery);
@@ -250,17 +283,36 @@ export function MorrowHostPage({
     <MorrowHostShell
       model={shown}
       onNewSession={onNewSession}
+      {...(onNewSessionIn === undefined ? {} : { onNewSessionIn })}
+      workspaces={workspaces}
+      {...(workspaceTitles === undefined ? {} : { workspaceTitles })}
+      {...(removedWorkspaces === undefined ? {} : { removedWorkspaces })}
+      workspace={workspace}
+      {...(onPickWorkspace === undefined ? {} : { onPickWorkspace })}
+      {...(onRemoveWorkspace === undefined ? {} : { onRemoveWorkspace })}
+      {...(onRenameWorkspace === undefined ? {} : { onRenameWorkspace })}
+      {...(sidebarGroupBy === undefined ? {} : { sidebarGroupBy })}
+      {...(onSidebarGroupBy === undefined ? {} : { onSidebarGroupBy })}
+      {...(sidebarArchived === undefined ? {} : { sidebarArchived })}
+      {...(onSidebarArchived === undefined ? {} : { onSidebarArchived })}
+      {...(pins === undefined ? {} : { pins })}
+      {...(onTogglePin === undefined ? {} : { onTogglePin })}
+      workspacePicking={workspacePicking}
+      workspaceError={workspaceError}
       onOpenSession={onOpenSession}
       onOpenSettings={onOpenSettings}
       onLeave={onLeave}
       onSend={onSend}
       onSendRich={query.source === 'agent-evolution' ? onSendRich : undefined}
+      onSteer={live?.steer}
       modelOptions={live?.modelCatalog}
       onSelectModel={live?.selectModel}
       effort={live?.effort}
       effortSupported={live?.effortSupported}
       onSelectEffort={live?.setEffort}
+      onSelectPermission={live?.selectPermission}
       onStop={onStop}
+      {...(live === null ? {} : { onFork: live.forkAt, onFeedback: live.recordFeedback })}
       pendingApproval={live?.pendingApproval ?? null}
       onDecideApproval={live?.decide}
       retryPrompt={retryPrompt}

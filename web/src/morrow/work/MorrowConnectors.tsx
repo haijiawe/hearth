@@ -5,12 +5,12 @@
 // 内不会变（插件在服务器绑定端口之前就加载完了），所以这里只读一次，不轮询。
 //
 // 四条规矩，前三条直接来自 crates/server/src/capabilities.rs 的模块注释：
-//   1. **九组永远画出来，空也画。** 缺一个键和空一个列表对界面是两件事，
+//   1. **八组永远画出来，空也画。** 缺一个键和空一个列表对界面是两件事，
 //      而后者才是真的：空组的意思是「一个都没有配置」，不是「不支持」。
 //      所以每一组空着的时候都说一句话，而不是留一个空 <ul>。
 //   2. **active: false 的行是这张表里最有用的一行** —— 那是操作者忘了打开的那个
 //      开关。它必须看起来像「装好了但没启用」，不能看起来像一条禁用的残骸。
-//   3. 读失败要说出来，而不是画九张空表：那样读者会把「没读到」读成「没配置」。
+//   3. 读失败要说出来，而不是画八张空表：那样读者会把「没读到」读成「没配置」。
 //   4. 不提供任何开关。这个面板只读；能改变配置的是 agent-evolution 的配置文件和重启。
 import { useEffect, useState } from 'react';
 import type { JSX } from 'react';
@@ -19,7 +19,7 @@ import { parseReport, type CapabilityEntry } from '../../api/control/capabilitie
 import { t as ui } from '../../i18n';
 import './morrow-connectors.css';
 
-/** 九组里的一组。标题、说明和空态文案都由 key 从 i18n 取。 */
+/** 八组里的一组。标题、说明和空态文案都由 key 从 i18n 取。 */
 interface ConnectorGroup {
   key: string;
   entries: CapabilityEntry[];
@@ -41,7 +41,6 @@ const GROUPS: ReadonlyArray<Pick<ConnectorGroup, 'key'>> = [
   { key: 'plugins' },
   { key: 'experts' },
   { key: 'teams' },
-  { key: 'bundles' },
   { key: 'skills' },
   { key: 'mcp' },
   { key: 'tools' },
@@ -87,7 +86,7 @@ function eventRows(value: unknown): CapabilityEntry[] {
 /**
  * 解码一份快照。
  *
- * 六组借 api/control/capabilities.ts 的 parseReport（它已经按同样的规矩做过防御性解码），
+ * 五组借 api/control/capabilities.ts 的 parseReport（它已经按同样的规矩做过防御性解码），
  * 另外三组——tools / routes / events——它的类型里没有，所以在这里补。补在这里而不是
  * 改那个模块，是因为「界面读得到什么」不该由界面的数据层决定少画一组。
  */
@@ -98,7 +97,6 @@ function decode(value: unknown): ConnectorReport {
     plugins: base.plugins,
     experts: base.experts,
     teams: base.teams,
-    bundles: base.bundles,
     skills: base.skills,
     mcp: base.mcp,
     tools: rows(raw.tools),
@@ -143,7 +141,7 @@ export function MorrowConnectors({ source, onClose }: MorrowConnectorsProps): JS
       },
       (failure: unknown) => {
         if (!live) return;
-        // 失败时**不画九张空表**：空组的意思是「一个都没有配置」，而这里的事实是
+        // 失败时**不画八张空表**：空组的意思是「一个都没有配置」，而这里的事实是
         // 「没读到」。两件事在能力面板里正好相反，压成一种画面就是撒谎。
         setReport(null);
         setError(failure instanceof Error ? failure.message : ui('morrow.connectors.readFailed'));

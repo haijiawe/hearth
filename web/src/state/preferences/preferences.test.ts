@@ -9,6 +9,7 @@ import {
   detailForJump,
   loadPreferences,
   normalizeProcess,
+  normalizeWorkspaceFolders,
   preferencesStore,
 } from './preferences';
 
@@ -140,6 +141,80 @@ describe('preferences', () => {
     expect(store.getSnapshot()).toBe(before);
   });
 
+  it('工作区登记去空白、去重，空目录也会保留', () => {
+    expect(normalizeWorkspaceFolders(['  E:\\work\\one  ', 'E:\\work\\one', '', 3, null])).toEqual([
+      'E:\\work\\one',
+    ]);
+    const storage = new MemoryStorage();
+    const store = createPreferencesStore(storage);
+    const before = store.getSnapshot();
+    store.rememberWorkspaceFolder('  ');
+    expect(store.getSnapshot()).toBe(before);
+    store.rememberWorkspaceFolder('E:\\work\\empty');
+    expect(store.getSnapshot().workspaceFolders).toEqual(['E:\\work\\empty']);
+    store.rememberWorkspaceFolder('E:\\work\\empty');
+    expect(store.getSnapshot().workspaceFolders).toEqual(['E:\\work\\empty']);
+    store.rememberWorkspaceFolder('E:\\work\\two');
+    expect(store.getSnapshot().workspaceFolders).toEqual(['E:\\work\\empty', 'E:\\work\\two']);
+    store.forgetWorkspaceFolder('E:\\work\\empty');
+    expect(store.getSnapshot().workspaceFolders).toEqual(['E:\\work\\two']);
+    expect(JSON.parse(storage.getItem(PREFERENCES_STORAGE_KEY) ?? '{}').workspaceFolders).toEqual([
+      'E:\\work\\two',
+    ]);
+    store.setNewSession({ rememberWorkspace: true });
+    store.rememberWorkspace('E:\\work\\two');
+    store.forgetWorkspaceFolder('E:\\work\\two');
+    expect(store.getSnapshot().newSession.lastWorkspace).toBe('');
+  });
+
+  it('旧偏好没有工作区数组时回落空数组，坏项被丢弃', () => {
+    const storage = new MemoryStorage();
+    storage.setItem(PREFERENCES_STORAGE_KEY, JSON.stringify({ process: 'brief' }));
+    expect(loadPreferences(storage).workspaceFolders).toEqual([]);
+    storage.setItem(
+      PREFERENCES_STORAGE_KEY,
+      JSON.stringify({ workspaceFolders: ['E:\\one', 'E:\\one', 7, '  '] }),
+    );
+    expect(loadPreferences(storage).workspaceFolders).toEqual(['E:\\one']);
+  });
+
+  it('工作区标题跟着登记走，移除后清掉；再次打开会从移除表里回来', () => {
+    const store = createPreferencesStore(new MemoryStorage());
+    store.rememberWorkspaceFolder('E:\\work\\one');
+    store.renameWorkspaceFolder('E:\\work\\one', '  One workspace  ');
+    expect(store.getSnapshot().workspaceTitles).toEqual({ 'E:\\work\\one': 'One workspace' });
+    store.forgetWorkspaceFolder('E:\\work\\one');
+    expect(store.getSnapshot().workspaceFolders).toEqual([]);
+    expect(store.getSnapshot().workspaceTitles).toEqual({});
+    expect(store.getSnapshot().removedWorkspaceFolders).toEqual(['E:\\work\\one']);
+    store.rememberWorkspaceFolder('E:\\work\\one');
+    expect(store.getSnapshot().workspaceFolders).toEqual(['E:\\work\\one']);
+    expect(store.getSnapshot().removedWorkspaceFolders).toEqual([]);
+  });
+
+  it('给尚未登记的工作区起名时自动登记，避免标题丢在会话派生目录上', () => {
+    const store = createPreferencesStore(new MemoryStorage());
+    store.renameWorkspaceFolder('E:\\work\\derived', 'Derived');
+    expect(store.getSnapshot().workspaceFolders).toEqual(['E:\\work\\derived']);
+    expect(store.getSnapshot().workspaceTitles).toEqual({ 'E:\\work\\derived': 'Derived' });
+  });
+
+  it('侧栏视图选项只接受已知值，坏值回落默认', () => {    const storage = new MemoryStorage();
+    storage.setItem(
+      PREFERENCES_STORAGE_KEY,
+      JSON.stringify({ sidebarGroupBy: 'tree', sidebarArchived: 'nope' }),
+    );
+    const loaded = loadPreferences(storage);
+    expect(loaded.sidebarGroupBy).toBe('workspace');
+    expect(loaded.sidebarArchived).toBe('hide');
+    const store = createPreferencesStore(storage);
+    store.setSidebarGroupBy('flat');
+    store.setSidebarArchived('only');
+    expect(store.getSnapshot().sidebarGroupBy).toBe('flat');
+    expect(store.getSnapshot().sidebarArchived).toBe('only');
+    expect(JSON.parse(storage.getItem(PREFERENCES_STORAGE_KEY) ?? '{}').sidebarGroupBy).toBe('flat');
+  });
+
   it('通知开关与链接去向都会发布新快照', () => {
     const store = createPreferencesStore(new MemoryStorage());
     const seen = vi.fn();
@@ -154,8 +229,10 @@ describe('preferences', () => {
   it('reset 回到默认档', () => {
     const store = createPreferencesStore(new MemoryStorage());
     store.setProcess('brief');
+    store.rememberWorkspaceFolder('E:\\work\\one');
     store.reset();
     expect(store.getSnapshot().process).toBe(DEFAULT_PROCESS);
+    expect(store.getSnapshot().workspaceFolders).toEqual([]);
   });
 
   it('存储写不进去时，这次会话里的选择仍然生效', () => {

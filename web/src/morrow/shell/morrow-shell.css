@@ -477,11 +477,433 @@
 }
 
 .morrow-root .sb-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: 0 10px 4px;
   color: var(--text-3);
   font-size: var(--fs-xs-plus);
   font-weight: var(--fw-medium);
   letter-spacing: var(--ls-display);
+}
+
+.morrow-root .sb-group-count {
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: var(--fs-2xs);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--fw-regular);
+  letter-spacing: 0;
+}
+
+/* ---------- 工作区：文件夹是左栏的一等入口 ---------- */
+
+.morrow-root .sb-workspaces {
+  flex: 0 0 auto;
+  padding: 2px 0 6px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 74%, transparent);
+}
+
+/* DSH 式工作区树：工作区是会话的父级，树本身承担滚动，不再把会话
+   摊到另一个「会话」分组里。 */
+.morrow-root .sb-workspaces.is-tree {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+.morrow-root .sb-workspaces-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 10px 4px;
+  color: var(--text-3);
+  font-size: var(--fs-2xs);
+  font-weight: var(--fw-semibold);
+  letter-spacing: var(--ls-caps);
+  text-transform: uppercase;
+}
+
+.morrow-root .sb-workspaces-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: -4px;
+}
+
+.morrow-root .sb-workspace-icon {
+  display: grid;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--r-xs);
+  background: transparent;
+  color: var(--text-3);
+  place-items: center;
+  cursor: pointer;
+}
+
+.morrow-root .sb-workspace-icon:hover:not(:disabled) {
+  border-color: var(--line);
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.morrow-root .sb-workspace-icon:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
+.morrow-root .sb-workspace-icon:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.morrow-root .sb-workspace-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 138px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  list-style: none;
+  scrollbar-gutter: stable;
+}
+
+.morrow-root .sb-workspace {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  min-width: 0;
+  border-radius: var(--r-xs);
+}
+
+.morrow-root .sb-workspace:hover {
+  background: var(--surface-hover);
+}
+
+.morrow-root .sb-workspace.is-active {
+  background: var(--surface-active);
+}
+
+.morrow-root .sb-workspace-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 36px;
+  padding: 3px 8px 3px 10px;
+  border: 0;
+  border-radius: var(--r-xs);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-base);
+  text-align: left;
+  cursor: pointer;
+}
+
+.morrow-root .sb-workspace.is-active .sb-workspace-main {
+  color: var(--text);
+}
+
+.morrow-root .sb-workspace-main svg {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+  color: var(--text-3);
+}
+
+.morrow-root .sb-workspace-caret {
+  display: grid;
+  width: 10px;
+  height: 13px;
+  margin-left: -3px;
+  flex: 0 0 auto;
+  place-items: center;
+  color: var(--text-3);
+  transition: transform var(--dur-fast) ease;
+}
+
+.morrow-root .sb-workspace-caret:not(.is-open) {
+  transform: rotate(-90deg);
+}
+
+.morrow-root .sb-workspace-caret svg {
+  width: 10px;
+  height: 10px;
+}
+
+.morrow-root .sb-workspace-group {
+  padding: 1px 0 3px;
+}
+
+.morrow-root .sb-session-list.sb-workspace-sessions {
+  margin: 0 0 2px 17px;
+  padding: 1px 0 1px 7px;
+  border-left: 1px solid color-mix(in srgb, var(--line) 68%, transparent);
+}
+
+.morrow-root .sb-session-list.sb-workspace-sessions.is-flat {
+  margin: 0;
+  padding: 1px 0;
+  border-left: 0;
+}
+
+/* 树里的行比顶层窄：把常驻但透明的归档/删除按钮收紧，给标题留出可读宽度。 */
+.morrow-root .sb-workspace-sessions .sb-session-main {
+  padding: 0 7px;
+}
+
+.morrow-root .sb-workspace-sessions .sb-session-archive,
+.morrow-root .sb-workspace-sessions .sb-session-delete {
+  padding: 0 3px;
+  font-size: var(--fs-2xs);
+}
+
+.morrow-root .sb-workspace-empty-row {
+  margin: 2px 10px 6px 25px;
+  color: var(--text-3);
+  font-size: var(--fs-2xs);
+  line-height: 1.45;
+}
+
+.morrow-root .sb-workspace-empty {
+  padding: 9px 10px 10px;
+}
+
+.morrow-root .sb-workspace-empty-title {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-2xs);
+  line-height: 1.5;
+}
+
+.morrow-root .sb-workspace-empty .sb-empty-action {
+  margin-top: 7px;
+}
+
+.morrow-root .sb-workspace.is-active .sb-workspace-main svg {
+  color: var(--gold);
+}
+
+.morrow-root .sb-workspace-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.morrow-root .sb-workspace-text {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  flex: 1 1 auto;
+  min-width: 0;
+  line-height: 1.2;
+}
+
+.morrow-root .sb-workspace-count {
+  color: var(--text-3);
+  font-size: var(--fs-2xs);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.morrow-root .sb-workspace-new {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  margin-right: 3px;
+  flex: 0 0 auto;
+  place-items: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-3);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity var(--dur-fast) ease, color var(--dur-fast) ease, border-color var(--dur-fast) ease;
+}
+
+.morrow-root .sb-workspace:hover .sb-workspace-new,
+.morrow-root .sb-workspace.is-active .sb-workspace-new,
+.morrow-root .sb-workspace-new:focus-visible {
+  opacity: 1;
+}
+
+.morrow-root .sb-workspace-new:hover {
+  border-color: var(--line);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.morrow-root .sb-workspace-new svg {
+  width: 11px;
+  height: 11px;
+}
+
+/* DSH 的工作区行操作：悬停才出现，避免每个文件夹常驻两个按钮。 */
+.morrow-root .sb-workspace-more {
+  display: grid;
+  width: 22px;
+  height: 24px;
+  margin-right: 1px;
+  flex: 0 0 auto;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-3);
+  font-family: inherit;
+  font-size: var(--fs-base);
+  line-height: 1;
+  place-items: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--dur-fast) ease, color var(--dur-fast) ease, border-color var(--dur-fast) ease;
+}
+
+.morrow-root .sb-workspace:hover .sb-workspace-more,
+.morrow-root .sb-workspace.is-active .sb-workspace-more,
+.morrow-root .sb-workspace-more:focus-visible {
+  opacity: 1;
+}
+
+.morrow-root .sb-workspace-more:hover {
+  border-color: var(--line);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.morrow-root .sb-workspace-more:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
+/* 水位线下的「展开其余」贴着会话树，不抢行高。 */
+.morrow-root .sb-workspace-more-row {
+  display: block;
+  width: calc(100% - 24px);
+  margin: 2px 0 3px 24px;
+  padding: 3px 7px;
+  border: 0;
+  border-radius: var(--r-xs);
+  background: transparent;
+  color: var(--text-3);
+  font-family: inherit;
+  font-size: var(--fs-2xs);
+  text-align: left;
+  cursor: pointer;
+}
+
+.morrow-root .sb-workspace-more-row:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.morrow-root .sb-workspace-more-row.is-collapse {
+  margin-top: 0;
+}
+
+/* 空目录没有会话可删，留一个只摘登记的入口；移除不会碰磁盘。 */
+.morrow-root .sb-workspace-remove {
+  display: grid;
+  width: 20px;
+  height: 20px;
+  margin-right: 2px;
+  flex: 0 0 auto;
+  place-items: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--dur-fast) ease, color var(--dur-fast) ease, border-color var(--dur-fast) ease;
+}
+
+.morrow-root .sb-workspace:hover .sb-workspace-remove,
+.morrow-root .sb-workspace-remove:focus-visible {
+  opacity: 1;
+}
+
+/* 空目录没有会话可展开，移除入口保持微亮，避免全靠悬停猜。 */
+.morrow-root .sb-workspace-group.is-empty .sb-workspace-remove {
+  opacity: 0.55;
+}
+
+.morrow-root .sb-workspace-group.is-empty .sb-workspace:hover .sb-workspace-remove {
+  opacity: 1;
+}
+
+.morrow-root .sb-workspace-remove:hover {
+  border-color: var(--line);
+  color: var(--rust);
+}
+
+.morrow-root .sb-workspace-remove:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
+.morrow-root .sb-workspace-error {
+  margin: 4px 8px 0;
+  color: var(--rust, #c56b58);
+  font-size: var(--fs-2xs);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.morrow-root .sb-new-scope {
+  max-width: 58px;
+  flex: 0 1 auto;
+  color: var(--text-3);
+  font-size: var(--fs-2xs);
+  font-weight: var(--fw-regular);
+}
+
+.morrow-root .sb-empty-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-base);
+  cursor: pointer;
+}
+
+.morrow-root .sb-empty-action:hover {
+  border-color: var(--line-strong);
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.morrow-root .sb-empty-action svg {
+  width: 12px;
+  height: 12px;
+}
+
+@media (hover: none) {
+  .morrow-root .sb-workspace-new,
+  .morrow-root .sb-workspace-remove {
+    opacity: 1;
+  }
 }
 
 .morrow-root .sb-session-list {
@@ -1323,3 +1745,203 @@ body:has(.morrow-root) .is-resizing-panel * {
   color: var(--rust);
 }
 
+/* 右键菜单：body 上的 fixed 层。它只承载会话动作，不参与左栏布局。 */
+.sb-ctx {
+  position: fixed;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  width: 220px;
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-lg, 0 18px 48px rgb(0 0 0 / 28%));
+}
+
+.sb-ctx-item {
+  display: flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--r-xs);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-ui);
+  text-align: left;
+  cursor: pointer;
+}
+
+.sb-ctx-item:hover,
+.sb-ctx-item:focus-visible {
+  background: var(--surface-hover, var(--code-bg));
+  color: var(--text);
+  outline: none;
+}
+
+.sb-ctx-item.is-danger {
+  color: var(--rust);
+}
+
+.sb-ctx-item:disabled {
+  color: var(--text-3);
+  cursor: default;
+}
+
+.sb-ctx-rule {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--line);
+}
+
+.sb-ctx.sb-view-menu {
+  width: 236px;
+}
+
+.sb-ctx-label {
+  padding: 5px 9px 3px;
+  color: var(--text-3);
+  font-size: var(--fs-2xs);
+  font-weight: var(--fw-semibold);
+}
+
+.sb-ctx-item.is-checked {
+  color: var(--text);
+  font-weight: var(--fw-medium);
+}
+
+.sb-ctx-item.is-checked::after {
+  margin-left: auto;
+  padding-left: 12px;
+  color: var(--gold);
+  content: "✓";
+}
+
+/* 工作区弹窗：和菜单一样挂在 body，避免被侧栏的滚动容器裁切。 */
+.sb-dialog-backdrop {
+  position: fixed;
+  z-index: 90;
+  display: grid;
+  padding: 18px;
+  background: rgb(0 0 0 / 38%);
+  inset: 0;
+  place-items: center;
+}
+
+.sb-dialog {
+  width: min(400px, 100%);
+  padding: 18px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-lg, 12px);
+  background: var(--surface);
+  box-shadow: var(--shadow-lg, 0 24px 64px rgb(0 0 0 / 32%));
+}
+
+.sb-dialog-title {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--fs-lg, 16px);
+  font-weight: var(--fw-semibold);
+  line-height: 1.35;
+}
+
+.sb-dialog-body {
+  margin: 10px 0 0;
+  color: var(--text-2);
+  font-size: var(--fs-ui);
+  line-height: 1.55;
+}
+
+.sb-dialog-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 14px;
+  color: var(--text-3);
+  font-size: var(--fs-2xs);
+}
+
+.sb-dialog-field input {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm, 6px);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-ui);
+}
+
+.sb-dialog-field input:focus {
+  border-color: var(--gold);
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--gold) 20%, transparent);
+}
+
+.sb-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+.sb-dialog-button {
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm, 6px);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-ui);
+  cursor: pointer;
+}
+
+.sb-dialog-button:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.sb-dialog-button.is-primary {
+  border-color: var(--gold);
+  background: var(--gold);
+  color: var(--bg);
+}
+
+.sb-dialog-button.is-danger {
+  border-color: color-mix(in srgb, var(--rust) 60%, var(--line));
+  background: var(--rust);
+  color: #fff;
+}
+
+.sb-dialog-button:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: 2px;
+}
+
+
+/* Product wordmark in the right cluster. The raw provider/model id stays in
+ * the tooltip; the bar itself says which product this is. */
+.morrow-root .tb-product {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-family: var(--font-code);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+@media (max-width: 520px) {
+  .morrow-root .tb-product {
+    display: none;
+  }
+}

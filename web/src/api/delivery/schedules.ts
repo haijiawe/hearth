@@ -27,6 +27,8 @@ export interface ScheduleTask {
   paused: boolean;
   /** A queued manual run, or `null` when none is owed. */
   runRequestedMs: number | null;
+  /** The sandbox fixed when the task was created. */
+  sandbox: string;
 }
 
 /** The whole answer, including the registry path an operator may need. */
@@ -72,6 +74,7 @@ function oneTask(value: unknown): ScheduleTask | null {
     runs: num(row.runs) ?? 0,
     paused: row.paused === true,
     runRequestedMs: num(row.runRequestedMs),
+    sandbox: str(row.sandbox) || 'workspace-write',
   };
 }
 

@@ -166,6 +166,32 @@ describe('ApprovalDialog', () => {
     view.unmount();
   });
 
+  it('turns offered options into the answer, and joins them when several apply', async () => {
+    const question: PendingApproval = {
+      approvalId: 'apr-options',
+      callId: 'call-options',
+      tool: 'ask_user',
+      args: {
+        question: 'which targets?',
+        multiSelect: true,
+        options: [
+          { label: 'postgres', description: 'the primary store' },
+          { label: 'redis', description: 'the cache' },
+        ],
+      },
+      requestedAt: 1_700_000_000_000,
+    };
+    const decided = vi.fn();
+    const view = mount(<ApprovalDialog pending={question} onDecide={decided} />);
+    expect(view.container.textContent).toContain('the primary store');
+    click(view.container, 'postgresthe primary store');
+    click(view.container, 'redis' + 'the cache');
+    click(view.container, '回答');
+    await flush();
+    expect(decided).toHaveBeenCalledWith('allow', 'postgres, redis');
+    view.unmount();
+  });
+
   it('refuses to submit an empty answer to a question', async () => {
     const question: PendingApproval = {
       approvalId: 'apr-3',

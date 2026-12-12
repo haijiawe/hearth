@@ -26,6 +26,35 @@ function formatArgs(args: unknown): string {
   }
 }
 
+interface AskChoice {
+  label: string;
+  description: string;
+}
+
+function askChoices(pending: PendingApproval): { options: AskChoice[]; multi: boolean } {
+  const empty = { options: [], multi: false };
+  if (pending.tool !== 'ask_user' && pending.tool !== 'ask_user_question') return empty;
+  const args = pending.args;
+  if (typeof args !== 'object' || args === null || Array.isArray(args)) return empty;
+  const raw = (args as Record<string, unknown>).options;
+  if (!Array.isArray(raw)) return empty;
+  const options: AskChoice[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) continue;
+    const label = (item as Record<string, unknown>).label;
+    if (typeof label !== 'string' || label.trim() === '') continue;
+    const description = (item as Record<string, unknown>).description;
+    options.push({
+      label: label.trim(),
+      description: typeof description === 'string' ? description : '',
+    });
+  }
+  return {
+    options: options.slice(0, 6),
+    multi: (args as Record<string, unknown>).multiSelect === true,
+  };
+}
+
 /** A call that asked to cross a boundary. Shell asks to leave the sandbox;
  * the file tools ask to touch one path outside the workspace. The server
  * attaches the same `escalate: true` argument to the approval it asks about. */
@@ -54,10 +83,25 @@ export function ApprovalDialog({ pending, busy = false, onDecide }: ApprovalDial
   // A question is an approval with a text answer: the turn is blocked on a
   // person either way, and the answer rides in the same note field the server
   // already records. Only the words differ.
-  const question = pending.tool === 'ask_user';
+  const question = pending.tool === 'ask_user' || pending.tool === 'ask_user_question';
+  const choices = useMemo(() => askChoices(pending), [pending]);
+  const [picked, setPicked] = useState<string[]>([]);
   const escalation = escalationKind(pending);
   const risk = useMemo(() => approvalRiskOf(pending), [pending]);
   const scope = riskScopeText(risk, pending.tool);
+
+  const choose = (label: string): void => {
+    if (choices.multi) {
+      const next = picked.includes(label)
+        ? picked.filter((item) => item !== label)
+        : [...picked, label];
+      setPicked(next);
+      setNote(next.join(', '));
+      return;
+    }
+    setPicked([label]);
+    setNote(label);
+  };
 
   const submit = async (decision: ApprovalDecision): Promise<void> => {
     // An answered question with no words is not an answer. Checked before the
@@ -135,6 +179,24 @@ export function ApprovalDialog({ pending, busy = false, onDecide }: ApprovalDial
             <summary>{ui('原始参数')}</summary>
             <pre className="mono tool-args">{args}</pre>
           </details>
+        )}
+
+        {choices.options.length > 0 && (
+          <div className="approval-choices" role="group" aria-label={ui('approval.choices')}>
+            {choices.options.map((option) => (
+              <button
+                key={option.label}
+                type="button"
+                className={'button button-ghost approval-choice' + (picked.includes(option.label) ? ' is-on' : '')}
+                aria-pressed={picked.includes(option.label)}
+                disabled={disabled}
+                onClick={() => { choose(option.label); }}
+              >
+                <strong>{option.label}</strong>
+                {option.description !== '' && <span>{option.description}</span>}
+              </button>
+            ))}
+          </div>
         )}
 
         <label className="approval-note">

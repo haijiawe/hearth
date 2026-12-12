@@ -15,12 +15,15 @@ import { AgentEvolutionClient, captureToken } from '../../api/core/client';
 import type { CapabilityReport } from '../../api/control/capabilities';
 import type { SubagentRow, SubagentTree } from '../../api/collaboration/subagents';
 import type { DeliveryReport } from '../../api/delivery/delivery';
+import { readFile } from '../../api/workspace/workbench';
+import type { MorrowPresent } from '../shared/types';
 import type { SessionDetailSection } from '../../components/session/SessionDetails';
 import { SessionDetails } from '../../components/session/SessionDetails';
 import { CapabilityPanel } from '../../components/session/panels/CapabilityPanel';
 import { SubagentPanel } from '../../components/collaboration/SubagentPanel';
 import { SubagentWindow } from '../../components/collaboration/SubagentWindow';
 import { DeliveryPanel } from '../../components/delivery/DeliveryPanel';
+import { Presents } from '../../components/delivery/Presents';
 import { UsagePanel } from '../../components/session/UsagePanel';
 import { TeamBoards } from '../../components/collaboration/TeamBoards';
 import { t as ui } from '../../i18n';
@@ -29,6 +32,11 @@ export interface HostTeamPanelProps {
   sessionId: string | null;
   /** Names from the newest llm/call event; empty before the first request. */
   toolNames: readonly string[];
+  /** Files handed over with `present`; the run page is where they now live. */
+  presents?: readonly MorrowPresent[];
+  workspace?: string;
+  /** Open a workspace-relative file in the files panel. */
+  onOpenFile?: (path: string, line?: number) => void;
 }
 
 function reason(failure: unknown): string {
@@ -38,7 +46,13 @@ function reason(failure: unknown): string {
 /** The page a reader lands on when they open the Team preset. */
 const TEAM_SECTION: SessionDetailSection = 'teams';
 
-export function HostTeamPanel({ sessionId, toolNames }: HostTeamPanelProps): JSX.Element {
+export function HostTeamPanel({
+  sessionId,
+  toolNames,
+  presents = [],
+  workspace,
+  onOpenFile,
+}: HostTeamPanelProps): JSX.Element {
   const api = useMemo(() => new AgentEvolutionClient({ token: captureToken() }), []);
   const [section, setSection] = useState<SessionDetailSection>(TEAM_SECTION);
   const [capabilities, setCapabilities] = useState<CapabilityReport | null>(null);
@@ -136,11 +150,22 @@ export function HostTeamPanel({ sessionId, toolNames }: HostTeamPanelProps): JSX
     [api],
   );
 
+  // The preview reads through the same workspace-scoped route as the editor;
+  // an absolute path is never sent to the browser file API.
+  const loadPresentFile = useCallback(
+    (path: string) => readFile(sessionId ?? '', path),
+    [sessionId],
+  );
+
+  const presentKey = presents
+    .map((item) => `${String(item.ts)}:${item.path}`)
+    .join('|');
+
   if (sessionId === null) {
     return (
       <div className="mo-host-details mo-host-details-empty" data-testid="host-team-empty">
-        <p className="mo-host-files-empty-title">{ui('morrow.host.team.empty')}</p>
-        <p className="mo-host-files-empty-note">{ui('morrow.host.team.emptyNote')}</p>
+        <p className="mo-host-files-empty-title">{ui('morrow.host.run.empty')}</p>
+        <p className="mo-host-files-empty-note">{ui('morrow.host.run.emptyNote')}</p>
       </div>
     );
   }
@@ -165,14 +190,37 @@ export function HostTeamPanel({ sessionId, toolNames }: HostTeamPanelProps): JSX
       />
     ),
     delivery: (
-      <DeliveryPanel
-        report={delivery}
-        error={deliveryError}
-        sessionId={sessionId}
-        publish={(id, request) => api.publishPr(id, request)}
-        credential={credentialApi}
-        defaultOpen
-      />
+      <div className="mo-host-delivery">
+        {presents.length === 0 ? null : (
+          <Presents
+            key={presentKey}
+            load={() => Promise.resolve({
+              presents,
+              skipped: 0,
+              truncated: false,
+              note: null,
+            })}
+            {...(workspace === undefined ? {} : { workspace })}
+            loadFile={loadPresentFile}
+            {...(onOpenFile === undefined
+              ? {}
+              : {
+                  onOpen: (path: string): boolean => {
+                    onOpenFile(path);
+                    return true;
+                  },
+                })}
+          />
+        )}
+        <DeliveryPanel
+          report={delivery}
+          error={deliveryError}
+          sessionId={sessionId}
+          publish={(id, request) => api.publishPr(id, request)}
+          credential={credentialApi}
+          defaultOpen
+        />
+      </div>
     ),
     usage: <UsagePanel session={sessionId} load={(id) => api.usage(id)} />,
     teams: (

@@ -91,24 +91,66 @@ describe('MorrowHostShell retry prompt', () => {
     view.unmount();
   });
 
-  it('offers the General, Coding and Team view presets', () => {
+  it('offers only the General and Coding view presets', () => {
     const view = mountHost(null);
     const labels = Array.from(view.container.querySelectorAll<HTMLButtonElement>('.mo-host-preset'))
       .map((node) => node.textContent);
-    expect(labels).toEqual(['通用', '编程', '团队']);
+    expect(labels).toEqual(['通用', '编程']);
     expect(view.container.textContent).not.toContain('交付清单');
     view.unmount();
   });
 
-  it('opens the Team preset on the team panel', () => {
+  it('exposes the infrastructure panels and opens run details from the menu', () => {
     const view = mountHost(null);
-    const team = Array.from(view.container.querySelectorAll<HTMLButtonElement>('.mo-host-preset')).find(
-      (node) => node.textContent === '团队',
-    );
-    interact(() => team?.click());
-    expect(view.container.querySelector('[data-panel="team"]')).not.toBeNull();
+    const opener = Array.from(
+      view.container.querySelectorAll<HTMLButtonElement>('.mo-host-action.mo-host-desktop-only'),
+    ).find((node) => (node.textContent ?? '').startsWith('面板'));
+    if (opener === undefined) throw new Error('missing panel opener');
+    interact(() => opener.click());
+    const labels = Array.from(
+      view.container.querySelectorAll<HTMLElement>('.mo-host-menu-label'),
+    ).map((node) => node.textContent);
+    expect(labels).toEqual([
+      '文件工作台',
+      '运行',
+      '目标与定时',
+      '轨迹',
+      '后台任务',
+      '改动',
+      '浏览器预览',
+      '终端',
+    ]);
+    const run = Array.from(view.container.querySelectorAll<HTMLButtonElement>('.mo-host-menu-row'))
+      .find((node) => (node.textContent ?? '').includes('运行'));
+    if (run === undefined) throw new Error('missing run panel');
+    interact(() => run.click());
+    expect(view.container.querySelector('[data-panel="run"]')).not.toBeNull();
     const active = view.container.querySelector('.mo-host-tab.is-active');
-    expect(active?.textContent).toContain('团队');
+    expect(active?.textContent).toContain('运行');
+    view.unmount();
+  });
+
+  it('opens the command palette with Ctrl K and switches base panels there', () => {
+    const view = mountHost(null);
+    interact(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'k',
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      }));
+    });
+    const palette = view.container.querySelector<HTMLElement>('.mo-palette');
+    expect(palette).not.toBeNull();
+    const labels = Array.from(palette?.querySelectorAll<HTMLElement>('.mo-palette-label') ?? [])
+      .map((node) => node.textContent);
+    expect(labels).toContain('文件工作台');
+    const run = Array.from(palette?.querySelectorAll<HTMLButtonElement>('.mo-palette-row') ?? [])
+      .find((node) => (node.textContent ?? '').includes('运行'));
+    if (run === undefined) throw new Error('missing run palette row');
+    interact(() => run.click());
+    expect(view.container.querySelector('[data-panel="run"]')).not.toBeNull();
+    expect(view.container.querySelector('.mo-palette')).toBeNull();
     view.unmount();
   });
 

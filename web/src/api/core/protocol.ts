@@ -204,6 +204,12 @@ export interface SessionDetail extends SessionSummary {
    * log recorded none; readers then use the process default from the catalog.
    */
   approve?: string;
+  /**
+   * The sandbox mode in force, folded from `session/start.sandbox` and
+   * `sandbox/mode`. Absent when the log recorded none; readers then use the
+   * process default from the permission catalog.
+   */
+  sandbox?: string;
 }
 
 /**
@@ -303,6 +309,66 @@ export interface SwitchWorkbenchResponse {
   seq: number;
 }
 
+/** SetApproveRequest is POST /api/sessions/{id}/approve. */
+export interface SetApproveRequest {
+  approve: string;
+}
+
+/**
+ * PermissionPreset is one named bundle of a sandbox mode and an approval mode.
+ * The host owns the name; built-ins are localized by `value` on the client.
+ */
+export interface PermissionPreset {
+  value: string;
+  name: string;
+  description?: string;
+  sandbox: string;
+  approve: string;
+}
+
+/** PermissionCatalog is GET /api/permissions. */
+export interface PermissionCatalog {
+  presets: PermissionPreset[];
+  defaultPreset: string;
+  defaultSandbox: string;
+  defaultApprove: string;
+}
+
+/** SetPermissionRequest is POST /api/sessions/{id}/permission. */
+export interface SetPermissionRequest {
+  preset: string;
+  /** Required when the preset widens the sandbox; the risk gate's wire form. */
+  confirm?: boolean;
+}
+
+/** Seqs appended by a permission switch; absent means that knob did not move. */
+export interface PermissionChangeSeqs {
+  sandbox?: number;
+  approve?: number;
+}
+
+/** SetPermissionResponse is 201, or 200 when nothing changed. */
+export interface SetPermissionResponse {
+  sessionId: string;
+  preset: string;
+  sandbox: string;
+  approve: string;
+  seqs: PermissionChangeSeqs;
+}
+
+/**
+ * SetApproveResponse is 201 from a change, or 200 for a replayed
+ * Idempotency-Key (which appended nothing). `from` is absent when the log had
+ * recorded no mode before this row.
+ */
+export interface SetApproveResponse {
+  sessionId: string;
+  approve: string;
+  from?: string;
+  /** Values above 2^53 lose precision in JavaScript (Number.MAX_SAFE_INTEGER). */
+  seq: number;
+}
+
 /** 200 from POST /api/sessions/{id}/delete: the log is gone. */
 export interface DeleteSessionResponse {
   sessionId: string;
@@ -357,6 +423,23 @@ export interface CommandResponse {
   command: string;
   name: string;
   /** Values above 2^53 lose precision in JavaScript (Number.MAX_SAFE_INTEGER). */
+  seq: number;
+}
+
+/** FeedbackRequest is POST /api/sessions/{id}/feedback. */
+export interface FeedbackRequest {
+  /** The assistant/message row being judged; it must already exist. */
+  targetSeq: number;
+  rating: 'like' | 'dislike';
+  note?: string;
+}
+
+/** FeedbackResponse is 201 from the feedback route, or 200 for a replay. */
+export interface FeedbackResponse {
+  sessionId: string;
+  targetSeq: number;
+  rating: 'like' | 'dislike';
+  /** The seq of the appended feedback/record row; unchanged on replay. */
   seq: number;
 }
 

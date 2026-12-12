@@ -31,6 +31,13 @@ function click(container: HTMLElement, label: string): void {
   });
 }
 
+/** The one round primary action; its accessible name says Send/Queue/Steer/Stop. */
+function primaryOf(container: HTMLElement): HTMLButtonElement {
+  const button = container.querySelector('[data-testid="composer-primary"]');
+  if (!(button instanceof HTMLButtonElement)) throw new Error('no primary button');
+  return button;
+}
+
 /** Enter (or Shift+Enter) the way a keyboard would: one bubbling keydown. */
 function keydown(input: HTMLTextAreaElement, init: { shiftKey?: boolean } = {}): KeyboardEvent {
   const event = new KeyboardEvent('keydown', {
@@ -79,7 +86,7 @@ describe('Composer', () => {
 
     release();
     await waitFor(() => textarea.value === '');
-    expect(buttonByText(view.container, '发送')).toBeDefined();
+    expect(primaryOf(view.container).getAttribute('aria-label')).toBe('发送消息');
     view.unmount();
   });
 
@@ -92,7 +99,7 @@ describe('Composer', () => {
       <Composer disabled={false} running onSend={onSend} onQueue={onQueue} onSteer={onSteer} />,
     );
     const textarea = textareaOf(view.container);
-    expect(buttonByText(view.container, '排队')).toBeDefined();
+    expect(primaryOf(view.container).getAttribute('aria-label')).toBe('排队');
     expect(textarea.placeholder).toContain('排队消息');
 
     typeInto(textarea, 'after this turn');
@@ -114,11 +121,13 @@ describe('Composer', () => {
       <Composer disabled={false} running onSend={onSend} onSteer={onSteer} onStop={onStop} />,
     );
     const textarea = textareaOf(view.container);
-    // The surface says what Enter will do before anything is typed.
-    expect(buttonByText(view.container, '引导')).toBeDefined();
+    // DSH: an empty draft during a running turn offers Stop; typing flips the
+    // same button to the verb Enter will use.
+    expect(primaryOf(view.container).getAttribute('aria-label')).toBe('停止生成');
     expect(textarea.placeholder).toContain('引导正在运行的回合');
 
     typeInto(textarea, 'also check the retry path');
+    expect(primaryOf(view.container).getAttribute('aria-label')).toBe('引导');
     keydown(textarea);
     await waitFor(() => textarea.value === '');
 
@@ -141,18 +150,14 @@ describe('Composer', () => {
     const view = mount(
       <Composer disabled={false} running onSend={onSend} onSteer={onSteer} onStop={onStop} />,
     );
-    const stopButton = (): HTMLButtonElement => {
-      // 按类名找，而不是「第一个 type=button」：工具条里多一个按钮就让后者
-      // 找到别人（计划模式开关加进来时正是这样红的）。
-      const button = view.container.querySelector('.composer-stop');
-      if (button === null) throw new Error('no Stop button');
-      return button as HTMLButtonElement;
-    };
+    const stopButton = (): HTMLButtonElement => primaryOf(view.container);
 
-    click(view.container, '停止');
+    interact(() => {
+      stopButton().dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
     expect(onStop).toHaveBeenCalledTimes(1);
     // In flight: the label says so and the button is disabled.
-    expect(stopButton().textContent).toBe('正在停止…');
+    expect(stopButton().getAttribute('aria-label')).toBe('正在停止…');
     expect(stopButton().disabled).toBe(true);
 
     // A second click already queued in the same tick (dispatched past the
@@ -164,7 +169,7 @@ describe('Composer', () => {
     expect(onStop).toHaveBeenCalledTimes(1);
 
     release();
-    await waitFor(() => stopButton().textContent === '停止');
+    await waitFor(() => stopButton().getAttribute('aria-label') === '停止生成');
     expect(stopButton().disabled).toBe(false);
     // Stopping is not sending and not steering.
     expect(onSend).not.toHaveBeenCalled();
@@ -179,10 +184,10 @@ describe('Composer', () => {
     const idle = mount(<Composer disabled={false} onSend={onSend} />);
     const idleInput = textareaOf(idle.container);
     // Empty draft: the submit button is disabled and Enter is a no-op.
-    expect(buttonByText(idle.container, '发送').disabled).toBe(true);
+    expect(primaryOf(idle.container).disabled).toBe(true);
     keydown(idleInput);
     typeInto(idleInput, '  \n\t  ');
-    expect(buttonByText(idle.container, '发送').disabled).toBe(true);
+    expect(primaryOf(idle.container).disabled).toBe(true);
     keydown(idleInput);
     expect(onSend).not.toHaveBeenCalled();
     expect(idleInput.value).toBe('  \n\t  '); // the draft is not swallowed
@@ -239,12 +244,8 @@ describe('Composer', () => {
 
     // Wait on the *submit button's* label, not a lookup by name: while the
     // handler is in flight the label is 'sending…', so a by-name lookup races.
-    const submitButton = (): HTMLButtonElement => {
-      const button = view.container.querySelector('button[type="submit"]');
-      if (!(button instanceof HTMLButtonElement)) throw new Error('no submit button');
-      return button;
-    };
-    await waitFor(() => submitButton().textContent === '引导');
+    const submitButton = (): HTMLButtonElement => primaryOf(view.container);
+    await waitFor(() => submitButton().getAttribute('aria-label') === '引导');
     expect(submitButton().disabled).toBe(false);
     expect(onSteer).toHaveBeenCalledWith('retry with backoff');
     expect(onSend).not.toHaveBeenCalled();
@@ -390,7 +391,7 @@ describe('Composer attachments', () => {
     expect(textarea.value).toBe('look at this');
     expect(chips(view.container).length).toBe(1);
     // And the box is usable again, so the retry is possible.
-    expect(buttonByText(view.container, '发送').disabled).toBe(false);
+    expect(primaryOf(view.container).disabled).toBe(false);
     view.unmount();
   });
 
@@ -554,7 +555,7 @@ describe('Composer · 版式', () => {
     running.unmount();
   });
 
-  it('stop sits beside send in the toolbar while a turn runs', () => {
+  it('an empty draft turns the single primary into Stop while a turn runs', () => {
     const view = mount(
       <Composer
         disabled={false}
@@ -565,11 +566,12 @@ describe('Composer · 版式', () => {
       />,
     );
     const right = view.container.querySelector('.composer-toolbar-right');
-    const stop = Array.from(right?.querySelectorAll('button') ?? []).find(
-      (button) => button.textContent === '停止',
-    );
-    expect(stop).toBeDefined();
-    expect(right?.querySelector('button[type="submit"]')?.textContent).toBe('引导');
+    const primary = primaryOf(view.container);
+    // DSH 只有一枚主按钮：空草稿时它是 Stop，草稿出现后才变回 Send/Steer。
+    expect(primary.getAttribute('aria-label')).toBe('停止生成');
+    expect(primary.type).toBe('button');
+    expect(right?.contains(primary)).toBe(true);
+    expect(right?.querySelector('button[type="submit"]')).toBeNull();
     view.unmount();
   });
 });
@@ -658,6 +660,67 @@ describe('Composer · 斜杠命令', () => {
     expect(textarea.value).toBe('/plan');
     expect(chip.getAttribute('aria-pressed')).toBe('false');
     expect(onSend).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it('typing / opens a keyboard command palette; Enter executes the highlighted command', async () => {
+    const onSend = vi.fn(async () => true);
+    const view = mount(<Composer disabled={false} onSend={onSend} />);
+    const textarea = textareaOf(view.container);
+    const chip = view.container.querySelector('.composer-plan');
+    if (!(chip instanceof HTMLButtonElement)) throw new Error('no plan button');
+
+    typeInto(textarea, '/');
+    const menu = view.container.querySelector('.composer-slash');
+    expect(menu).not.toBeNull();
+    expect(menu?.querySelectorAll('[role="option"]').length).toBe(2);
+
+    // Enter belongs to the menu while it is open: it picks /plan instead of
+    // sending the literal slash as a message.
+    keydown(textarea);
+    await flush();
+    expect(chip.getAttribute('aria-pressed')).toBe('true');
+    expect(textarea.value).toBe('');
+    expect(onSend).not.toHaveBeenCalled();
+    expect(view.container.querySelector('.composer-slash')).toBeNull();
+    view.unmount();
+  });
+
+  it('Escape closes the command palette without losing the typed slash', () => {
+    const view = mount(<Composer disabled={false} onSend={vi.fn(async () => true)} />);
+    const textarea = textareaOf(view.container);
+    typeInto(textarea, '/');
+    expect(view.container.querySelector('.composer-slash')).not.toBeNull();
+    interact(() => {
+      textarea.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      }));
+    });
+    expect(view.container.querySelector('.composer-slash')).toBeNull();
+    expect(textarea.value).toBe('/');
+    view.unmount();
+  });
+
+  it('the round + opens the command/attachment menu and its plan row toggles plan mode', () => {
+    const view = mount(<Composer disabled={false} onSend={vi.fn(async () => true)} />);
+    const plus = view.container.querySelector('.composer-plus');
+    if (!(plus instanceof HTMLButtonElement)) throw new Error('no plus button');
+    const chip = view.container.querySelector('.composer-plan');
+    if (!(chip instanceof HTMLButtonElement)) throw new Error('no plan button');
+
+    interact(() => { plus.click(); });
+    expect(plus.getAttribute('aria-expanded')).toBe('true');
+    const menu = view.container.querySelector('.composer-menu');
+    expect(menu).not.toBeNull();
+    const planRow = Array.from(menu?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])
+      .find((row) => row.textContent?.includes('计划模式'));
+    if (planRow === undefined) throw new Error('no plan menu row');
+
+    interact(() => { planRow.click(); });
+    expect(chip.getAttribute('aria-pressed')).toBe('true');
+    expect(view.container.querySelector('.composer-menu')).toBeNull();
     view.unmount();
   });
 });

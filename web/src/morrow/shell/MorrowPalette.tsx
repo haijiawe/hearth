@@ -10,10 +10,18 @@ import type { JSX } from 'react';
 import type { NavSession } from '../shared/types';
 import { t as ui } from '../../i18n';
 
+export interface PalettePanel {
+  id: string;
+  label: string;
+}
+
 export interface MorrowPaletteProps {
   open: boolean;
   sessions: readonly NavSession[];
   activeSessionId: string | null;
+  /** The host's five base panels; omitted by the standalone preview. */
+  panels?: readonly PalettePanel[];
+  onOpenPanel?: (id: string) => void;
   onClose: () => void;
   onOpenSession: (id: string) => void;
   /** 把一条 slash 命令填进输入区；不执行——执行是输入区自己的事。 */
@@ -37,6 +45,8 @@ export function MorrowPalette({
   open,
   sessions,
   activeSessionId,
+  panels = [],
+  onOpenPanel,
   onClose,
   onOpenSession,
   onInsertCommand,
@@ -78,12 +88,24 @@ export function MorrowPalette({
         onClose();
       },
     }));
-    const all = [...commands, ...sessionRows];
+    const panelRows: Row[] = onOpenPanel === undefined
+      ? []
+      : panels.map((panel) => ({
+          id: `panel:${panel.id}`,
+          group: ui('morrow.palette.group.panels'),
+          label: panel.label,
+          description: ui('morrow.palette.panelDesc'),
+          run: () => {
+            onOpenPanel(panel.id);
+            onClose();
+          },
+        }));
+    const all = [...commands, ...panelRows, ...sessionRows];
     if (needle === '') return all;
     return all.filter(
       (row) => row.label.toLowerCase().includes(needle) || row.description.toLowerCase().includes(needle),
     );
-  }, [query, sessions, activeSessionId, onInsertCommand, onClose, onOpenSession]);
+  }, [query, sessions, activeSessionId, panels, onOpenPanel, onInsertCommand, onClose, onOpenSession]);
 
   if (!open) return null;
 

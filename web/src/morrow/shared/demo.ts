@@ -260,7 +260,13 @@ export function demoModel(sessionId?: string | null): MorrowShellModel {
       running: false,
       model: 'deepseek-v4',
       mode: '默认',
-      permission: '每次询问',
+      permission: '工作区内修改',
+      permissionValue: 'workspace-write',
+      permissionOptions: [
+        { value: 'read-only', name: 'read-only', sandbox: 'read-only', approve: 'web' },
+        { value: 'workspace-write', name: 'workspace-write', sandbox: 'workspace-write', approve: 'web' },
+        { value: 'danger-full-access', name: 'danger-full-access', sandbox: 'full-access', approve: 'never' },
+      ],
     },
     canvas: primary
       ? {

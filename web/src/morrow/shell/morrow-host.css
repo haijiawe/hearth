@@ -100,6 +100,167 @@
   margin-bottom: 6px;
 }
 
+.mo-host-command-notice {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  max-width: 800px;
+  margin: 0 auto;
+  padding: 4px 16px 8px;
+  color: var(--mo-muted, #8b8b8b);
+  font-size: 12px;
+}
+
+.mo-host-command-notice-close {
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 2px 4px;
+}
+
+.mo-host-work,
+.mo-host-jobs {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+}
+
+.mo-host-work-head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 10px 6px;
+  border-bottom: 1px solid var(--mo-border, rgba(127, 127, 127, 0.18));
+}
+
+.mo-host-work-tab {
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mo-muted, #8b8b8b);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 4px 8px;
+}
+
+.mo-host-work-tab:hover,
+.mo-host-work-tab.is-active {
+  background: var(--mo-hover, rgba(127, 127, 127, 0.12));
+  color: var(--mo-fg, currentColor);
+}
+
+.mo-host-work-empty,
+.mo-host-work-note {
+  margin: 12px;
+  color: var(--mo-muted, #8b8b8b);
+  font-size: 12px;
+}
+
+.mo-host-work-note.is-error {
+  color: var(--mo-danger, #d14343);
+}
+
+.mo-host-work-schedules {
+  min-height: 0;
+  overflow: auto;
+}
+
+.mo-host-trajectory {
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.mo-host-jobs {
+  padding: 8px 0 12px;
+}
+
+.mo-host-jobs-head {
+  margin: 8px 12px 4px;
+  color: var(--mo-muted, #8b8b8b);
+  font-size: 11px;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.mo-host-jobs-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mo-host-jobs-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 3px 12px;
+  color: var(--mo-fg, currentColor);
+  font-size: 12px;
+}
+
+.mo-host-jobs-row:hover {
+  background: var(--mo-hover, rgba(127, 127, 127, 0.08));
+}
+
+.mo-host-jobs-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--mo-muted, #8b8b8b);
+  flex: none;
+}
+
+.mo-host-jobs-dot.is-running {
+  background: var(--mo-accent, #4176e6);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mo-accent, #4176e6) 18%, transparent);
+}
+
+.mo-host-jobs-dot.is-error,
+.mo-host-jobs-dot.is-failed {
+  background: var(--mo-danger, #d14343);
+}
+
+.mo-host-jobs-tool {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mo-mono, ui-monospace, monospace);
+}
+
+.mo-host-jobs-meta {
+  margin-left: auto;
+  color: var(--mo-muted, #8b8b8b);
+  font-size: 11px;
+  flex: none;
+}
+
+.mo-host-jobs-kill {
+  flex: none;
+  border: 1px solid var(--mo-border, rgba(127, 127, 127, 0.2));
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mo-muted, #8b8b8b);
+  cursor: pointer;
+  font-size: 11px;
+  padding: 2px 7px;
+}
+
+.mo-host-jobs-kill:hover {
+  color: var(--mo-danger, #d14343);
+  border-color: var(--mo-danger, #d14343);
+}
+
 /* 宿主是深海主题，不能用 Agent Evolution 亮色主题的 banner 底色：否则
    标题和按钮会变成浅色字压在米色底上。这里用 Morrow 自己的 surface/amber
    令牌重新着色，只影响宿主里的这两条。 */
@@ -1214,6 +1375,57 @@ body.mo-host-resizing .mo-host-resize::after {
   flex: none;
 }
 
+/* The run panel is the only home for plan, tools, subagents, delivery, cost
+   and team boards. The plan is a bounded summary at the top; the detail tabs
+   keep the remaining height instead of turning the pane into one long page. */
+.mo-host-run {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.mo-host-run-plan {
+  flex: 0 0 auto;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-inset);
+}
+
+.mo-host-run-plan .plan-strip {
+  margin: 6px 8px;
+  min-height: 38px;
+  padding: 5px 8px;
+}
+
+.mo-host-run-plan-body {
+  max-height: min(42vh, 360px);
+  overflow: auto;
+  border-top: 1px solid var(--line);
+}
+
+.mo-host-run-plan-body .plan-panel {
+  padding: 12px 12px 16px;
+}
+
+.mo-host-run-body {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.mo-host-delivery {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.mo-host-run-body > .mo-host-details {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
 /* 计划条在对话列里只是一条摘要，不需要 22px 的上下留白；宿主给它 3px 的内边距，
    点开仍然进右栏的计划面板。 */
 .mo-host-planstrip .plan-strip {
@@ -1244,10 +1456,15 @@ body.mo-host-resizing .mo-host-resize::after {
 }
 
 .mo-host-details .session-details-tab {
+  padding: 5px 9px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: transparent;
   color: var(--text-2);
 }
 
 .mo-host-details .session-details-tab[aria-selected='true'] {
+  border-color: var(--line);
   background: var(--surface-active);
   color: var(--text);
 }

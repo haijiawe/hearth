@@ -51,10 +51,21 @@ export function AgentPresetsSection({ packs, loading, error, onRetry }: AgentPre
   const [draft, setDraft] = useState<Draft | null>(null);
   const [draftError, setDraftError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
+  const [notice, setNotice] = useState<string | null>(null);
 
   const known = new Set(packs.map((pack) => pack.slug));
   const catalogReady = !loading && error === null && packs.length > 0;
   const defaultId = state.defaultId;
+  const normalizedQuery = query.trim().toLocaleLowerCase();
+  const visiblePresets = normalizedQuery === ''
+    ? state.presets
+    : state.presets.filter((preset) =>
+      [preset.name, preset.description, preset.workbench, preset.model]
+        .join(' ')
+        .toLocaleLowerCase()
+        .includes(normalizedQuery),
+    );
 
   const startCreate = (): void => {
     setDraft({
@@ -66,12 +77,26 @@ export function AgentPresetsSection({ packs, loading, error, onRetry }: AgentPre
     });
     setDraftError(null);
     setConfirming(null);
+    setNotice(null);
   };
 
   const startEdit = (preset: (typeof state.presets)[number]): void => {
     setDraft(draftFor(preset));
     setDraftError(null);
     setConfirming(null);
+    setNotice(null);
+  };
+
+  const duplicate = (preset: (typeof state.presets)[number]): void => {
+    const suffix = ` ${ui('settings.presets.copySuffix')}`;
+    const name = `${preset.name.slice(0, MAX_PRESET_NAME - suffix.length).trimEnd()}${suffix}`;
+    const created = store.create({
+      name,
+      description: preset.description,
+      workbench: preset.workbench,
+      model: preset.model,
+    });
+    setNotice(created === null ? ui('settings.presets.error.save') : ui('settings.presets.duplicated'));
   };
 
   const closeDraft = (): void => {
@@ -118,16 +143,42 @@ export function AgentPresetsSection({ packs, loading, error, onRetry }: AgentPre
   return (
     <div className="settings-presets">
       <div className="settings-presets-head">
-        <button
-          type="button"
-          className="button button-primary"
-          data-testid="settings-preset-new"
-          disabled={!catalogReady || draft !== null || state.presets.length >= MAX_AGENT_PRESETS}
-          onClick={startCreate}
-        >
-          {ui('settings.presets.new')}
-        </button>
+        <div className="settings-presets-heading">
+          <span className="settings-presets-kicker">{ui('settings.presets.heading')}</span>
+          <strong>{ui('settings.presets.capacity', {
+            v1: state.presets.length,
+            v2: MAX_AGENT_PRESETS,
+          })}</strong>
+        </div>
+        <div className="settings-presets-tools">
+          {state.presets.length > 0 ? (
+            <input
+              type="search"
+              className="settings-preset-input settings-preset-search"
+              data-testid="settings-preset-search"
+              aria-label={ui('settings.presets.search')}
+              placeholder={ui('settings.presets.searchPlaceholder')}
+              value={query}
+              onChange={(event) => {
+                setQuery(event.currentTarget.value);
+              }}
+            />
+          ) : null}
+          <button
+            type="button"
+            className="button button-primary"
+            data-testid="settings-preset-new"
+            disabled={!catalogReady || draft !== null || state.presets.length >= MAX_AGENT_PRESETS}
+            onClick={startCreate}
+          >
+            {ui('settings.presets.new')}
+          </button>
+        </div>
       </div>
+
+      {notice === null ? null : (
+        <p className="settings-preset-notice" role="status">{notice}</p>
+      )}
 
       {loading && (
         <p className="settings-note" role="status" data-testid="settings-presets-loading">
@@ -185,6 +236,7 @@ export function AgentPresetsSection({ packs, loading, error, onRetry }: AgentPre
               <input
                 className="settings-preset-input"
                 data-testid="settings-preset-name"
+                autoFocus
                 maxLength={MAX_PRESET_NAME}
                 placeholder={ui('settings.presets.namePlaceholder')}
                 value={draft.name}
@@ -272,13 +324,42 @@ export function AgentPresetsSection({ packs, loading, error, onRetry }: AgentPre
 
       {state.presets.length === 0 ? (
         draft === null && !loading && error === null && packs.length > 0 ? (
-          <div className="settings-readonly" data-testid="settings-presets-empty">
-            <p className="settings-note">{ui('settings.presets.empty')}</p>
+          <div className="settings-presets-empty" data-testid="settings-presets-empty">
+            <span className="settings-presets-empty-mark" aria-hidden="true">◈</span>
+            <div className="settings-presets-empty-copy">
+              <h3>{ui('settings.presets.emptyTitle')}</h3>
+              <p>{ui('settings.presets.emptyHint')}</p>
+            </div>
+            <button
+              type="button"
+              className="button button-primary"
+              data-testid="settings-presets-empty-new"
+              disabled={!catalogReady || draft !== null}
+              onClick={startCreate}
+            >
+              {ui('settings.presets.emptyAction')}
+            </button>
           </div>
         ) : null
+      ) : visiblePresets.length === 0 && draft === null ? (
+        <div className="settings-readonly settings-presets-no-match" data-testid="settings-presets-no-match">
+          <p className="settings-note">{ui('settings.presets.noMatch')}</p>
+          <div>
+            <button
+              type="button"
+              className="button"
+              data-testid="settings-presets-clear-search"
+              onClick={() => {
+                setQuery('');
+              }}
+            >
+              {ui('settings.presets.clearSearch')}
+            </button>
+          </div>
+        </div>
       ) : (
         <div className="settings-cards settings-preset-grid" data-testid="settings-presets-list">
-          {state.presets.map((preset) => {
+          {visiblePresets.map((preset) => {
             const pack = packs.find((item) => item.slug === preset.workbench);
             const missing = !loading && error === null && packs.length > 0 && !known.has(preset.workbench);
             return (
@@ -335,6 +416,18 @@ export function AgentPresetsSection({ packs, loading, error, onRetry }: AgentPre
                     }}
                   >
                     {ui('settings.presets.edit')}
+                  </button>
+                  <button
+                    type="button"
+                    className="button"
+                    data-testid="settings-preset-duplicate"
+                    data-preset-id={preset.id}
+                    disabled={draft !== null || state.presets.length >= MAX_AGENT_PRESETS}
+                    onClick={() => {
+                      duplicate(preset);
+                    }}
+                  >
+                    {ui('settings.presets.duplicate')}
                   </button>
                   {confirming === preset.id ? (
                     <>

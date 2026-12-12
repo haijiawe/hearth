@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const src = path.resolve(here, '..', 'src');
-const tokensPath = path.join(src, 'styles', 'tokens.css');
+const tokensPath = path.join(src, 'styles', 'base', 'tokens.css');
 const tokensText = fs.readFileSync(tokensPath, 'utf8');
 
 function blockBetween(text, startMarker, endMarker) {
@@ -148,6 +148,19 @@ for (const dir of ['components', 'frame']) {
 const declarations = [];
 const literal = [];
 const colorProp = /^\s*((?:color|background(?:-color)?|border(?:-(?:top|right|bottom|left))?(?:-color)?|fill|stroke|box-shadow|text-shadow|outline-color|--[a-z0-9-]+))\s*:\s*([^;]+);/gim;
+// A `var(--token, #fallback)` is deliberate: the fallback is only reached when
+// the theme itself failed to load (the error boundary), not a colour the theme
+// must override. Strip those fallbacks before looking for literals. The loop
+// peels nested fallbacks inside out.
+function withoutVarFallbacks(value) {
+  let out = value;
+  for (let depth = 0; depth < 8; depth += 1) {
+    const next = out.replace(/var\(\s*--[a-z0-9-]+\s*,\s*(?:[^()]|\([^()]*\))*\)/gi, 'var()');
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
 for (const file of cssFiles) {
   const text = fs.readFileSync(file, 'utf8');
   const rel = path.relative(src, file).replaceAll('\\', '/');
@@ -157,7 +170,7 @@ for (const file of cssFiles) {
     const line = text.slice(0, m.index).split('\n').length;
     declarations.push({ file: rel, line, prop, value });
     if (!/^(color|background|border|fill|stroke|box-shadow|text-shadow|outline|--)/.test(prop)) continue;
-    const literals = value.match(/#[0-9a-f]{3,8}|rgba?\(|hsla?\(/gi);
+    const literals = withoutVarFallbacks(value).match(/#[0-9a-f]{3,8}|rgba?\(|hsla?\(/gi);
     if (literals) {
       // A literal inside color-mix still names a surface the theme cannot
       // override; report it rather than treating the wrapper as a token.

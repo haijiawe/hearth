@@ -9,8 +9,10 @@
 // key 输入框在提交后立刻清空。页面不提供「把令牌贴进来」的入口。
 
 import { useEffect, useState } from 'react';
-import type { FormEvent } from 'react';
 import type {
+  ProviderCatalogDraftRequest,
+  CustomProviderRequest,
+  CustomProvidersReply,
   ModelDefaults,
   ModelSwitchReply,
   ProviderDefaultsReply,
@@ -22,6 +24,8 @@ import type {
   ProviderReport,
 } from '../../api/providers/providers';
 import type { ProviderCatalog } from '../../api/providers/models';
+import { CustomProviderPanel } from './CustomProviderPanel';
+import { ProviderSetupPanel } from './ProviderSetupPanel';
 import { t as ui } from '../../i18n';
 
 /** The write half the settings page needs. `AgentEvolutionClient` satisfies it. */
@@ -42,6 +46,10 @@ export interface ProviderWriter {
   providerOAuthStatus(id: string): Promise<ProviderOAuthStatus>;
   probeProvider(provider: string, model: string, account: string): Promise<ProviderProbe>;
   saveProviderDefaults(request: ProviderDefaultsRequest): Promise<ProviderDefaultsReply>;
+  /** Operator-defined platforms. Optional so a read-only embed still compiles. */
+  customProviders?(): Promise<CustomProvidersReply>;
+  saveCustomProvider?(request: CustomProviderRequest): Promise<CustomProvidersReply>;
+  deleteCustomProvider?(id: string): Promise<CustomProvidersReply>;
 }
 
 export interface ProviderSectionProps {
@@ -53,6 +61,8 @@ export interface ProviderSectionProps {
   writer?: ProviderWriter;
   /** Live upstream `/models` catalogue for the running line. */
   catalog?: (provider: string, account: string) => Promise<ProviderCatalog>;
+  /** Live `/models` for an unsaved form; it uses the form's own address/key. */
+  catalogDraft?: (request: ProviderCatalogDraftRequest) => Promise<ProviderCatalog>;
 }
 
 const CATALOG_CAPABILITIES = [
@@ -160,7 +170,8 @@ function ProviderDefaults({
   const effortLabel = (level: string): string => {
     const key = `settings.provider.defaults.effort.${level}`;
     const text = ui(key);
-    return text === key ? level : `${text} · ${level}`;
+    if (text === key) return level;
+    return text.trim().toLowerCase() === level.toLowerCase() ? text : `${text} · ${level}`;
   };
 
   const save = (clear = false): void => {
@@ -701,6 +712,7 @@ export function ProviderSection({
   onRetry,
   writer,
   catalog,
+  catalogDraft,
 }: ProviderSectionProps) {
   const [model, setModel] = useState('');
   const [liveModel, setLiveModel] = useState(report?.model ?? '');
@@ -708,11 +720,11 @@ export function ProviderSection({
   const [notice, setNotice] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [busy, setBusy] = useState('');
-  const [keyLine, setKeyLine] = useState('');
-  const [key, setKey] = useState('');
   const [login, setLogin] = useState<ProviderOAuthStatus | null>(null);
   const [probe, setProbe] = useState<ProviderProbe | null>(null);
   const [probeError, setProbeError] = useState<string | null>(null);
+  const [setupLine, setSetupLine] = useState<ProviderLine | null>(null);
+  const [customEditing, setCustomEditing] = useState(false);
 
   useEffect(() => {
     setModel(report?.model ?? '');
@@ -726,17 +738,14 @@ export function ProviderSection({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [report?.provider]);
 
-  const apiKeyLines = (report?.lines ?? []).filter((line) => line.auth === 'api-key');
-  const oauthLines = (report?.lines ?? []).filter(isOAuthLine);
-
-  useEffect(() => {
-    setKeyLine((current) =>
-      apiKeyLines.some((line) => line.id === current) ? current : (apiKeyLines[0]?.id ?? ''),
-    );
-    // `report?.lines` is the identity that matters; the derived arrays are
-    // rebuilt every render and would restart this effect forever.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [report?.lines]);
+  // 只显示已经配置过凭据的线路。编译期目录里还有几十条订阅套餐，但它们没有
+  // 账号时只是候选目录，不应该把设置页变成一张平台清单；用户清空订阅后，这里
+  // 只留下真正可用的线路和自定义平台。
+  const visibleLines = (report?.lines ?? []).filter(
+    (line) => line.accounts.length > 0 || line.active,
+  );
+  const showBuiltin = visibleLines.length > 0;
+  const oauthLines = visibleLines.filter(isOAuthLine);
 
   // Poll only while a login is in flight. A done or failed job stops the timer;
   // the effect depends on the state, not the whole object, so a repeated
@@ -797,7 +806,33 @@ export function ProviderSection({
     );
   }
 
-  const selectedKeyLine = apiKeyLines.find((line) => line.id === keyLine);
+  if (setupLine !== null) {
+    return (
+      <ProviderSetupPanel
+        target={{
+          kind: 'builtin',
+          line: setupLine,
+          currentModel: liveModel,
+          credential: setupLine.active
+            ? report.credential
+            : setupLine.accounts.length > 0
+              ? 'token-file'
+              : 'missing',
+          accountSeparated: report.accountSeparated,
+          account,
+        }}
+        writer={writer}
+        catalogDraft={catalogDraft}
+        onBack={() => setSetupLine(null)}
+        onSaved={(message) => {
+          setSetupLine(null);
+          setNotice(message);
+          setFailure(null);
+        }}
+      />
+    );
+  }
+
   const disabled = busy !== '';
 
   async function switchLine(line: ProviderLine, targetAccount = account) {
@@ -834,35 +869,6 @@ export function ProviderSection({
     } catch (writeError) {
       setFailure(messageOf(writeError, ui('settings.provider.writeFailed')));
     } finally {
-      setBusy('');
-    }
-  }
-
-  async function submitKey(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (writer === undefined || selectedKeyLine === undefined) return;
-    const value = key.trim();
-    if (value === '') {
-      setFailure(ui('settings.provider.key.empty'));
-      return;
-    }
-    setBusy('key');
-    setNotice(null);
-    setFailure(null);
-    try {
-      const result = await writer.setProviderKey(
-        selectedKeyLine.id,
-        value,
-        model.trim(),
-        account.trim(),
-      );
-      setNotice(result.message || ui('settings.provider.written'));
-    } catch (writeError) {
-      setFailure(messageOf(writeError, ui('settings.provider.writeFailed')));
-    } finally {
-      // The key is not kept in component state after the request, whether it
-      // succeeded or not. A retry re-enters it.
-      setKey('');
       setBusy('');
     }
   }
@@ -922,14 +928,19 @@ export function ProviderSection({
   }
 
   return (
-    <div className="settings-provider" data-testid="settings-provider">
-      <div className="settings-provider-head">
-        <div>
-          <h3 className="settings-provider-name">{report.label || report.provider}</h3>
-          <p className="settings-provider-id">{report.provider}</p>
+    <div
+      className={`settings-provider${customEditing ? ' is-custom-editing' : ''}`}
+      data-testid="settings-provider"
+    >
+      {showBuiltin ? (
+        <div className="settings-provider-head">
+          <div>
+            <h3 className="settings-provider-name">{report.label || report.provider}</h3>
+            <p className="settings-provider-id">{report.provider}</p>
+          </div>
+          <span className="settings-badge settings-badge-accent">{ui('settings.provider.running')}</span>
         </div>
-        <span className="settings-badge settings-badge-accent">{ui('settings.provider.running')}</span>
-      </div>
+      ) : null}
 
       {error !== null ? (
         <p className="settings-note settings-provider-error" role="status">
@@ -937,28 +948,30 @@ export function ProviderSection({
         </p>
       ) : null}
 
-      <dl className="settings-kv settings-provider-facts">
-        <dt>{ui('settings.provider.model')}</dt>
-        <dd>{liveModel || ui('settings.provider.unknown')}</dd>
-        <dt>{ui('settings.provider.api')}</dt>
-        <dd>{protocolLabel(report.api)}</dd>
-        <dt>{ui('settings.provider.endpoint')}</dt>
-        <dd>{endpointLabel(report.endpoint)}</dd>
-        <dt>{ui('settings.provider.auth')}</dt>
-        <dd>{authLabel(report.auth)}</dd>
-        <dt>{ui('settings.provider.account')}</dt>
-        <dd data-testid="settings-provider-account-current">
-          {accountLabel(report.account)}
-        </dd>
-        <dt>{ui('settings.provider.credential')}</dt>
-        <dd>{credentialLabel(report.credential)}</dd>
-        <dt>{ui('settings.provider.context')}</dt>
-        <dd>{startupTokenCount(report.contextWindowTokens)}</dd>
-        <dt>{ui('settings.provider.maxOutput')}</dt>
-        <dd>{startupTokenCount(report.maxOutputTokens)}</dd>
-      </dl>
+      {showBuiltin ? (
+        <dl className="settings-kv settings-provider-facts">
+          <dt>{ui('settings.provider.model')}</dt>
+          <dd>{liveModel || ui('settings.provider.unknown')}</dd>
+          <dt>{ui('settings.provider.api')}</dt>
+          <dd>{protocolLabel(report.api)}</dd>
+          <dt>{ui('settings.provider.endpoint')}</dt>
+          <dd>{endpointLabel(report.endpoint)}</dd>
+          <dt>{ui('settings.provider.auth')}</dt>
+          <dd>{authLabel(report.auth)}</dd>
+          <dt>{ui('settings.provider.account')}</dt>
+          <dd data-testid="settings-provider-account-current">
+            {accountLabel(report.account)}
+          </dd>
+          <dt>{ui('settings.provider.credential')}</dt>
+          <dd>{credentialLabel(report.credential)}</dd>
+          <dt>{ui('settings.provider.context')}</dt>
+          <dd>{startupTokenCount(report.contextWindowTokens)}</dd>
+          <dt>{ui('settings.provider.maxOutput')}</dt>
+          <dd>{startupTokenCount(report.maxOutputTokens)}</dd>
+        </dl>
+      ) : null}
 
-      {catalog !== undefined ? (
+      {showBuiltin && catalog !== undefined ? (
         <ProviderCatalog
           load={() => catalog(report.provider, report.account)}
           configured={liveModel}
@@ -969,76 +982,80 @@ export function ProviderSection({
         />
       ) : null}
 
-      <section className="settings-provider-block" aria-labelledby="settings-provider-probe-title">
-        <h3 className="settings-group-title" id="settings-provider-probe-title">
-          {ui('settings.provider.probe')}
-        </h3>
-        <p className="settings-note">{ui('settings.provider.probe.hint')}</p>
-        {writer === undefined ? (
-          <p className="settings-note">{ui('settings.provider.readonly')}</p>
-        ) : (
-          <div className="settings-provider-probe">
-            <button
-              type="button"
-              className="button"
-              data-testid="settings-provider-probe"
-              disabled={busy !== ''}
-              onClick={() => {
-                void runProbe();
-              }}
-            >
-              {busy === 'probe' ? ui('settings.provider.probe.running') : ui('settings.provider.probe.run')}
-            </button>
-            {probeError !== null ? (
-              <p className="settings-note settings-provider-error" role="alert">
-                {ui('settings.provider.probe.failed')}: {probeError}
-              </p>
-            ) : null}
-            {probe !== null ? (
-              <p
-                className={`settings-note settings-provider-probe-result${
-                  probe.ok ? ' is-ok' : ' is-error'
-                }`}
-                role="status"
-                data-testid="settings-provider-probe-result"
+      {showBuiltin ? (
+        <section className="settings-provider-block" aria-labelledby="settings-provider-probe-title">
+          <h3 className="settings-group-title" id="settings-provider-probe-title">
+            {ui('settings.provider.probe')}
+          </h3>
+          <p className="settings-note">{ui('settings.provider.probe.hint')}</p>
+          {writer === undefined ? (
+            <p className="settings-note">{ui('settings.provider.readonly')}</p>
+          ) : (
+            <div className="settings-provider-probe">
+              <button
+                type="button"
+                className="button"
+                data-testid="settings-provider-probe"
+                disabled={busy !== ''}
+                onClick={() => {
+                  void runProbe();
+                }}
               >
-                <strong>{probe.ok ? ui('settings.provider.probe.ok') : ui('settings.provider.probe.failed')}</strong>
-                {' · '}
-                {ui('settings.provider.probe.status', {
-                  v1: String(probe.status),
-                  v2: String(probe.latencyMs),
-                })}
-                {probe.message === '' ? null : ` · ${probe.message}`}
-              </p>
-            ) : null}
-          </div>
-        )}
-      </section>
+                {busy === 'probe' ? ui('settings.provider.probe.running') : ui('settings.provider.probe.run')}
+              </button>
+              {probeError !== null ? (
+                <p className="settings-note settings-provider-error" role="alert">
+                  {ui('settings.provider.probe.failed')}: {probeError}
+                </p>
+              ) : null}
+              {probe !== null ? (
+                <p
+                  className={`settings-note settings-provider-probe-result${
+                    probe.ok ? ' is-ok' : ' is-error'
+                  }`}
+                  role="status"
+                  data-testid="settings-provider-probe-result"
+                >
+                  <strong>{probe.ok ? ui('settings.provider.probe.ok') : ui('settings.provider.probe.failed')}</strong>
+                  {' · '}
+                  {ui('settings.provider.probe.status', {
+                    v1: String(probe.status),
+                    v2: String(probe.latencyMs),
+                  })}
+                  {probe.message === '' ? null : ` · ${probe.message}`}
+                </p>
+              ) : null}
+            </div>
+          )}
+        </section>
+      ) : null}
 
-      <section className="settings-provider-block" aria-labelledby="settings-provider-fallback-title">
-        <h3 className="settings-group-title" id="settings-provider-fallback-title">
-          {ui('settings.provider.fallback')}
-        </h3>
-        {report.fallback.length === 0 ? (
-          <p className="settings-note">{ui('settings.provider.noFallback')}</p>
-        ) : (
-          <ul className="settings-list">
-            {report.fallback.map((route, index) => (
-              <li className="settings-list-item" key={`${route.name}-${index}`}>
-                <strong>{route.name}</strong>
-                <span>{route.provider}</span>
-                <span className="settings-list-detail">{route.model || ui('settings.provider.inherit')}</span>
-                <span className="settings-list-detail">{endpointLabel(route.endpoint)}</span>
-                <span className="settings-list-detail">
-                  {authLabel(route.auth)} · {credentialLabel(route.credential)}
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+      {showBuiltin ? (
+        <section className="settings-provider-block" aria-labelledby="settings-provider-fallback-title">
+          <h3 className="settings-group-title" id="settings-provider-fallback-title">
+            {ui('settings.provider.fallback')}
+          </h3>
+          {report.fallback.length === 0 ? (
+            <p className="settings-note">{ui('settings.provider.noFallback')}</p>
+          ) : (
+            <ul className="settings-list">
+              {report.fallback.map((route, index) => (
+                <li className="settings-list-item" key={`${route.name}-${index}`}>
+                  <strong>{route.name}</strong>
+                  <span>{route.provider}</span>
+                  <span className="settings-list-detail">{route.model || ui('settings.provider.inherit')}</span>
+                  <span className="settings-list-detail">{endpointLabel(route.endpoint)}</span>
+                  <span className="settings-list-detail">
+                    {authLabel(route.auth)} · {credentialLabel(route.credential)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      ) : null}
 
-      {writer === undefined ? (
+      {!showBuiltin ? null : writer === undefined ? (
         <p className="settings-callout" data-testid="settings-provider-readonly">
           {ui('settings.provider.readonly')}
         </p>
@@ -1102,152 +1119,125 @@ export function ProviderSection({
               </span>
             </label>
 
+            {customEditing || visibleLines.length === 0 ? null : (
             <div data-testid="settings-provider-lines">
               <h3 className="settings-group-title">{ui('settings.provider.catalog')}</h3>
-              {report.lines.length === 0 ? (
-                <p className="settings-note">{ui('settings.provider.noLines')}</p>
-              ) : (
-                <ul className="settings-list">
-                  {report.lines.map((line) => (
-                    <li className="settings-list-item" key={line.id}>
-                      <strong>{line.label || line.id}</strong>
-                      <span className="settings-list-detail">{line.id}</span>
-                      <span className="settings-list-detail">{protocolLabel(line.api)}</span>
-                      <span className="settings-list-detail">{endpointLabel(line.endpoint)}</span>
-                      <span className="settings-list-detail">{authLabel(line.auth)}</span>
-                      {line.active ? (
-                        <span className="settings-badge settings-badge-accent">
-                          {ui('settings.provider.current')}
+              <div className="settings-provider-lines">
+                {visibleLines.map((line) => (
+                    <article
+                      className={`settings-provider-line-card${line.active ? ' is-active' : ''}`}
+                      key={line.id}
+                      data-testid={`settings-provider-line-${line.id}`}
+                    >
+                      <header className="settings-provider-line-head">
+                        <span className="settings-provider-line-mark" aria-hidden="true">
+                          {(line.label || line.id).slice(0, 1).toUpperCase()}
                         </span>
-                      ) : null}
-                      {line.accounts.length > 0 ? (
-                        <span className="settings-provider-accounts">
-                          {line.accounts.map((stored) => (
+                        <span className="settings-provider-line-identity">
+                          <span className="settings-provider-line-name">
+                            {line.label || line.id}
+                          </span>
+                          <code className="settings-provider-line-id">{line.id}</code>
+                        </span>
+                        {line.active ? (
+                          <span className="settings-badge settings-badge-accent">
+                            {ui('settings.provider.current')}
+                          </span>
+                        ) : null}
+                        <span className="settings-provider-line-actions">
+                          {line.auth === 'api-key' ? (
                             <button
                               type="button"
-                              className={`settings-provider-account${
-                                stored.active ? ' is-active' : ''
-                              }`}
-                              data-testid={`settings-provider-account-${line.id}-${
-                                stored.id === '' ? 'default' : stored.id
-                              }`}
-                              key={stored.id === '' ? 'default' : stored.id}
-                              disabled={disabled || (line.active && stored.active)}
+                              className="button button-ghost"
+                              data-testid={`settings-provider-configure-${line.id}`}
+                              disabled={disabled}
+                              onClick={() => setSetupLine(line)}
+                            >
+                              {line.accounts.length === 0
+                                ? ui('settings.provider.line.initialize')
+                                : ui('settings.provider.line.configure')}
+                            </button>
+                          ) : null}
+                          {line.active ? null : (
+                            <button
+                              type="button"
+                              className="button button-ghost"
+                              data-testid={`settings-provider-switch-${line.id}`}
+                              disabled={disabled}
                               onClick={() => {
-                                setAccount(stored.id);
-                                void switchLine(line, stored.id);
+                                void switchLine(line);
                               }}
                             >
-                              {accountLabel(stored.id)}
+                              {busy.startsWith(`select:${line.id}:`)
+                                ? ui('settings.provider.switching')
+                                : ui('settings.provider.switch.action')}
                             </button>
-                          ))}
+                          )}
+                          {isOAuthLine(line) ? (
+                            <button
+                              type="button"
+                              className="button button-ghost"
+                              data-testid={`settings-provider-oauth-${line.id}`}
+                              disabled={disabled}
+                              onClick={() => {
+                                void beginLogin(line);
+                              }}
+                            >
+                              {busy.startsWith(`oauth:${line.id}:`)
+                                ? ui('settings.provider.oauth.starting')
+                                : ui('settings.provider.oauth.login')}
+                            </button>
+                          ) : null}
                         </span>
+                      </header>
+                      <dl className="settings-provider-line-facts">
+                        <div>
+                          <dt>{ui('settings.provider.api')}</dt>
+                          <dd>{protocolLabel(line.api)}</dd>
+                        </div>
+                        <div>
+                          <dt>{ui('settings.provider.endpoint')}</dt>
+                          <dd title={endpointLabel(line.endpoint)}>{endpointLabel(line.endpoint)}</dd>
+                        </div>
+                        <div>
+                          <dt>{ui('settings.provider.auth')}</dt>
+                          <dd>{authLabel(line.auth)}</dd>
+                        </div>
+                      </dl>
+                      {line.accounts.length > 0 ? (
+                        <div className="settings-provider-line-accounts">
+                          <span className="settings-provider-line-accounts-label">
+                            {ui('settings.provider.account')}
+                          </span>
+                          <span className="settings-provider-accounts">
+                            {line.accounts.map((stored) => (
+                              <button
+                                type="button"
+                                className={`settings-provider-account${
+                                  stored.active ? ' is-active' : ''
+                                }`}
+                                data-testid={`settings-provider-account-${line.id}-${
+                                  stored.id === '' ? 'default' : stored.id
+                                }`}
+                                key={stored.id === '' ? 'default' : stored.id}
+                                disabled={disabled || (line.active && stored.active)}
+                                onClick={() => {
+                                  setAccount(stored.id);
+                                  void switchLine(line, stored.id);
+                                }}
+                              >
+                                {accountLabel(stored.id)}
+                              </button>
+                            ))}
+                          </span>
+                        </div>
                       ) : null}
-                      <span className="settings-provider-line-actions">
-                        {line.active ? null : (
-                          <button
-                            type="button"
-                            className="button button-ghost"
-                            data-testid={`settings-provider-switch-${line.id}`}
-                            disabled={disabled}
-                            onClick={() => {
-                              void switchLine(line);
-                            }}
-                          >
-                            {busy.startsWith(`select:${line.id}:`)
-                              ? ui('settings.provider.switching')
-                              : ui('settings.provider.switch.action')}
-                          </button>
-                        )}
-                        {isOAuthLine(line) ? (
-                          <button
-                            type="button"
-                            className="button button-ghost"
-                            data-testid={`settings-provider-oauth-${line.id}`}
-                            disabled={disabled}
-                            onClick={() => {
-                              void beginLogin(line);
-                            }}
-                          >
-                            {busy.startsWith(`oauth:${line.id}:`)
-                              ? ui('settings.provider.oauth.starting')
-                              : ui('settings.provider.oauth.login')}
-                          </button>
-                        ) : null}
-                      </span>
-                    </li>
+                    </article>
                   ))}
-                </ul>
-              )}
+                </div>
             </div>
+            )}
           </section>
-
-          {apiKeyLines.length > 0 ? (
-            <section
-              className="settings-provider-write"
-              data-testid="settings-provider-key-section"
-              aria-labelledby="settings-provider-key-title"
-            >
-              <h3 className="settings-group-title" id="settings-provider-key-title">
-                {ui('settings.provider.key.title')}
-              </h3>
-              <p className="settings-note">{ui('settings.provider.key.hint')}</p>
-              <form className="settings-provider-form" onSubmit={(event) => void submitKey(event)}>
-                <label className="settings-provider-field">
-                  <span>{ui('settings.provider.key.line')}</span>
-                  <select
-                    className="settings-input settings-provider-text"
-                    data-testid="settings-provider-key-line"
-                    value={keyLine}
-                    onChange={(event) => setKeyLine(event.target.value)}
-                    disabled={disabled}
-                  >
-                    {apiKeyLines.map((line) => (
-                      <option key={line.id} value={line.id}>
-                        {line.label || line.id}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="settings-provider-field">
-                  <span>{ui('settings.provider.account')}</span>
-                  <input
-                    className="settings-input settings-provider-text"
-                    data-testid="settings-provider-key-account"
-                    value={account}
-                    onChange={(event) => setAccount(event.target.value)}
-                    placeholder={ui('settings.provider.account.placeholder')}
-                    spellCheck={false}
-                    autoComplete="off"
-                    disabled={disabled || !report.accountSeparated}
-                  />
-                </label>
-                <label className="settings-provider-field">
-                  <span>{ui('settings.provider.key.value')}</span>
-                  <input
-                    className="settings-input settings-provider-text"
-                    data-testid="settings-provider-key"
-                    type="password"
-                    value={key}
-                    onChange={(event) => setKey(event.target.value)}
-                    autoComplete="off"
-                    spellCheck={false}
-                    placeholder={ui('settings.provider.key.placeholder')}
-                  />
-                </label>
-                <button
-                  type="submit"
-                  className="button button-primary"
-                  data-testid="settings-provider-key-submit"
-                  disabled={disabled || key.trim() === ''}
-                >
-                  {busy === 'key'
-                    ? ui('settings.provider.key.saving')
-                    : ui('settings.provider.key.save')}
-                </button>
-              </form>
-            </section>
-          ) : null}
 
           {oauthLines.length > 0 ? (
             <section
@@ -1313,7 +1303,13 @@ export function ProviderSection({
         </>
       )}
 
-      <p className="settings-note">{ui('settings.provider.note')}</p>
+      <CustomProviderPanel
+        writer={writer}
+        catalogDraft={catalogDraft}
+        onEditingChange={setCustomEditing}
+      />
+
+      {showBuiltin ? <p className="settings-note">{ui('settings.provider.note')}</p> : null}
     </div>
   );
 }

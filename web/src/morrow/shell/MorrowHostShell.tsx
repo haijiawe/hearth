@@ -21,18 +21,18 @@ import { MorrowTitlebar } from './MorrowTitlebar';
 import { MorrowSidebar } from './MorrowSidebar';
 import { MorrowPalette } from './MorrowPalette';
 import { MorrowConversation } from '../conversation/MorrowConversation';
+import { HostJobsPanel, HostTrajectoryPanel, HostWorkPanel } from './HostWorkPanels';
 import { MorrowComposer } from '../conversation/MorrowComposer';
 import type { ProviderCatalog } from '../../api/providers/models';
 import type { ModelSwitchReply, ProviderEffortReply } from '../../api/providers/providers';
 import { MorrowGit } from '../workspace/MorrowGit';
-import { MorrowSearch } from '../workspace/MorrowSearch';
-import { MorrowCheckpoints } from '../workspace/MorrowCheckpoints';
 import { MorrowTerminal } from '../workspace/MorrowTerminal';
-import { MorrowPresents } from '../delivery/MorrowPresents';
 import { BrowserPanel } from '../../components/dock/BrowserPanel';
 import { PlanPanel, PlanStrip } from '../../components/goals/PlanPanel';
 import type { MorrowShellModel } from '../shared/types';
+import type { WorkbenchOpenRequest } from '../../components/ide/Workbench';
 import { readBrowserUrl } from '../../state/workspace/browser';
+import { compactSession, downloadSessionLog, searchPaths } from '../../api/workspace/workbench';
 import {
   HOST_PANEL_IDS,
   HOST_PANELS,
@@ -105,6 +105,54 @@ function HostPreviewEmpty(): JSX.Element {
   );
 }
 
+/**
+ * The one run-detail surface. Plan, tools, subagents, delivery, cost and team
+ * boards are runtime facts about the same session; keeping them in separate
+ * top-level tabs made the shell look like a product suite instead of an agent
+ * workbench. The plan stays as a compact strip until the reader expands it.
+ */
+function HostRunPanel({
+  model,
+  onOpenFile,
+}: {
+  model: MorrowShellModel;
+  onOpenFile: (path: string, line?: number) => void;
+}): JSX.Element {
+  const [planOpen, setPlanOpen] = useState(true);
+  const workspace = model.sessions.find((session) => session.id === model.activeSessionId)?.workspace;
+  return (
+    <div className="mo-host-run">
+      {model.planDetail === null || model.planDetail === undefined ? null : (
+        <div className="mo-host-run-plan">
+          <PlanStrip plan={model.planDetail} onOpen={() => setPlanOpen((open) => !open)} />
+          {planOpen ? (
+            <div className="mo-host-run-plan-body">
+              <PlanPanel plan={model.planDetail} />
+            </div>
+          ) : null}
+        </div>
+      )}
+      <div className="mo-host-run-body">
+        <Suspense
+          fallback={(
+            <div className="mo-host-files-empty">
+              <p className="mo-host-files-empty-title">{ui('morrow.host.files.loading')}</p>
+            </div>
+          )}
+        >
+          <LazyHostTeamPanel
+            sessionId={model.activeSessionId}
+            toolNames={model.toolNames ?? []}
+            presents={model.presents ?? []}
+            {...(workspace === undefined ? {} : { workspace })}
+            onOpenFile={onOpenFile}
+          />
+        </Suspense>
+      </div>
+    </div>
+  );
+}
+
 /** 宿主对话列里的失败回合收尾条；状态由 MorrowHostPage 持有。 */
 export interface HostRetryPrompt {
   target: FailedTurn;
@@ -117,6 +165,25 @@ export interface HostRetryPrompt {
 export interface MorrowHostShellProps {
   model: MorrowShellModel;
   onNewSession: () => void;
+  /** Start the next conversation inside one folder, without a global chip. */
+  onNewSessionIn?: (workspace: string) => void;
+  /** Folders shown as first-class navigation in the sidebar. */
+  workspaces?: string[];
+  workspaceTitles?: Readonly<Record<string, string>>;
+  removedWorkspaces?: readonly string[];
+  workspace?: string;
+  onPickWorkspace?: () => Promise<string | null>;
+  /** Remove a registered folder from the rail; sessions stay under Ungrouped. */
+  onRemoveWorkspace?: (path: string) => void;
+  onRenameWorkspace?: (path: string, title: string) => void;
+  sidebarGroupBy?: import('../../state/preferences/preferences').SidebarGroupBy;
+  onSidebarGroupBy?: (mode: import('../../state/preferences/preferences').SidebarGroupBy) => void;
+  sidebarArchived?: import('../../state/preferences/preferences').SidebarArchived;
+  onSidebarArchived?: (mode: import('../../state/preferences/preferences').SidebarArchived) => void;
+  pins?: ReadonlySet<string>;
+  onTogglePin?: (id: string) => void;
+  workspacePicking?: boolean;
+  workspaceError?: string | null;
   onOpenSession: (id: string) => void;
   onOpenSettings: () => void;
   onLeave: () => void;
@@ -127,6 +194,8 @@ export interface MorrowHostShellProps {
     attachments: readonly import('../../api/core/client').OutgoingAttachment[],
     plan: boolean,
   ) => Promise<boolean>;
+  /** Append text to the running turn; Ctrl/Cmd+Enter uses it. */
+  onSteer?: (text: string) => Promise<boolean>;
   /** Live upstream catalogue for the composer's model picker. Omitted in demo. */
   modelOptions?: () => Promise<ProviderCatalog>;
   /** Switch the running model; the next turn uses it without a restart. */
@@ -137,7 +206,13 @@ export interface MorrowHostShellProps {
   effortSupported?: boolean;
   /** Change the reasoning level for the next turn; omitted in demo. */
   onSelectEffort?: (level: string) => Promise<ProviderEffortReply>;
+  /** Switch this session to a permission preset; omitted in demo. */
+  onSelectPermission?: (preset: string, confirm?: boolean) => Promise<boolean>;
   onStop: () => Promise<boolean>;
+  /** Live only: copy this log through a completed turn into a child session. */
+  onFork?: (atSeq: number) => Promise<void>;
+  /** Live only: record an operator's like/dislike on one assistant message. */
+  onFeedback?: (targetSeq: number, rating: 'like' | 'dislike') => Promise<boolean>;
   /** 真实会话的待审批；demo 不传，宿主仍能独立渲染。 */
   pendingApproval?: PendingApproval | null;
   onDecideApproval?: (decision: ApprovalDecision, note?: string) => Promise<unknown> | void;
@@ -258,10 +333,18 @@ class PanelBoundary extends Component<
  * 面板内容。每个分支只负责把已有组件接上；关闭动作回到宿主的 closePanel，
  * 因为面板自己的标题栏在宿主里被隐藏了，关闭入口只剩标签上的 ×。
  */
+interface HostPanelActions {
+  fileRequest: WorkbenchOpenRequest | null;
+  changesRequest: number;
+  changesTurn: number | null;
+  onOpenFile: (path: string, line?: number) => void;
+}
+
 function panelContent(
   id: HostPanelId,
   model: MorrowShellModel,
   close: (id: HostPanelId) => void,
+  actions: HostPanelActions,
 ): JSX.Element {
   const onClose = (): void => close(id);
   switch (id) {
@@ -284,34 +367,23 @@ function panelContent(
               needsResync={model.status === 'resync'}
               turnChanges={model.turnChanges ?? []}
               agentWrite={model.agentWrite ?? null}
+              openRequest={actions.fileRequest}
+              changesRequest={actions.changesRequest}
+              changesTurn={actions.changesTurn}
             />
           </div>
         </Suspense>
       );
-    case 'plan':
-      return (
-        <div className="mo-host-planpanel">
-          <PlanPanel plan={model.planDetail ?? null} />
-        </div>
-      );
-    case 'team':
-      return (
-        <Suspense
-          fallback={(
-            <div className="mo-host-files-empty">
-              <p className="mo-host-files-empty-title">{ui('morrow.host.files.loading')}</p>
-            </div>
-          )}
-        >
-          <LazyHostTeamPanel sessionId={model.activeSessionId} toolNames={model.toolNames ?? []} />
-        </Suspense>
-      );
+    case 'run':
+      return <HostRunPanel model={model} onOpenFile={actions.onOpenFile} />;
+    case 'work':
+      return <HostWorkPanel model={model} onClose={onClose} />;
+    case 'trajectory':
+      return <HostTrajectoryPanel sessionId={model.activeSessionId} />;
+    case 'jobs':
+      return <HostJobsPanel sessionId={model.activeSessionId} />;
     case 'git':
       return <MorrowGit model={model} onClose={onClose} />;
-    case 'search':
-      return <MorrowSearch model={model} onClose={onClose} />;
-    case 'checkpoints':
-      return <MorrowCheckpoints model={model} onClose={onClose} />;
     case 'preview':
       if (model.activeSessionId === null) return <HostPreviewEmpty />;
       return (
@@ -319,8 +391,6 @@ function panelContent(
           <BrowserPanel sessionId={model.activeSessionId} />
         </div>
       );
-    case 'presents':
-      return <MorrowPresents presents={model.presents ?? []} onClose={onClose} />;
     case 'terminal':
       return <MorrowTerminal model={model} onClose={onClose} />;
   }
@@ -435,17 +505,37 @@ function DockTabs({
 export function MorrowHostShell({
   model,
   onNewSession,
+  onNewSessionIn,
+  workspaces = [],
+  workspaceTitles,
+  removedWorkspaces,
+  workspace = '',
+  onPickWorkspace,
+  onRemoveWorkspace,
+  onRenameWorkspace,
+  sidebarGroupBy,
+  onSidebarGroupBy,
+  sidebarArchived,
+  onSidebarArchived,
+  pins,
+  onTogglePin,
+  workspacePicking = false,
+  workspaceError = null,
   onOpenSession,
   onOpenSettings,
   onLeave,
   onSend,
   onSendRich,
+  onSteer,
   modelOptions,
   onSelectModel,
   effort = '',
   effortSupported = false,
   onSelectEffort,
+  onSelectPermission,
   onStop,
+  onFork,
+  onFeedback,
   pendingApproval = null,
   onDecideApproval,
   retryPrompt = null,
@@ -467,6 +557,50 @@ export function MorrowHostShell({
     layoutRef.current = next;
     setLayoutState(next);
   }, []);
+
+  // The `@` picker asks the server that owns the session's workspace, not a
+  // guessed file list. A blank answer is still a real answer: no session, no
+  // references.
+  const activeSessionId = model.activeSessionId;
+  const [commandNotice, setCommandNotice] = useState<string>('');
+  const searchWorkspacePaths = useCallback(
+    async (query: string) => {
+      if (activeSessionId === null) {
+        return { query, entries: [], visited: 0, truncated: false };
+      }
+      return await searchPaths(activeSessionId, query);
+    },
+    [activeSessionId],
+  );
+
+  const downloadSessionLogFile = useCallback(async (): Promise<void> => {
+    if (activeSessionId === null) return;
+    setCommandNotice('');
+    try {
+      const blob = await downloadSessionLog(activeSessionId);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${activeSessionId}.jsonl`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => { URL.revokeObjectURL(url); }, 1000);
+    } catch (cause) {
+      setCommandNotice(cause instanceof Error ? cause.message : String(cause));
+    }
+  }, [activeSessionId]);
+
+  const compactSessionHistory = useCallback(async (): Promise<void> => {
+    if (activeSessionId === null) return;
+    setCommandNotice('');
+    try {
+      const answer = await compactSession(activeSessionId);
+      setCommandNotice(answer.compacted ? ui('composer.compacted') : ui('composer.nothingToCompact'));
+    } catch (cause) {
+      setCommandNotice(cause instanceof Error ? cause.message : String(cause));
+    }
+  }, [activeSessionId]);
 
   // The host first paints the demo model while the live session detail is in
   // flight. When that detail says the session started in Coding, open the
@@ -491,6 +625,10 @@ export function MorrowHostShell({
   const [compact, setCompact] = useState(readCompact);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [fileRequest, setFileRequest] = useState<WorkbenchOpenRequest | null>(null);
+  const fileRequestSeq = useRef(0);
+  const [changesRequest, setChangesRequest] = useState(0);
+  const [changesTurn, setChangesTurn] = useState<number | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuQuery, setMenuQuery] = useState('');
   const [layoutCopied, setLayoutCopied] = useState(false);
@@ -587,6 +725,19 @@ export function MorrowHostShell({
   }, [layout.activeRight, layout.activeBottom]);
 
   useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+      if (event.key.toLowerCase() !== 'k') return;
+      event.preventDefault();
+      setPaletteOpen((openNow) => !openNow);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+    };
+  }, []);
+
+  useEffect(() => {
     if (!menuOpen) return undefined;
     const onKey = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') setMenuOpen(false);
@@ -666,6 +817,27 @@ export function MorrowHostShell({
     },
     [compact],
   );
+
+  /**
+   * 聊天里的文件引用先落到宿主的请求上，再打开文件面板。请求是 state，不是
+   * 一次性事件：Workbench 是懒加载的，点击时它可能还没挂载。
+   */
+  const openFile = useCallback((path: string, line?: number): void => {
+    fileRequestSeq.current += 1;
+    setFileRequest({
+      seq: fileRequestSeq.current,
+      path,
+      ...(line === undefined ? {} : { line }),
+    });
+    open('files');
+  }, [open]);
+
+  /** 轮次 +/− 统计：打开文件工作台的「本轮改动」，而不是 git 工作树。 */
+  const openChanges = useCallback((turn: number): void => {
+    setChangesTurn(turn);
+    setChangesRequest((request) => request + 1);
+    open('files');
+  }, [open]);
 
   const dragStart = useCallback((event: ReactDragEvent<HTMLElement>, id: HostPanelId) => {
     event.dataTransfer.effectAllowed = 'move';
@@ -868,8 +1040,13 @@ export function MorrowHostShell({
   }, [menuQuery]);
 
   const renderPanel = useCallback(
-    (id: HostPanelId): JSX.Element => panelContent(id, model, close),
-    [model, close],
+    (id: HostPanelId): JSX.Element => panelContent(id, model, close, {
+      fileRequest,
+      changesRequest,
+      changesTurn,
+      onOpenFile: openFile,
+    }),
+    [model, close, fileRequest, changesRequest, changesTurn, openFile],
   );
 
   const renderDockBody = (dock: HostDock, ids: readonly HostPanelId[], active: HostPanelId | null): JSX.Element => (
@@ -932,6 +1109,22 @@ export function MorrowHostShell({
               open={sidebarOpen}
               onClose={() => setSidebarOpen(false)}
               onNewSession={onNewSession}
+              {...(onNewSessionIn === undefined ? {} : { onNewSessionIn })}
+              workspaces={workspaces}
+              {...(workspaceTitles === undefined ? {} : { workspaceTitles })}
+              {...(removedWorkspaces === undefined ? {} : { removedWorkspaces })}
+              workspace={workspace}
+              {...(onPickWorkspace === undefined ? {} : { onPickWorkspace })}
+              {...(onRemoveWorkspace === undefined ? {} : { onRemoveWorkspace })}
+              {...(onRenameWorkspace === undefined ? {} : { onRenameWorkspace })}
+              {...(sidebarGroupBy === undefined ? {} : { sidebarGroupBy })}
+              {...(onSidebarGroupBy === undefined ? {} : { onSidebarGroupBy })}
+              {...(sidebarArchived === undefined ? {} : { sidebarArchived })}
+              {...(onSidebarArchived === undefined ? {} : { onSidebarArchived })}
+              {...(pins === undefined ? {} : { pins })}
+              {...(onTogglePin === undefined ? {} : { onTogglePin })}
+              workspacePicking={workspacePicking}
+              workspaceError={workspaceError}
               onOpenSession={(id) => {
                 setSidebarOpen(false);
                 onOpenSession(id);
@@ -1049,7 +1242,16 @@ export function MorrowHostShell({
             ) : null}
 
             <div className="mo-host-conversation">
-              <MorrowConversation model={model} />
+              <MorrowConversation
+                model={model}
+                onOpenFile={(target) => openFile(target.path, target.line)}
+                onOpenChanges={openChanges}
+                turnChanges={model.turnChanges ?? []}
+                {...(onFeedback === undefined ? {} : { onFeedback })}
+                {...(onFork === undefined ? {} : {
+                  onBranch: (atSeq: number) => onFork(atSeq).then(() => true, () => false),
+                })}
+              />
               {actionError !== null ? (
                 <div className="mo-host-action-error" data-testid="host-action-error">
                   <ErrorBanner
@@ -1062,6 +1264,17 @@ export function MorrowHostShell({
                   />
                 </div>
               ) : null}
+              {commandNotice === '' ? null : (
+                <div className="mo-host-command-notice" role="status">
+                  <span>{commandNotice}</span>
+                  <button
+                    type="button"
+                    className="mo-host-command-notice-close"
+                    aria-label={ui('close')}
+                    onClick={() => { setCommandNotice(''); }}
+                  >×</button>
+                </div>
+              )}
               {retryPrompt !== null ? (
                 <div className="mo-host-retry" data-testid="host-retry-turn">
                   <RetryTurnBanner
@@ -1075,7 +1288,7 @@ export function MorrowHostShell({
               ) : null}
               {model.planDetail !== null && model.planDetail !== undefined ? (
                 <div className="mo-host-planstrip">
-                  <PlanStrip plan={model.planDetail} onOpen={() => open('plan')} />
+                  <PlanStrip plan={model.planDetail} onOpen={() => open('run')} />
                 </div>
               ) : null}
               <div className="app-dock">
@@ -1084,6 +1297,7 @@ export function MorrowHostShell({
                   onChange={setDraft}
                   onSend={onSend}
                   onSendRich={onSendRich}
+                  onSteer={onSteer}
                   onLoadModels={modelOptions}
                   onSelectModel={onSelectModel}
                   effort={effort}
@@ -1095,6 +1309,13 @@ export function MorrowHostShell({
                   model={model.composer.model}
                   mode={model.composer.mode}
                   permission={model.composer.permission}
+                  permissionValue={model.composer.permissionValue}
+                  permissionOptions={model.composer.permissionOptions}
+                  onSelectPermission={onSelectPermission}
+                  onSearchPaths={searchWorkspacePaths}
+                  mentionSessions={model.sessions.map((session) => ({ id: session.id, title: session.title }))}
+                  onDownloadLog={activeSessionId === null ? undefined : downloadSessionLogFile}
+                  onCompact={activeSessionId === null ? undefined : compactSessionHistory}
                 />
               </div>
             </div>
@@ -1102,12 +1323,9 @@ export function MorrowHostShell({
 
           {!compact && layout.rightOpen && layout.right.length > 0 ? (
             <aside
-              className={`mo-host-right${rightActive === 'plan' && !model.planDetail ? ' is-plan-empty' : ''}`}
+              className="mo-host-right"
               aria-label={ui('morrow.host.right')}
             >
-              {rightActive === 'plan' && !model.planDetail ? (
-                <span className="star-sea-meteor star-sea-meteor-c" aria-hidden="true" />
-              ) : null}
               <div
                 className="mo-host-resize mo-host-resize-left"
                 role="separator"
@@ -1272,6 +1490,11 @@ export function MorrowHostShell({
           open={paletteOpen}
           sessions={model.sessions}
           activeSessionId={model.activeSessionId}
+          panels={HOST_PANELS.map((panel) => ({ id: panel.id, label: ui(panel.labelKey) }))}
+          onOpenPanel={(id) => {
+            setPaletteOpen(false);
+            if ((HOST_PANEL_IDS as readonly string[]).includes(id)) open(id as HostPanelId);
+          }}
           onClose={() => setPaletteOpen(false)}
           onOpenSession={(id) => {
             setPaletteOpen(false);

@@ -95,6 +95,9 @@ function fakeApi(overrides: Partial<AgentEvolutionApi> = {}): AgentEvolutionApi 
     createSession: vi.fn(async () => ({ session: sessionDetail, lastSeq: 1 })),
     switchWorkbench: vi.fn(async () => ({ sessionId: 'sess-1', workbench: 'general', seq: 2 })),
     runCommand: vi.fn(async () => ({ sessionId: 'sess-1', command: '/plan', name: 'plan', seq: 3 })),
+    recordFeedback: vi.fn(async () => ({ sessionId: 'sess-1', targetSeq: 2, rating: 'like' as const, seq: 3 })),
+    downloadLog: vi.fn(async () => new Blob()),
+    compactSession: vi.fn(async () => ({ sessionId: 'sess-1', compacted: false })),
     capabilities: vi.fn(async () => ({
       mode: 'workspace-write',
       workspace: 'C:/work',
@@ -247,6 +250,16 @@ function fakeApi(overrides: Partial<AgentEvolutionApi> = {}): AgentEvolutionApi 
       truncated: false,
       message: '',
     })),
+    providerCatalogDraft: vi.fn(async () => ({
+      ok: true,
+      provider: 'draft',
+      account: '',
+      status: 200,
+      latencyMs: 0,
+      models: [],
+      truncated: false,
+      message: '',
+    })),
     saveProviderDefaults: vi.fn(async () => ({
       provider: 'openai',
       model: 'm1',
@@ -364,9 +377,8 @@ function keydown(input: HTMLTextAreaElement): void {
 }
 
 function stopButton(container: HTMLElement): HTMLButtonElement {
-  // 按类名找：工具条里多一个按钮（计划模式开关）就让「第一个 type=button」
-  // 找到别的按钮，这条测试就会以看不懂的方式红。
-  const button = container.querySelector('.composer-stop');
+  // DSH-style composer：空草稿时主按钮就是 Stop，不再有独立的 .composer-stop。
+  const button = container.querySelector('[data-testid="composer-primary"]');
   if (button === null) throw new Error('no Stop button in the composer');
   return button as HTMLButtonElement;
 }
@@ -723,7 +735,7 @@ describe('SessionView turn controls', () => {
     const stop = () => stopButton(view.container);
 
     await waitFor(() => textarea().placeholder.includes('引导正在运行的回合'));
-    expect(stop().textContent).toBe('停止');
+    expect(stop().getAttribute('aria-label')).toBe('停止生成');
 
     // Two clicks, one tick (no await between the dispatches). The first sets
     // `stopping` before awaiting, so React commits the disabled button and the
@@ -740,11 +752,11 @@ describe('SessionView turn controls', () => {
     });
     expect(api.cancel).toHaveBeenCalledTimes(1);
     expect(api.cancel).toHaveBeenCalledWith('sess-1');
-    expect(stop().textContent).toBe('正在停止…');
+    expect(stop().getAttribute('aria-label')).toBe('正在停止…');
     expect(stop().disabled).toBe(true);
 
     release();
-    await waitFor(() => stop().textContent === '停止');
+    await waitFor(() => stop().getAttribute('aria-label') === '停止生成');
     expect(api.cancel).toHaveBeenCalledTimes(1);
     view.unmount();
   });

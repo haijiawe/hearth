@@ -492,6 +492,7 @@ export function App({ baseUrl }: AppProps) {
         .then((answer) => {
           if (answer === null) return;
           preferences.rememberWorkspace(request.workspace);
+          preferences.rememberWorkspaceFolder(request.workspace);
           reloadSessions();
           open(answer.session.id);
           // The landing page is a composer, so the first message goes out with
@@ -578,20 +579,46 @@ export function App({ baseUrl }: AppProps) {
     workspaceSeeded.current = true;
     setWorkspace(recent);
   }, [sessions, workspace]);
-  const chooseWorkspace = useCallback(() => {
-    if (workspacePicking) return;
+  const chooseWorkspace = useCallback(async (): Promise<string | null> => {
+    if (workspacePicking) return null;
     setWorkspacePicking(true);
     setWorkspaceError(null);
-    pickWorkspace(workspace)
-      .then((path) => {
-        if (path === null || path === '') return; // a cancel keeps the old folder
+    try {
+      const path = await pickWorkspace(workspace);
+      if (path === null || path === '') return null; // a cancel keeps the old folder
+      setWorkspace(path);
+      preferences.rememberWorkspaceFolder(path);
+      return path;
+    } catch (error: unknown) {
+      setWorkspaceError(error instanceof Error ? error.message : String(error));
+      return null;
+    } finally {
+      setWorkspacePicking(false);
+    }
+  }, [pickWorkspace, preferences, workspace, workspacePicking]);
+
+  // 文件夹优先：左栏某个文件夹上的「+」先把它设成当前工作区，再回到新会话页。
+  // 新会话页因此带着明确的文件夹上下文，而不是让读者在两个地方各选一次。
+  const newSessionIn = useCallback(
+    (path: string) => {
+      if (path.trim() !== '') {
         setWorkspace(path);
-      })
-      .catch((error: unknown) => {
-        setWorkspaceError(error instanceof Error ? error.message : String(error));
-      })
-      .finally(() => setWorkspacePicking(false));
-  }, [pickWorkspace, workspace, workspacePicking]);
+        preferences.rememberWorkspaceFolder(path);
+      }
+      back();
+    },
+    [back, preferences],
+  );
+
+  // 只摘掉左栏的登记，不碰磁盘、也不删除会话。目录下的会话会落到「未分组」；
+  // 重新打开该目录时会重新登记，并把原来的会话收回来。
+  const forgetWorkspace = useCallback(
+    (path: string) => {
+      preferences.forgetWorkspaceFolder(path);
+      setWorkspace((current) => (current === path ? '' : current));
+    },
+    [preferences],
+  );
 
   // --- frame geometry -------------------------------------------------------
   const [viewport, setViewport] = useState(() => window.innerWidth);
@@ -823,12 +850,18 @@ export function App({ baseUrl }: AppProps) {
   const loadArtifact = useCallback((path: string) => readFile(sessionId, path), [sessionId]);
 
   const workspaces = useMemo(() => {
+    const removed = new Set(prefs.removedWorkspaceFolders);
     const seen: string[] = [];
-    for (const session of sessions) {
-      if (session.workspace !== '' && !seen.includes(session.workspace)) seen.push(session.workspace);
-    }
+    const add = (path: string): void => {
+      const trimmed = path.trim();
+      if (trimmed !== '' && !removed.has(trimmed) && !seen.includes(trimmed)) seen.push(trimmed);
+    };
+    // 登记的目录先排：空工作区也要在左栏留下，直到用户明确移除。
+    for (const path of prefs.workspaceFolders) add(path);
+    add(workspace);
+    for (const session of sessions) add(session.workspace);
     return seen;
-  }, [sessions]);
+  }, [prefs.workspaceFolders, prefs.removedWorkspaceFolders, sessions, workspace]);
   // The page preselects general because that is the documented process default
   // (docs/15-workbenches.md). It is a starting choice, not a claim about the
   // server: the create request always names the pack the operator picked.
@@ -845,6 +878,22 @@ export function App({ baseUrl }: AppProps) {
             onLeave={back}
             onOpenSettings={() => setHostSettingsOpen(true)}
             onNewSession={back}
+            onNewSessionIn={newSessionIn}
+            workspaces={workspaces}
+            workspaceTitles={prefs.workspaceTitles}
+            removedWorkspaces={prefs.removedWorkspaceFolders}
+            workspace={workspace}
+            onPickWorkspace={chooseWorkspace}
+            onRemoveWorkspace={forgetWorkspace}
+            onRenameWorkspace={preferences.renameWorkspaceFolder}
+            sidebarGroupBy={prefs.sidebarGroupBy}
+            onSidebarGroupBy={preferences.setSidebarGroupBy}
+            sidebarArchived={prefs.sidebarArchived}
+            onSidebarArchived={preferences.setSidebarArchived}
+            pins={pins}
+            onTogglePin={togglePin}
+            workspacePicking={workspacePicking}
+            workspaceError={workspaceError}
             version={version}
           />
         </Suspense>
@@ -908,6 +957,7 @@ export function App({ baseUrl }: AppProps) {
               error={sessionsError}
               onOpen={open}
               onNew={back}
+              onNewInWorkspace={newSessionIn}
               onSettings={settings}
               onRetry={reloadSessions}
               onToggleCollapsed={() => onCollapsedChange(!collapsed)}
@@ -1013,6 +1063,11 @@ export function App({ baseUrl }: AppProps) {
               creating={wb.creating}
               createError={wb.createError}
               workspace={workspace}
+              workspaces={workspaces}
+              onPickWorkspace={chooseWorkspace}
+              workspacePicking={workspacePicking}
+              workspaceError={workspaceError}
+              onChooseWorkspace={setWorkspace}
               defaultSlug={defaultSlug}
               presets={presets.presets}
               defaultPresetId={presets.defaultId}

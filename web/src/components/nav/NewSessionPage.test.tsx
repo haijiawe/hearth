@@ -250,6 +250,35 @@ describe('NewSessionPage', () => {
       .toBe('必须是已存在的绝对路径，例如 D:\\agent-evolution');
   });
 
+  it('makes the workspace a chooser on this page, not a line of small print', () => {
+    const picks: number[] = [];
+    const choices: string[] = [];
+    live = mount(
+      <NewSessionPage
+        {...props({
+          workspaces: ['D:\\agent-evolution', 'D:\\work\\other'],
+          onPickWorkspace: () => {
+            picks.push(1);
+          },
+          onChooseWorkspace: (path) => choices.push(path),
+        })}
+      />,
+    );
+    const pick = live.container.querySelector<HTMLButtonElement>('[data-testid="new-workspace-pick"]');
+    if (pick === null) throw new Error('no workspace picker');
+    expect(pick.textContent).toContain('agent-evolution');
+    interact(() => pick.click());
+    expect(picks).toHaveLength(1);
+
+    const recent = live.container.querySelector<HTMLButtonElement>('.nav-start-workspace-chip');
+    if (recent === null) throw new Error('no recent workspace chip');
+    expect(recent.textContent).toBe('other');
+    interact(() => recent.click());
+    expect(choices).toEqual(['D:\\work\\other']);
+    // With the chooser present, the old path line is gone: one fact, one place.
+    expect(live.container.querySelector('[data-testid="new-where"]')).toBeNull();
+  });
+
   it('says the server has no packs instead of faking a composer', () => {
     const requests: CreateRequest[] = [];
     live = mount(<NewSessionPage {...props({ packs: [], onCreate: (req) => requests.push(req) })} />);

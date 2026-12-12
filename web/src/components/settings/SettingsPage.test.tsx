@@ -84,7 +84,17 @@ function stubServer(
               endpoint: 'api.anthropic.com',
               auth: 'oauth',
               credential: 'token-file',
-              lines: [],
+              lines: [
+                {
+                  id: 'anthropic',
+                  label: 'Claude subscription',
+                  api: 'anthropic',
+                  endpoint: 'api.anthropic.com',
+                  auth: 'oauth',
+                  active: true,
+                  accounts: [{ id: '', label: '默认', active: true }],
+                },
+              ],
               fallback: [],
             }),
           )
@@ -376,7 +386,7 @@ describe('SettingsPage working preferences', () => {
 });
 
 describe('SettingsPage section tabs', () => {
-  it('has the six DSH-shaped sections and shows only the selected panel', async () => {
+  it('has the five basic sections and shows only the selected panel', async () => {
     stubServer();
     live = mount(<SettingsPage onBack={() => undefined} />);
     const { container } = live;
@@ -385,7 +395,7 @@ describe('SettingsPage section tabs', () => {
     expect(nav?.getAttribute('role')).toBe('tablist');
     expect(
       [...container.querySelectorAll('[role="tab"]')].map((tab) => tab.getAttribute('data-section')),
-    ).toEqual(['general', 'models', 'presets', 'workbenches', 'plugins', 'maintenance']);
+    ).toEqual(['general', 'models', 'workbenches', 'plugins', 'maintenance']);
 
     const generalTab = button(container, 'settings-nav-general');
     const modelsTab = button(container, 'settings-nav-models');
@@ -443,7 +453,7 @@ describe('SettingsPage agent presets', () => {
     const { container } = live;
     await waitFor(() => container.querySelector('[data-testid="settings-version"]') !== null);
 
-    openSection(container, 'presets');
+    openSection(container, 'workbenches');
     await waitFor(() => button(container, 'settings-preset-new') !== null);
     expect(container.querySelector('[data-testid="settings-presets-empty"]')).not.toBeNull();
 
@@ -532,6 +542,54 @@ describe('SettingsPage agent presets', () => {
     expect(agentPresetsStore().getSnapshot().presets).toHaveLength(1);
     expect(agentPresetsStore().getSnapshot().defaultId).toBe(first?.id);
     expect(container.querySelector(`[data-preset-id="${second!.id}"]`)).toBeNull();
+  });
+
+  it('filters the saved list and duplicates a preset without changing the default', async () => {
+    stubServer();
+    const store = agentPresetsStore();
+    const longform = store.create({
+      name: '写长篇',
+      description: '章节节奏',
+      workbench: 'general',
+      model: 'auto/hy4flash-free',
+    });
+    const review = store.create({
+      name: '代码审查',
+      description: '风险和回归',
+      workbench: 'coding',
+      model: '',
+    });
+    store.setDefault(review!.id);
+    live = mount(
+      <SettingsPage
+        packs={[pack({ slug: 'general', name: '通用' }), pack({ slug: 'coding', name: '编程' })]}
+        onBack={() => undefined}
+      />,
+    );
+    const { container } = live;
+    await waitFor(() => container.querySelector('[data-testid="settings-version"]') !== null);
+    openSection(container, 'workbenches');
+    await waitFor(() => container.querySelector('[data-testid="settings-preset-search"]') !== null);
+
+    typeInto(container.querySelector<HTMLInputElement>('[data-testid="settings-preset-search"]')!, '代码');
+    expect(container.querySelectorAll('[data-testid="settings-preset-card"]')).toHaveLength(1);
+    expect(container.querySelector('[data-testid="settings-preset-card"]')?.textContent).toContain('代码审查');
+
+    typeInto(container.querySelector<HTMLInputElement>('[data-testid="settings-preset-search"]')!, '没有这个');
+    expect(container.querySelector('[data-testid="settings-presets-no-match"]')).not.toBeNull();
+    interact(() => button(container, 'settings-presets-clear-search').click());
+    expect(container.querySelectorAll('[data-testid="settings-preset-card"]')).toHaveLength(2);
+
+    interact(() => {
+      const duplicate = container.querySelector<HTMLButtonElement>(
+        `[data-testid="settings-preset-duplicate"][data-preset-id="${longform!.id}"]`,
+      );
+      if (duplicate === null) throw new Error('missing duplicate button');
+      duplicate.click();
+    });
+    expect(store.getSnapshot().presets).toHaveLength(3);
+    expect(store.getSnapshot().presets.some((preset) => preset.name.includes('写长篇'))).toBe(true);
+    expect(store.getSnapshot().defaultId).toBe(review?.id);
   });
 });
 
@@ -798,6 +856,16 @@ describe('SettingsPage capabilities', () => {
     expect(experts?.textContent).toContain('reviewer');
     expect(experts?.textContent).toContain('未提供');
     // 只读：这一节里没有 input，只有一个重试以外的按钮也不存在。
+    expect(container.querySelector('[data-testid="settings-capabilities"] input')).toBeNull();
+
+    // 筛选只改变视图，不改变报告，也不引入输入控件。
+    interact(() => {
+      button(container, 'settings-capabilities-filter-inactive').click();
+    });
+    const inactiveEntries = container.querySelectorAll('[data-testid="settings-capability-entry"]');
+    expect(inactiveEntries).toHaveLength(1);
+    expect(inactiveEntries[0]?.textContent).toContain('reviewer');
+    expect(container.querySelector('[data-testid="settings-skills"]')?.textContent).toContain('当前筛选下没有条目');
     expect(container.querySelector('[data-testid="settings-capabilities"] input')).toBeNull();
   });
 

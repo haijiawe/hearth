@@ -435,6 +435,25 @@ export class SessionStore {
       });
   }
 
+  /**
+   * 重读一次会话详情，把服务端折出来的事实（标题、审批模式、工作台……）合并
+   * 回快照。写路由只回 seq，不在事件流里带折叠值，所以改档之后必须再读一次，
+   * 否则 chip 还挂着旧模式。失败不报错：调用方已经拿到了它要的 201/200，这里
+   * 只是刷新展示；下一次进入会话还会读。
+   */
+  async refreshSession(): Promise<void> {
+    if (this.disposing) return;
+    try {
+      const detail = await this.options.api.getSession(this.options.sessionId);
+      if (this.disposing) return;
+      if (this.machine.state.session === null) return;
+      this.machine.state.session = { ...this.machine.state.session, ...detail };
+      this.schedule();
+    } catch {
+      // 故意吞掉：见上。
+    }
+  }
+
   private enqueue(input: StreamInput): void {
     const effects = this.machine.apply(input);
     this.handleEffects(effects);
@@ -566,6 +585,56 @@ export class SessionStore {
     if (this.state.actionError === null) return;
     this.state = { ...this.state, actionError: null };
     this.schedule();
+  }
+
+  /**
+   * Record a new approval mode for this session.
+   *
+   * The route appends one `session/approve` row and only answers with its seq,
+   * so the chip is repainted from a fresh detail read: the value in force is a
+   * fact the server folds, not something this store may guess from the click.
+   */
+  async setApproval(mode: string): Promise<boolean> {
+    if (mode === '') return false;
+    const setApprove = this.options.api.setApprove;
+    if (typeof setApprove !== 'function') {
+      this.setActionError(ui('当前客户端没有切换审批方式的入口'));
+      return false;
+    }
+    try {
+      // `call` keeps `this` on the client: a detached method reaches
+      // `this.request` as undefined and the request never leaves the page.
+      await setApprove.call(this.options.api, this.options.sessionId, mode);
+      await this.refreshSession();
+      return true;
+    } catch (error) {
+      this.setActionError(errorMessage(error));
+      return false;
+    }
+  }
+
+  /**
+   * Switch this session to a permission preset (sandbox + approval together).
+   *
+   * Widening the sandbox needs `confirm`; the route refuses otherwise. As with
+   * `setApproval`, the chip is repainted from a fresh detail read: the value in
+   * force is a fact the server folds, not something this store may guess.
+   */
+  async setPermission(preset: string, confirm = false): Promise<boolean> {
+    if (preset === '') return false;
+    const setPermission = this.options.api.setPermission;
+    if (typeof setPermission !== 'function') {
+      this.setActionError(ui('当前客户端没有切换权限的入口'));
+      return false;
+    }
+    try {
+      await setPermission.call(this.options.api, this.options.sessionId, preset, confirm);
+      await this.refreshSession();
+      return true;
+    } catch (error) {
+      this.setActionError(errorMessage(error));
+      return false;
+    }
   }
 
   /** POST a session rename; the log event is the source of the next title. */

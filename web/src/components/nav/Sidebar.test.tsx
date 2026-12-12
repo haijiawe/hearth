@@ -151,6 +151,19 @@ describe('Sidebar', () => {
     expect(titles[0]?.textContent).toBe('agent-evolution');
   });
 
+  it('starts a new conversation from the folder group itself', () => {
+    const sessions = [
+      summary({ id: 's-a', workspace: 'D:\\agent-evolution' }),
+      summary({ id: 's-b', workspace: 'D:\\other' }),
+    ];
+    const onNewInWorkspace = vi.fn();
+    live = mount(<Sidebar {...props({ sessions, onNewInWorkspace })} />);
+    const buttons = [...live.container.querySelectorAll<HTMLButtonElement>('[data-testid="nav-group-new"]')];
+    expect(buttons).toHaveLength(2);
+    interact(() => buttons[1]?.click());
+    expect(onNewInWorkspace).toHaveBeenCalledWith('D:\\other');
+  });
+
   it('merges long-path and slash spellings of one workspace into one group', () => {
     const sessions = [
       summary({ id: 's-long', workspace: '\\\\?\\E:\\GitHub\\agent-evolution' }),

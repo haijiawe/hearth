@@ -12,6 +12,11 @@ export interface NavSession {
   title: string;
   /** 分组名，左栏按它分段；Wave 1 只有「项目」「临时」两组。 */
   group: string;
+  /**
+   * 会话运行的文件夹。真实会话有，demo 没有；有值时左栏按文件夹分组，
+   * 文件夹本身成为可切换、可在其中新建对话的一等入口。
+   */
+  workspace?: string;
   /** 运行中的会话在左栏有金色呼吸点。 */
   running?: boolean;
   /** 等待审批：点变成 rust 色，语义与 SessionHeader 的四态一致。 */
@@ -23,6 +28,11 @@ export interface NavSession {
    * 用户起的名字存回去；样式上也据此把占位词压短、把时刻让到 meta 列。
    */
   untitled?: boolean;
+  /**
+   * 还没有发出过第一条消息的空白会话。DSH 只把当前选中的那一条画成
+   * 「新会话」；其余空白会话不占左栏，否则一屏全是同名占位行。
+   */
+  blank?: boolean;
   /**
    * 已归档：这个会话不再开始新工作。
    *
@@ -36,18 +46,38 @@ export interface ExecItem {
   id: string;
   label: string;
   status: 'running' | 'done' | 'error';
+  /** The exact call, when the log recorded it. */
+  args?: unknown;
+  /** The result body, capped by the writer; absent until the result arrives. */
+  output?: string;
+  /** False only when the result said the tool failed. */
+  ok?: boolean;
+  /** Wall time between call and result, when both timestamps exist. */
+  durationMs?: number;
+  /** Machine error code from the result, when the tool failed. */
+  errorCode?: string;
+}
+
+/** What the log recorded on one user message: a reference, not a re-download. */
+export interface MorrowAttachment {
+  id?: string;
+  kind: string;
+  name?: string;
+  path?: string;
+  bytes: number;
+  mediaType?: string;
 }
 
 export type MorrowMessage =
-  | { kind: 'user'; id: string; text: string }
-  | { kind: 'assistant'; id: string; text: string; streaming?: boolean }
+  | { kind: 'user'; id: string; text: string; seq?: number; attachments?: readonly MorrowAttachment[] }
+  | { kind: 'assistant'; id: string; text: string; streaming?: boolean; seq?: number }
   | { kind: 'thinking'; id: string; text: string; done: boolean }
   | { kind: 'exec'; id: string; title: string; status: 'running' | 'done' | 'error'; items: ExecItem[] }
   | { kind: 'plan'; id: string; done: number; total: number }
   /** 一轮的失败。日志里有 error 行就得画出来，不然界面比日志少一条事实。 */
   | { kind: 'error'; id: string; message: string; retryable?: boolean }
   /** 轮次分隔：Morrow 的对话流按轮分段，段头写「第 N 轮」。 */
-  | { kind: 'turn'; id: string; turn: number };
+  | { kind: 'turn'; id: string; turn: number; seq?: number; endSeq?: number };
 
 /** 右画布的文档页。Wave 1 只有 demo 文本，PDF/Office 明确留空态。 */
 export interface MorrowCanvasModel {
@@ -66,7 +96,18 @@ export interface MorrowComposerModel {
   running: boolean;
   model: string;
   mode: string;
+  /** 当前生效的权限预设，已经是给人看的字（仅可查看 / 工作区内修改 / 完全权限）。 */
   permission: string;
+  /**
+   * 当前预设的 id（workspace-write / danger-full-access / custom）。界面据此
+   * 标出菜单里哪一项是当前值，而不是凭猜。
+   */
+  permissionValue?: string;
+  /**
+   * 这个进程提供的权限预设，沙箱与审批打包在一起。空数组表示启动参数没暴露
+   * 选择权；那时菜单只解释当前值，不画点了没反应的选项。
+   */
+  permissionOptions?: readonly import('../../api/core/protocol').PermissionPreset[];
 }
 
 export interface MorrowShellModel {
@@ -75,6 +116,8 @@ export interface MorrowShellModel {
    * 文案，不是布局或行为——`if (demo)` 仍然不允许出现在渲染路径里。
    */
   source: 'demo' | 'agent-evolution';
+  /** The real session this model was folded from; absent in a fixture. */
+  sessionId?: string;
   workspace: string;
   /** Capability pack the session started with; absent when the log recorded none. */
   workbench?: string;
@@ -145,6 +188,8 @@ export interface MorrowPresent {
   path: string;
   size: number;
   description: string;
+  /** Present only for a remote handoff (`--ssh-fs`). */
+  remote?: { target: string; workspace: string };
 }
 
 /** 与 web/src/api/teams 的 TeamBoard 同形，只带画布要显示的字段。 */
